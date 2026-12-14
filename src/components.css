@@ -1,0 +1,279 @@
+/* App layouts and controls added after the portable baseline.
+   Visual tokens belong to this client; server-wide selectors are not imported. */
+:root {
+  --panel: var(--surface);
+  --line: var(--border);
+  --surface-2: var(--badge);
+  --surface-3: var(--field);
+  --surface-hover: var(--hover);
+  --green: var(--good);
+  --red: var(--danger);
+  --warn: var(--warning);
+  --line-strong: light-dark(#b3b7ae, #687263);
+}
+
+/* Same square 3px scrollbar as SBP's shell; no animated scrolling. */
+* { scroll-behavior: auto !important; scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; }
+.editor-scroll, .profile-context, .configuration-options, textarea { scrollbar-gutter: stable; }
+@supports selector(::-webkit-scrollbar) {
+  * { scrollbar-width: auto; scrollbar-color: auto; }
+  *::-webkit-scrollbar { width: 3px; height: 3px; }
+  *::-webkit-scrollbar-track, *::-webkit-scrollbar-corner { background: transparent; }
+  *::-webkit-scrollbar-thumb { min-width: 24px; min-height: 24px; border: 0; border-radius: 0; background: var(--line-strong); background-clip: padding-box; }
+  *::-webkit-scrollbar-thumb:hover { background: var(--muted); }
+  *::-webkit-scrollbar-button { display: none; width: 0; height: 0; }
+}
+
+/* Actions share geometry; compact table and log actions keep their own size. */
+.app .button:not(.advanced-settings *) {
+  height: var(--ui-control-height);
+  min-height: var(--ui-control-height);
+  padding: 0 10px;
+  gap: var(--ui-gap);
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 400;
+  line-height: 18px;
+  background: var(--surface);
+  color: var(--text);
+}
+.app .button:not(.advanced-settings *).primary { background: var(--accent); border-color: var(--accent); color: #252624; }
+.app .button:not(.advanced-settings *).danger { background: transparent; border-color: var(--danger); color: var(--danger); }
+.app .button:not(.advanced-settings *) > svg { width: 14px; height: 14px; stroke-width: 1.75; }
+.app :is(button, summary, input, select, textarea) { --ui-state: transparent; }
+.app :is(.button, .icon-button, summary, select, .settings-tabs button):not(:disabled):hover { --ui-state: var(--ui-hover); }
+.app :is(button, summary, input, select, textarea):not(:disabled):focus-visible { --ui-state: var(--ui-focus); }
+.app :is(button, summary):not(:disabled):active { --ui-state: var(--ui-pressed); }
+.app :is(button, summary):not(:disabled):focus-visible:active { --ui-state: var(--ui-focus-pressed); }
+.app :is(.button, .icon-button, summary, input, select, textarea):is(:hover, :focus-visible, :active) {
+  box-shadow: inset 0 0 0 100vmax var(--ui-state);
+  outline: none;
+}
+.app .button:not(.advanced-settings *):not(:disabled):hover { background: var(--surface); }
+.app .button:not(.advanced-settings *).primary:not(:disabled):hover { background: var(--accent); }
+.app .button:not(.advanced-settings *).danger:not(:disabled):hover { background: transparent; }
+.app :is(.button, .icon-button):disabled { opacity: 1; color: var(--muted); cursor: not-allowed; box-shadow: none; }
+.app .button:not(.advanced-settings *):disabled { background: var(--badge); border-color: var(--border); }
+
+/* Text fields match the server's forms; focus changes the surface, never a line. */
+.app .modal :is(input:not([type=checkbox], [type=radio], [type=file]), select) {
+  height: var(--ui-field-height);
+  min-height: var(--ui-field-height);
+  padding: 4px 8px;
+  font-size: var(--ui-font-size);
+  font-weight: 400;
+  line-height: 18px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background-color: var(--surface);
+  color: var(--text);
+}
+.app .modal textarea {
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--surface);
+  color: var(--text);
+}
+.app :is(input:not([type=checkbox], [type=radio], [type=file]), select, textarea):disabled {
+  opacity: 1; background-color: var(--badge); color: var(--muted); box-shadow: none; cursor: not-allowed;
+}
+.app .profiles-page .toolbar .search:focus-within { box-shadow: inset 0 0 0 100vmax var(--ui-hover); }
+.app .profiles-page .toolbar .search:has(input:focus-visible) { box-shadow: inset 0 0 0 100vmax var(--ui-focus); }
+.app .profiles-page .toolbar .search input:focus-visible { box-shadow: none; background: transparent; }
+
+/* Window tabs flow into the toolbar; setting tabs flow into their content. */
+.app .profiles-page .toolbar,
+.app .window-bar nav .nav.active {
+  background-color: var(--surface);
+  background-image: linear-gradient(var(--ui-section), var(--ui-section));
+}
+.app .window-bar nav .nav.active { position: relative; border-bottom: 0; }
+.app .window-bar nav .nav.active::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 1px;
+  background: var(--surface);
+  background-image: linear-gradient(var(--ui-section), var(--ui-section));
+}
+/* App-specific tabs join the active settings page. */
+
+/* Menus and dialogs share the server's compact surfaces and action spacing. */
+.app :is(.configuration-options, .profile-context) { padding: 4px; border-radius: 4px; box-shadow: 0 4px 14px #0003; font-size: 11px; }
+.app :is(.configuration-options, .profile-context) :is(button, summary) {
+  min-height: 28px;
+  padding: 4px 7px;
+  gap: 6px;
+  border-radius: var(--ui-item-radius);
+  font-size: 11px;
+  font-weight: 400;
+  line-height: 18px;
+}
+.app :is(.configuration-options, .profile-context) button:not(:disabled):hover { background: transparent; box-shadow: inset 0 0 0 100vmax var(--ui-hover); }
+.app :is(.configuration-options, .profile-context) hr { margin: 4px 0; }
+.app .modal { border-radius: 6px; background: var(--surface); padding: 12px; }
+.app .modal h2 { font-size: 13px; margin-bottom: 12px; }
+.app .modal form label { font-size: 11px; gap: 6px; margin-bottom: 10px; }
+.app .modal .editor-note { font-size: 11px; line-height: 18px; margin-bottom: 8px; }
+.app .modal .modal-actions { padding: 10px 0 0; gap: 6px; }
+.app .modal .modal-actions .button { height: var(--ui-dialog-action-height); }
+.app .modal .editor-grid { gap: 0 10px; }
+.app .modal .subscription-add-form { gap: 10px; }
+
+/* Group headers are compact separators; protocols have their own aligned column. */
+.app .profiles-page .subscription-row td { height: 28px !important; padding-block: 0; }
+.app .subscription-row .section-heading { min-height: 26px; gap: 4px; }
+.app .subscription-row .tree-toggle { padding: 1px 0; gap: 6px; }
+.app .subscription-row .tree-toggle strong { font-size: 11px; }
+.app .subscription-row :is(.group-drag-handle, .icon-button) { height: 22px; width: 22px; padding: 3px; }
+.app .subscription-row .section-kind { padding: 1px 3px; line-height: 14px; }
+.app .subscription-expiry { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.app .subscription-expiry.expiring { color: var(--accent-ink); }
+.app .subscription-expiry.expired { color: var(--danger); }
+.app .profiles-page th:nth-child(1) { width: 27%; }
+.app .profiles-page th:nth-child(2) { width: 24%; }
+.app .profiles-page th:nth-child(3) { width: 7%; }
+.app .profiles-page th:nth-child(4) { width: 9%; }
+.app .profiles-page th:nth-child(5) { width: 7%; }
+.app .profiles-page th:nth-child(6), .app .profiles-page th:nth-child(7), .app .profiles-page th:nth-child(8) { width: 8%; }
+.app .profiles-page th:nth-child(9) { width: 30px; }
+.app .profiles-page :is(.protocols-column, .protocols-cell) { border-left: 0; padding-left: 8px; }
+.app .subscription-error { color: var(--danger); font-size: 10px; line-height: 16px; }
+@media (max-width: 700px) {
+  .app .subscription-row .section-heading:has(.subscription-error) { flex-wrap: wrap; padding-block: 3px; }
+  .app .subscription-error { order: 1; flex-basis: 100%; padding-left: 26px; }
+}
+.app .server-identity { width: 100%; gap: 8px; }
+.app .server-title { max-width: 55%; min-width: 0; }
+.app .server-title:only-child { max-width: 100%; }
+.app .server-endpoint { flex: 1; min-width: 0; max-width: none; }
+.app .protocol-blocks { width: 100%; min-height: 22px; flex-wrap: wrap; overflow: visible; }
+@media (max-width: 700px) {
+  .app .profiles-page th:nth-child(1) { width: 44%; }
+  .app .profiles-page th:nth-child(2) { width: calc(56% - 30px); }
+  .app .profiles-page th:nth-child(9) { width: 30px; }
+  .app .profiles-page .server-cell { padding-left: 8px; }
+  .app .server-title { max-width: 100%; }
+  .app .server-endpoint { display: none; }
+}
+
+/* Settings layout; shared server geometry is scoped to the app controls. */
+
+/* SBP's progressive controls rely on the native hidden contract. */
+.app [hidden] { display: none !important; }
+:is(#modal-content,.advanced-settings) .ui-select-popup .search-field input {
+  height: calc(var(--ui-control-height) - 2px); min-height: 0;
+  padding: 0; border: 0; border-radius: 0; background: transparent; font: inherit;
+}
+
+/* Routing and engine connections share the compact server controls. */
+.policy-table-wrap,.connections-scroll {overflow:auto;min-height:0;flex:1;}
+.policy-table {width:100%;border-collapse:collapse;font-size:11px;text-align:left;}
+.policy-table th {position:sticky;top:0;z-index:1;background:var(--surface-2);font-weight:500;padding:5px 8px;white-space:nowrap;}
+.policy-table td {padding:3px 6px;border-bottom:1px solid var(--line);vertical-align:middle;}
+.policy-table td:first-child {width:28px;}
+.policy-table .rule-actions {white-space:nowrap;width:90px;}
+.rule-open {background:none;border:0;text-align:left;display:flex;flex-direction:column;gap:2px;max-width:100%;padding:3px 0;color:inherit;cursor:pointer;}
+.rule-open small {opacity:.65;overflow-wrap:anywhere;}
+.compound-condition {display:grid;grid-template-columns:190px minmax(120px,1fr) 28px 68px 28px;gap:6px;align-items:center;margin:8px 0;}
+.rule-negate {display:flex;flex-direction:row!important;align-items:center;gap:4px;font-size:11px;}
+.connections-pane {display:flex;flex-direction:column;min-height:0;flex:1;overflow:hidden;}
+.connections-toolbar {display:flex;gap:10px;align-items:center;padding:4px 10px;font-size:11px;}
+.connections-toolbar input {max-width:340px;}
+.connections-scroll>p {margin:8px 12px;font-size:11px;}
+.connection-table td {max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.connection-table td:first-child {width:auto;max-width:160px;}
+.dock-tab {border:0;background:none;color:inherit;opacity:.6;font-size:11px;padding:4px 8px;cursor:pointer;}
+.dock-tab.active {opacity:1;background:var(--surface-2);}
+.connections-mode .log-filters,.connections-mode .log-heading>label,.connections-mode .log-heading>.icon-button {display:none;}
+@media(max-width:700px){
+  .compound-condition{grid-template-columns:28px minmax(0,1fr) 68px 28px;gap:6px;margin:12px 0}
+  .compound-condition>:nth-child(1){grid-column:1 / -1}
+  .compound-condition>:nth-child(2){grid-column:1 / -1}
+  .compound-condition>:nth-child(3){grid-column:1}
+  .compound-condition>:nth-child(4){grid-column:3}
+  .compound-condition>:nth-child(5){grid-column:4}
+  .policy-table{min-width:540px}.connection-table{min-width:750px}
+}
+
+/* Dock panes share one constrained viewport. Switching a tab never resizes the
+   overlay or the server list underneath it. */
+.app .profiles-page .table-wrap {
+  margin-bottom: var(--dock-overlap, 0px);
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+  scrollbar-gutter: auto;
+}
+.app .profiles-page .table-wrap::-webkit-scrollbar { display:none;width:0;height:0; }
+.app .profiles-page { position:relative; }
+.overlay-scrollbar {
+  position:absolute;right:0;width:8px;z-index:3;
+  border:0;background:transparent;outline:0;
+  touch-action:none;user-select:none;cursor:default;
+}
+.overlay-scrollbar-thumb { position:absolute;top:0;right:0;width:8px; }
+.overlay-scrollbar-thumb::before {
+  content:"";position:absolute;inset:0 0 0 auto;width:3px;
+  background:var(--line-strong);
+}
+.overlay-scrollbar:is(:hover,:focus-visible) .overlay-scrollbar-thumb::before { background:var(--muted); }
+.app .profiles-page th:last-child { width:40px; }
+.app .profiles-page .server-entry td:last-child { padding:3px 12px 3px 3px; }
+@media (max-width:700px) {
+  .app .profiles-page th:nth-child(2) { width:calc(56% - 40px); }
+}
+.connection-log.log-docked { flex-shrink: 0; min-height: 36px; }
+.connection-log.log-docked .log-heading {
+  height: 34px; min-height: 34px; flex: 0 0 34px; flex-wrap: nowrap;
+  box-sizing: border-box;
+}
+.dock-content { display: flex; flex: 1 1 0; min-height: 0; overflow: hidden; }
+.connection-log.log-strip .dock-content { display: none; }
+.dock-content > :is(.log-content, .dock-pane) { width: 100%; min-width: 0; }
+.dock-pane { display:flex; flex:1 1 0; min-height:0; }
+.app .log-heading .dock-tab { flex-shrink: 0; font-weight: 400; opacity: 1; color: var(--muted); }
+.app .log-heading .dock-tab.active { color: var(--text); }
+.app .log-heading .dock-tab[data-unread] { color: var(--danger); }
+.app .log-lines > div.warn > span { color: var(--accent); }
+.app .log-filters { flex: 1 1 280px; min-width: 0; width: auto; }
+.app .log-filters > input { flex: 1 1 180px; min-width: 40px; width: min(180px, 100%); }
+.app .log-filters > .server-select { flex: 0 1 100px; min-width: 64px; }
+.app .log-heading > label { flex-shrink: 0; }
+.app .log-heading > .icon-button { flex-shrink: 0; }
+.app .connections-toolbar { padding: 4px 10px; }
+.app .connections-toolbar input { width: 340px; max-width: 100%; height: 24px; padding: 0 8px; font-size: 11px; }
+.app .connections-scroll > p { padding: 8px 10px; font-size: 11px; }
+/* Dialogs fit the backdrop's content box, including its edge padding. */
+.app .modal > header { flex:none;margin-bottom:10px; }
+.app .modal > header h2 { margin:0; }
+.app .modal:not(.profile-editor) .modal-actions { margin-top:0; }
+.app .modal.profile-editor {
+  width:min(760px,100%);min-width:0;max-height:100%;overflow:hidden;
+}
+.app .modal.profile-editor .compound-condition > * { min-width:0; }
+.app .modal.profile-editor .compound-condition > .icon-button {
+  width:28px;height:28px;padding:4px;
+}
+.app .modal.profile-editor .rule-negate { margin:0; }
+.app .modal.profile-editor .member-options label {
+  display:flex;flex-direction:row;align-items:center;gap:8px;
+  min-height:38px;padding:3px 8px;margin:0;
+}
+.app .modal.profile-editor .member-options input[type=checkbox] {
+  flex:none;width:14px;height:14px;margin:0;
+}
+.app .modal.profile-editor .member-options label > span {
+  min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;line-height:16px;
+}
+.app .modal.profile-editor .member-options small { line-height:14px;opacity:1;color:var(--dim); }
+.app .modal.profile-editor .member-order > div { min-height:32px;padding:1px 8px; }
+@media (max-width: 700px) {
+  .app .log-heading { gap: 2px; padding-inline: 4px; }
+  .app .log-heading .dock-tab { padding-inline: 4px; }
+  .app .log-filters { order: 0; flex: 1 1 80px; gap: 3px; }
+  .app .log-filters > .server-select { flex-basis: 64px; }
+  .app .log-heading > label { font-size: 0; gap: 0; }
+}

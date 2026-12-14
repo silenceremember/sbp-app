@@ -1,0 +1,21 @@
+[workspace]
+members = ["crates/sbp-core", "crates/sbp-runtime", "crates/sbp-platform", "crates/sbp-portable", "src-tauri"]
+default-members = ["crates/sbp-core", "crates/sbp-runtime"]
+resolver = "3"
+
+[workspace.package]
+edition = "2024"
+license = "GPL-3.0-only"
+rust-version = "1.90"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = "debuginfo"
+
+[profile.dev]
+debug = 1
+incremental = true
+
+[profile.dev.package."*"]
+debug = false

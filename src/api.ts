@@ -1,0 +1,456 @@
+import { invoke, isTauri } from "@tauri-apps/api/core";
+
+export const demoEnabled =
+  import.meta.env.DEV && import.meta.env.VITE_SBP_DEMO === "1";
+
+export type Profile = {
+  server_label?: string;
+  transport?: string;
+  tls?: string;
+  id: string;
+  name: string;
+  protocol: string;
+  engine: string;
+  server: string;
+  port: number;
+  group: string;
+  source: string | null;
+  warnings: string[];
+};
+export type RouteCondition = {
+  kind: string;
+  values: string[];
+  negate?: boolean;
+};
+export type RouteRule = {
+  kind: string;
+  value: string;
+  action: string;
+  id?: string;
+  name?: string;
+  disabled?: boolean;
+  target?: string;
+  conditions?: RouteCondition[];
+};
+export type ActiveConnection = {
+  id: string;
+  process: string;
+  host: string;
+  ip: string;
+  port: number;
+  network: string;
+  upload: number;
+  download: number;
+  rule: string;
+  rule_id: string;
+  action: string;
+  target: string;
+};
+export const defaultNetwork = {
+  tun_mtu: 1280,
+  tun_stack: "mixed",
+  tun_auto_route: true,
+  tun_strict_route: true,
+  tun_ipv6: true,
+  sniff: true,
+  log_level: "warn",
+  tls_fingerprint: "",
+  proxy_bypass: "localhost;127.*;[::1]",
+  proxy_bypass_local: true,
+  lan_enabled: false,
+  lan_port: 10809,
+  lan_username: "",
+  lan_password: "",
+  dns_remote: "",
+  dns_direct: "1.1.1.1",
+  dns_bootstrap: "1.1.1.1",
+  dns_hosts: "",
+  dns_disable_cache: false,
+  dns_block_https: false,
+  test_timeout_secs: 20,
+  speed_test_mib: 10,
+};
+export type NetworkSettings = typeof defaultNetwork;
+export type AdvancedSettings = {
+  network?: NetworkSettings;
+  rules: RouteRule[];
+  bypass_lan?: boolean;
+  block_ads?: boolean;
+  default_route?: "proxy" | "direct";
+  routing_mode?: "rules" | "global" | "direct";
+  dns_mode: string;
+  dns_strategy: string;
+  xray_template: string;
+  singbox_template: string;
+  hotkey_toggle: string;
+  hotkey_show: string;
+};
+export const defaultAdvanced: AdvancedSettings = {
+  rules: [],
+  routing_mode: "rules",
+  dns_mode: "engine",
+  dns_strategy: "prefer_ipv4",
+  xray_template: "",
+  singbox_template: "",
+  hotkey_toggle: "",
+  hotkey_show: "",
+};
+export type Settings = {
+  advanced?: AdvancedSettings;
+  updates: { automatic: boolean; download_automatically: boolean };
+  connection_mode: "proxy" | "vpn";
+  proxy_port: number;
+  system_proxy?: boolean;
+  speed_test_url?: string;
+  auto_switch?: boolean;
+  theme: string;
+  language: string;
+  test_url: string;
+  dns: string[];
+};
+export type Library = {
+  profiles: Profile[];
+  settings: Settings;
+  selected: string | null;
+  subscriptions: Subscription[];
+};
+export type Subscription = {
+  usage?: {
+    upload: number | null;
+    download: number | null;
+    total: number | null;
+  };
+  routing?: RouteRule[];
+  kind?: "sbp" | "external";
+  preferences?: {
+    name: string;
+    refresh_seconds: number;
+    use_proxy: boolean;
+    ignore_routing?: boolean;
+  };
+  id: string;
+  name: string;
+  server: string;
+  expires_at: string;
+  active: boolean;
+  revision: number;
+  refreshed_at: number;
+  error: string | null;
+};
+export type Runtime = {
+  route_targets?: {
+    profile_id: string | null;
+    state: string;
+    error: string | null;
+  }[];
+  mode: string;
+  session_active: boolean;
+  state: string;
+  profile_id: string | null;
+  error: string | null;
+  port: number | null;
+  lan_port?: number | null;
+  latency_ms: number | null;
+  sent: number;
+  received: number;
+  switches: number;
+};
+
+export async function call<T>(
+  command: string,
+  args?: Record<string, unknown>,
+): Promise<T> {
+  if (demoEnabled)
+    return (await import("./demo")).demo.call(command, args) as Promise<T>;
+  if (!isTauri())
+    throw new Error(
+      "Откройте SBP App как приложение. Браузерный просмотр не имеет доступа к профилям и VPN.",
+    );
+  return invoke<T>(command, args);
+}
+
+const errors: Record<string, string> = {
+  probe_fallback: "Проверка HTTPS на втором сайте через тот же профиль",
+  proxy_busy: "Достигнут лимит одновременных запросов к прокси",
+  proxy_upstream_failed: "Локальному прокси не удалось передать запрос движку",
+  proxy_handshake_timeout: "Истекло время согласования с локальным прокси",
+  proxy_port_changed: "Порт занят, выбран свободный порт",
+  listener_ready: "Локальный прокси готов",
+  engine_starting: "Запуск движка",
+  probe_started: "Проверка HTTPS",
+  probe_ok: "Проверка HTTPS пройдена",
+  probe_timeout: "Истекло время проверки HTTPS",
+  probe_http_status: "Сервер проверки вернул неожиданный статус",
+  probe_connect_failed: "Не удалось подключиться к серверу проверки HTTPS",
+  probe_tls_failed: "Ошибка TLS при проверке HTTPS",
+  probe_transport_failed: "Ошибка передачи данных при проверке HTTPS",
+  health_check_failed: "Проверка связи не удалась, подключение сохранено",
+  health_restored: "Связь восстановлена",
+  system_proxy_activated: "Системный прокси включён",
+  tun_ready: "Интерфейс TUN готов",
+  subscription_refresh_failed: "Не удалось обновить подписку",
+  profile_in_routing_rule:
+    "Профиль назначен выходом правила. Сначала измените или удалите это правило.",
+  routing_target_not_found:
+    "Сервер из правила не найден. Выберите другой выход или отключите правило.",
+  too_many_routing_targets:
+    "Одновременно можно назначить до 16 разных выходов.",
+  connections_unavailable:
+    "Список соединений пока недоступен. Дождитесь запуска движка.",
+  connections_too_many: "Слишком большой список соединений.",
+  connection_changed:
+    "Подключение изменилось во время проверки. Повторите диагностику.",
+  not_connected: "Сначала подключите VPN или прокси.",
+  tls_certificate_failed: "Сертификат TLS не прошёл проверку.",
+  tls_handshake_failed: "Не удалось согласовать TLS-соединение.",
+  authentication_failed: "Сервер отклонил учётные данные.",
+  dns_lookup_failed: "Движок не смог разрешить имя через DNS.",
+  connection_refused: "Сервер отказал в соединении.",
+  connection_timeout: "Истекло время ожидания соединения.",
+  network_unreachable: "Сеть недоступна.",
+  engine_configuration_failed: "Движок отклонил конфигурацию.",
+  engine_failure: "Движок сообщил об ошибке подключения.",
+  invalid_clash_config: "Некорректная конфигурация Clash.",
+  clash_remote_providers_unsupported:
+    "Clash содержит внешние providers. Нужна подписка с включёнными узлами и правилами.",
+  clash_option_unsupported:
+    "В Clash есть параметры, которые пока нельзя перенести в sing-box без изменения поведения.",
+  clash_protocol_unsupported:
+    "Этот протокол Clash пока не поддерживается импортом.",
+  clash_transport_unsupported:
+    "Этот транспорт Clash пока не поддерживается импортом.",
+  clash_group_unsupported:
+    "Импорт Clash поддерживает группы select и url-test с перечисленными узлами.",
+  clash_rule_unsupported:
+    "В Clash есть неподдерживаемое правило маршрутизации.",
+  clash_dns_unsupported:
+    "У этой Clash-конфигурации собственная DNS-политика. Автоматический перенос пока недоступен.",
+  invalid_subscription_routing:
+    "Сервер передал некорректные правила маршрутизации.",
+  unsupported_subscription_routing:
+    "Формат серверных правил пока не поддерживается. Предыдущая подписка сохранена.",
+  invalid_selection: "Выберите профили.",
+  profile_in_composition:
+    "Профиль используется в Policy Group или Proxy Chain. Сначала измените состав группы/цепочки либо выберите её для удаления тоже.",
+  invalid_profile_archive: "Некорректный архив профилей SBP.",
+  tcp_test_not_applicable:
+    "TCP-тест неприменим к этому профилю. Используйте реальную задержку.",
+  tcp_test_failed: "TCP-соединение не установлено за 5 секунд.",
+  speed_test_failed: "Не удалось загрузить данные через профиль.",
+  speed_test_too_small: "Сервер отдал меньше 64 КБ. Скорость не рассчитана.",
+  profile_test_busy: "Уже выполняется тест профиля.",
+  test_cancelled: "Проверка остановлена.",
+  test_timeout: "Истекло время проверки.",
+  engine_job_failed:
+    "Не удалось привязать движок к процессу SBP App. Перезапустите приложение.",
+  system_proxy_failed: "Не удалось применить системный прокси Windows.",
+  invalid_routing_mode: "Неизвестный режим маршрутизации.",
+
+  invalid_test_url: "Для проверки подключения и скорости укажите адрес HTTPS.",
+  invalid_port: "Порт должен быть от 1 до 65535.",
+  invalid_wireguard_config:
+    "Проверьте конфигурацию WireGuard: Interface, Peer, ключи, адрес и Endpoint.",
+  missing_wireguard_address:
+    "Укажите адрес интерфейса WireGuard с маской, например 10.0.0.2/32.",
+  missing_outbounds:
+    "В JSON нет исходящих подключений outbounds или endpoints.",
+  config_engine_mismatch:
+    "Движок или протокол не соответствует JSON-конфигурации.",
+  unsupported_xray_transport:
+    "Этот транспорт Xray не поддерживается формой. Используйте JSON-редактор.",
+  missing_reality_public_key: "Укажите публичный ключ Reality.",
+  invalid_xhttp_extra: "Поле XHTTP extra должно содержать корректный JSON.",
+  unsupported_bypass_provider: "Провайдер подключения не поддерживается.",
+  invalid_bypass_parameter: "В параметрах подключения найдено неподдерживаемое поле.",
+  subscription_method_mismatch:
+    "Протокол профиля не совпадает с данными подписки.",
+  update_subscription_required:
+    "Добавьте подписку SBP, чтобы получать обновления приложения.",
+  update_server_unavailable:
+    "Сервер обновлений недоступен. Повторите проверку позже.",
+  update_signature_invalid:
+    "Подпись обновления не совпадает. Установка отменена.",
+  update_hash_mismatch: "Файл обновления повреждён. Загрузите его заново.",
+  update_rollback_rejected: "Установка более старой версии заблокирована.",
+  update_manifest_expired:
+    "Список обновлений устарел. Повторите проверку позже.",
+  update_target_unavailable:
+    "Обновление для этого устройства пока не опубликовано.",
+  update_download_failed:
+    "Не удалось загрузить обновление. Повторите загрузку.",
+  android_update_install_permission_required:
+    "Разрешите SBP App устанавливать обновления в открывшемся системном окне, затем нажмите «Установить обновление» ещё раз.",
+  vpn_elevation_denied:
+    "Для VPN требуется разрешение Windows. Подтвердите запрос управления учётными записями.",
+  vpn_engine_not_installed: "В этой сборке отсутствует системный VPN-движок.",
+  vpn_start_failed: "Не удалось запустить системный VPN.",
+  android_vpn_start_failed:
+    "Не удалось включить VPN. Разрешите подключение в системном окне Android.",
+  invalid_routing_rule: "Проверьте домен, CIDR или порт правила маршрутизации.",
+  invalid_hotkey:
+    "Не удалось прочитать сочетание клавиш. Пример: Control+Alt+S.",
+  duplicate_hotkey: "Для разных действий нужны разные сочетания клавиш.",
+  hotkey_registration_failed:
+    "Сочетание уже занято другой программой или недоступно. Выберите другое.",
+  reserved_template_tag:
+    "Имена proxy, local и sbp-upstream зарезервированы приложением.",
+  invalid_backup: "Это не совместимая резервная копия SBP App.",
+  backup_failed:
+    "Не удалось записать резервную копию. Проверьте папку и права доступа.",
+  windows_action_failed:
+    "Windows не выполнила действие. Проверьте разрешение администратора.",
+  desktop_only: "Эта функция доступна в PC-версии.",
+  subscription_proxy_not_connected:
+    "Сначала подключите VPN или локальный прокси для обновления через него.",
+  invalid_subscription_preferences:
+    "Интервал обновления должен быть от 30 секунд до 24 часов.",
+  subscription_expired: "Подписка отключена или истёк срок её действия.",
+  profile_not_found: "Профиль больше недоступен. Выберите другой профиль.",
+  subscription_access_denied:
+    "Доступ к подписке отозван. Её подключения отключены.",
+  subscription_network_failed:
+    "Не удалось обновить подписку. Проверьте сеть и отпечаток сертификата.",
+  subscription_server_unavailable:
+    "Сервер подписки временно недоступен. Повторим обновление автоматически.",
+  invalid_certificate_pin:
+    "Отпечаток SHA-256 должен содержать 64 шестнадцатеричных символа.",
+  settings_protection_failed:
+    "Не удалось прочитать сохранённые настройки с помощью защиты устройства.",
+  settings_read_failed:
+    "Не удалось прочитать настройки. Проверьте доступ к папке приложения.",
+  settings_invalid_content:
+    "Файл настроек повреждён. Исходный файл сохранён без изменений.",
+  settings_directory_failed:
+    "Не удалось создать папку настроек. Проверьте права записи.",
+  settings_too_large:
+    "Слишком большой объём настроек и профилей. Изменения не сохранены.",
+  settings_loading: "Настройки ещё загружаются.",
+  settings_write_failed:
+    "Не удалось сохранить настройки. Проверьте доступ к папке приложения.",
+  settings_commit_failed: "Не удалось записать настройки. Изменения отменены.",
+  empty_import: "Вставьте ссылку или конфигурацию.",
+  unsupported_protocol: "Неизвестный формат ссылки.",
+  invalid_profile_link: "Не удалось прочитать ссылку. Проверьте её целиком.",
+  invalid_base64: "Это не ссылка, конфигурация или подписка в Base64.",
+  engine_not_installed: "Нужный движок отсутствует в этой сборке.",
+  engine_exited: "Движок завершил работу. Проверьте профиль и журнал подключения.",
+  transport_join_failed: "Не удалось войти в комнату. Проверьте ссылку и доступность сервиса.",
+  bitrix_call_inactive: "Битрикс не видит активного звонка. Организатор должен запустить конференцию.",
+  transport_captcha_required: "Для входа в комнату сервис запросил проверку CAPTCHA.",
+  connection_probe_failed:
+    "Движок запущен, но проверка выхода в интернет не прошла.",
+  no_available_profile:
+    "Ни один профиль выбранной группы не прошёл проверку подключения.",
+  invalid_proxy_port: "Порт прокси должен быть от 1024 до 65535.",
+  proxy_port_unavailable:
+    "Не удалось открыть локальный порт. Укажите свободный порт SOCKS5 / HTTP в основных настройках.",
+  invalid_lan_proxy:
+    "Для LAN нужен отдельный порт от 1024, логин без двоеточия и пароль (до 255 байт каждый).",
+  lan_port_unavailable: "Порт LAN-прокси занят или недоступен.",
+  invalid_tun_settings: "Проверьте MTU (от 1280 до 9000) и сетевой стек TUN.",
+  invalid_engine_settings: "Недопустимый уровень журнала или TLS fingerprint.",
+  invalid_test_limits: "Таймаут: от 3 до 120 секунд. Объём проверки: от 1 до 100 МиБ.",
+  invalid_proxy_bypass:
+    "Исключения прокси: адреса через точку с запятой, без переносов строк.",
+  invalid_dns_hosts:
+    "Hosts: домен и IP-адреса через пробел, одна запись на строку.",
+  invalid_dns: "Укажите от 1 до 8 IP-адресов DNS.",
+  engine_validation_failed:
+    "Движок отклонил конфигурацию. Проверьте обязательные поля и параметры транспорта.",
+  engine_validation_timeout: "Движок не завершил проверку за 15 секунд.",
+  invalid_uuid: "UUID должен иметь вид xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx.",
+  invalid_json: "Ошибка в JSON-конфигурации.",
+  invalid_server: "Укажите адрес сервера и порт от 1 до 65535.",
+  missing_identity: "Заполните учётные данные протокола.",
+  invalid_wireguard_key: "Ключ WireGuard должен содержать 32 байта в Base64.",
+  invalid_profile_name: "Заполните название профиля и группу.",
+  invalid_composition_members: "Выберите от 1 до 32 разных участников.",
+  composition_cycle_or_too_large:
+    "В группе или цепочке обнаружен цикл либо слишком много вложенных участников.",
+  composition_member_missing:
+    "Один из участников удалён. Измените состав группы или цепочки.",
+  chain_hop_not_supported:
+    "AmneziaWG, Whitelist Bypass и произвольный JSON могут быть только первым узлом цепочки.",
+  custom_chain_hop_not_supported:
+    "Произвольный JSON может быть только первым узлом цепочки.",
+  profiles_changed_retry:
+    "Список профилей обновился во время проверки. Повторите сохранение.",
+  qr_not_found:
+    "QR-код не найден. Покажите код целиком или выберите изображение крупнее.",
+  invalid_image:
+    "Не удалось прочитать изображение. Поддерживаются PNG, JPEG, WebP и BMP.",
+  image_too_large: "Изображение слишком большое (максимум 18 МБ).",
+  clipboard_empty: "В буфере обмена нет текста.",
+  clipboard_unavailable:
+    "Не удалось прочитать буфер обмена. Повторите попытку.",
+  screen_capture_failed: "Не удалось прочитать изображение экрана.",
+};
+
+export function errorText(error: unknown): string {
+  const code = error instanceof Error ? error.message : String(error);
+  return Object.hasOwn(errors, code) ? errors[code] : code;
+}
+
+export type ProfileDraft = {
+  id: string | null;
+  name: string;
+  group: string;
+  protocol: string;
+  server: string;
+  port: number;
+  fields: Record<string, string>;
+  configuration: string;
+  raw_outbound: string;
+  raw_mode: boolean;
+  engine: string;
+  members: string[];
+  strategy: string;
+};
+export const protocols = [
+  ["vmess", "VMess"],
+  ["vless", "VLESS"],
+  ["shadowsocks", "Shadowsocks"],
+  ["trojan", "Trojan"],
+  ["hysteria2", "Hysteria2"],
+  ["wireguard", "WireGuard"],
+  ["socks", "SOCKS"],
+  ["http", "HTTP"],
+  ["tuic", "TUIC"],
+  ["anytls", "AnyTLS"],
+  ["naive", "NaïveProxy"],
+  ["amneziawg", "AmneziaWG"],
+] as const;
+export const newDraft = (
+  protocol: string,
+  group = "Без группы",
+): ProfileDraft => ({
+  id: null,
+  name: "",
+  group,
+  protocol,
+  server: "",
+  port: 443,
+  fields: {
+    type: "raw",
+    security: protocol === "trojan" ? "tls" : "none",
+    method: "aes-128-gcm",
+  },
+  configuration: "",
+  raw_outbound: "",
+  raw_mode: false,
+  engine: "xray",
+  members: [],
+  strategy: "leastPing",
+});
+
+export type TestKind = "tcp" | "delay" | "speed";
+export type TestResult = {
+  kind: TestKind;
+  ok: boolean;
+  latency_ms: number | null;
+  mbps: number | null;
+  bytes: number;
+  error: string | null;
+  tested_at: number;
+};
+export type TestResults = Record<string, Partial<Record<TestKind, TestResult>>>;

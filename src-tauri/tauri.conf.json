@@ -1,0 +1,83 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "SBP App",
+  "version": "0.3.0-beta.1",
+  "identifier": "app.sbp.client",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "SBP App",
+        "width": 1220,
+        "height": 780,
+        "minWidth": 360,
+        "minHeight": 580,
+        "decorations": false,
+        "additionalBrowserArgs": "--disable-smooth-scrolling --disable-features=msWebOOUI,msPdfOOUI"
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; img-src 'self' asset: http://asset.localhost data:; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost; object-src 'none'; base-uri 'self'; frame-src 'none'"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": [
+      "nsis"
+    ],
+    "publisher": "SBP",
+    "resources": {
+      "../LICENSE": "LICENSE",
+      "engines/sbp-transport.exe": "engines/sbp-transport.exe",
+      "engines/sbp-tun.exe": "engines/sbp-tun.exe",
+      "engines/sbp-update.exe": "engines/sbp-update.exe",
+      "engines/sing-box.exe": "engines/sing-box.exe",
+      "engines/xray.exe": "engines/xray.exe",
+      "engines/libcronet.dll": "engines/libcronet.dll",
+      "engines/wintun.dll": "engines/wintun.dll",
+      "engines/transport.receipt.json": "engines/transport.receipt.json",
+      "engines/tun.receipt.json": "engines/tun.receipt.json",
+      "engines/update.receipt.json": "engines/update.receipt.json",
+      "engines/sing-box.receipt.json": "engines/sing-box.receipt.json",
+      "engines/xray.receipt.json": "engines/xray.receipt.json",
+      "engines/AMNEZIAWG-GO-LICENSE.txt": "engines/AMNEZIAWG-GO-LICENSE.txt",
+      "engines/GO-SOCKS5-LICENSE.txt": "engines/GO-SOCKS5-LICENSE.txt",
+      "engines/HEV-SOCKS5-TUNNEL-LICENSE.txt": "engines/HEV-SOCKS5-TUNNEL-LICENSE.txt",
+      "engines/WHITELIST-BYPASS-LICENSE.txt": "engines/WHITELIST-BYPASS-LICENSE.txt",
+      "engines/sing-box-LICENSE": "engines/sing-box-LICENSE",
+      "engines/xray-LICENSE": "engines/xray-LICENSE",
+      "engines/xray-LICENSE-Wintun": "engines/xray-LICENSE-Wintun"
+    },
+    "shortDescription": "SBP App VPN client",
+    "category": "Utility",
+    "windows": {
+      "nsis": {
+        "displayLanguageSelector": true,
+        "languages": [
+          "Russian",
+          "English"
+        ],
+        "installMode": "currentUser",
+        "headerImage": "installer/header.bmp",
+        "sidebarImage": "installer/sidebar.bmp",
+        "installerIcon": "icons/icon.ico"
+      }
+    },
+    "android": {
+      "minSdkVersion": 26
+    },
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ]
+  }
+}

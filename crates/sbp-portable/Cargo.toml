@@ -1,0 +1,16 @@
+[package]
+name = "sbp-portable"
+version = "0.3.0-beta.1"
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[build-dependencies]
+embed-resource = "3"
+flate2 = "1"
+sha2 = "0.10"
+
+[dependencies]
+flate2 = "1"
+sha2 = "0.10"
+tempfile = "3"

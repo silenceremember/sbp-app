@@ -1,0 +1,518 @@
+use sbp_core::storage::{LibraryView, Settings, Store};
+use std::{path::PathBuf, sync::Mutex};
+use tauri::{Manager, State};
+mod desktop;
+mod diagnostics;
+#[cfg(windows)]
+mod portable;
+mod profile_actions;
+mod profile_editor;
+mod protection;
+mod qr;
+mod subscriptions;
+#[cfg(windows)]
+mod taskbar;
+mod updates;
+
+struct AppState {
+    #[cfg(target_os = "android")]
+    background: std::sync::atomic::AtomicBool,
+    connection: tokio::sync::Mutex<()>,
+    session_preview: Mutex<Option<Settings>>,
+    profile_testing: tokio::sync::Mutex<()>,
+    cancel_test: tokio::sync::Notify,
+    profile_results:
+        tokio::sync::Mutex<std::collections::BTreeMap<String, profile_actions::RecordedTest>>,
+    store: Mutex<Option<Store>>,
+    path: PathBuf,
+    runtime: sbp_runtime::Runtime,
+    subscriptions: tokio::sync::Mutex<()>,
+}
+
+fn resolve_route_targets(
+    lib: &sbp_core::storage::Library,
+    settings: &Settings,
+) -> Result<Vec<sbp_core::profiles::Profile>, &'static str> {
+    let mut ids = std::collections::BTreeSet::new();
+    let mut targets = Vec::new();
+    for rule in settings
+        .advanced
+        .rules
+        .iter()
+        .filter(|r| !r.disabled && r.action == "profile")
+    {
+        if !ids.insert(rule.target.clone()) {
+            continue;
+        }
+        let p = lib
+            .profiles
+            .iter()
+            .find(|p| p.id == rule.target)
+            .ok_or("routing_target_not_found")?;
+        if !lib.profile_available(p, sbp_core::subscription::now()) {
+            return Err("subscription_expired");
+        }
+        targets.push(sbp_core::editor::resolve(lib, p)?);
+    }
+    if targets.len() > 16 {
+        return Err("too_many_routing_targets");
+    }
+    Ok(targets)
+}
+#[tauri::command]
+async fn active_connections(
+    state: State<'_, AppState>,
+) -> Result<Vec<sbp_runtime::connections::Connection>, String> {
+    state.runtime.connections().await.map_err(str::to_owned)
+}
+#[tauri::command]
+async fn close_active_connection(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    state
+        .runtime
+        .close_connection(&id)
+        .await
+        .map_err(str::to_owned)
+}
+
+#[tauri::command]
+async fn check_udp(state: State<'_, AppState>) -> Result<bool, String> {
+    let status = state.runtime.status().await;
+    if status.state != "connected" {
+        return Err("not_connected".into());
+    }
+    Ok(sbp_runtime::diagnostics::udp_dns(status.port.ok_or("not_connected")?).await)
+}
+
+#[tauri::command]
+async fn runtime_status(state: State<'_, AppState>) -> Result<sbp_runtime::Status, String> {
+    Ok(state.runtime.status().await)
+}
+
+#[tauri::command]
+async fn disconnect(state: State<'_, AppState>, _app: tauri::AppHandle) -> Result<(), String> {
+    let _connection = state.connection.lock().await;
+    state.runtime.disconnect().await;
+    #[cfg(target_os = "android")]
+    state
+        .background
+        .store(false, std::sync::atomic::Ordering::Relaxed);
+    #[cfg(target_os = "android")]
+    tauri::async_runtime::spawn_blocking(move || {
+        _app.state::<tauri_plugin_sbp_platform::Platform<tauri::Wry>>()
+            .stop_background()
+    })
+    .await
+    .map_err(|_| "android_background_failed")??;
+    Ok(())
+}
+
+#[tauri::command]
+async fn connect_profile(
+    id: String,
+    preview: Option<Settings>,
+    state: State<'_, AppState>,
+    _app: tauri::AppHandle,
+) -> Result<(), String> {
+    let _connection = state.connection.lock().await;
+    connect_locked(id, preview, &state, _app, true).await
+}
+
+// Subscription refreshes restart the running profile without changing a pending UI choice.
+async fn connect_locked(
+    id: String,
+    preview: Option<Settings>,
+    state: &AppState,
+    _app: tauri::AppHandle,
+    select: bool,
+) -> Result<(), String> {
+    let (profile, settings, targets) = {
+        let mut guard = state.store.lock().map_err(|_| "state_unavailable")?;
+        let store = guard.as_mut().ok_or("settings_loading")?;
+        // Preview belongs to this connection only. Never write it into Store.
+        let mut settings = preview
+            .clone()
+            .unwrap_or_else(|| store.library.settings.clone());
+        settings.validate()?;
+        let profile = store.library.connection_profile(&id)?;
+        sbp_core::advanced::effective(
+            &mut settings,
+            store
+                .library
+                .subscriptions
+                .iter()
+                .find(|s| Some(&s.id) == profile.source.as_ref()),
+        );
+        let targets = if settings.advanced.routing_mode == "rules" {
+            resolve_route_targets(&store.library, &settings)?
+        } else {
+            Vec::new()
+        };
+        if select && store.library.selected.as_ref() != Some(&id) {
+            store.transaction(|lib| {
+                lib.selected = Some(id);
+                Ok(())
+            })?;
+        }
+        (profile, settings, targets)
+    };
+    #[cfg(target_os = "android")]
+    {
+        let app = _app.clone();
+        let vpn = settings.connection_mode == "vpn";
+        let port = settings.proxy_port;
+        let paths = tauri::async_runtime::spawn_blocking(move || {
+            let platform = app.state::<tauri_plugin_sbp_platform::Platform<tauri::Wry>>();
+            let paths = platform.paths()?;
+            platform.stop_background()?;
+            if vpn {
+                platform.start_vpn(port)?;
+            } else {
+                platform.start_background()?;
+            }
+            Ok::<_, String>(paths)
+        })
+        .await
+        .map_err(|_| "android_paths_failed")??;
+        state
+            .runtime
+            .set_engine_directory(paths.engine_directory)
+            .await;
+        state
+            .background
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+    let result = state
+        .runtime
+        .connect_with_targets(vec![profile], settings, targets)
+        .await
+        .map_err(str::to_owned);
+    if result.is_ok() {
+        *state
+            .session_preview
+            .lock()
+            .map_err(|_| "state_unavailable")? = preview;
+    }
+    #[cfg(target_os = "android")]
+    if result.is_err() {
+        let _ = tauri::async_runtime::spawn_blocking(move || {
+            _app.state::<tauri_plugin_sbp_platform::Platform<tauri::Wry>>()
+                .stop_background()
+        })
+        .await;
+    }
+    result
+}
+
+#[tauri::command]
+async fn initialize(app: tauri::AppHandle) -> Result<LibraryView, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let mut guard = state.store.lock().map_err(|_| "state_unavailable")?;
+        if guard.is_none() {
+            let mut store = Store::open(
+                &state.path,
+                std::sync::Arc::new(protection::PlatformProtector(app.clone())),
+            )?;
+            // Render saved profiles immediately; refresh their server-owned data in the
+            // background even when the previous process scheduled a later refresh.
+            for subscription in &mut store.library.subscriptions {
+                subscription.retry_at = sbp_core::subscription::now();
+            }
+            *guard = Some(store);
+        }
+        #[cfg(windows)]
+        updates::acknowledge_startup();
+        let store = guard.as_ref().ok_or("settings_loading")?;
+        let _ = desktop::hotkeys(&app, &store.library.settings.advanced);
+        Ok::<_, String>(store.library.view())
+    })
+    .await
+    .map_err(|_| "settings_loading")?
+}
+
+#[tauri::command]
+fn library(state: State<'_, AppState>) -> Result<LibraryView, String> {
+    let guard = state.store.lock().map_err(|_| "state_unavailable")?;
+    Ok(guard.as_ref().ok_or("settings_loading")?.library.view())
+}
+
+#[tauri::command]
+async fn import_profiles(
+    text: String,
+    group: String,
+    state: State<'_, AppState>,
+) -> Result<LibraryView, String> {
+    let mut guard = state.store.lock().map_err(|_| "state_unavailable")?;
+    let store = guard.as_mut().ok_or("settings_loading")?;
+    store.transaction(|lib| lib.import(&text, &group))?;
+    Ok(store.library.view())
+}
+
+#[tauri::command]
+async fn remove_profiles(
+    ids: Vec<String>,
+    state: State<'_, AppState>,
+    app: tauri::AppHandle,
+) -> Result<LibraryView, String> {
+    let _operation = state.connection.lock().await;
+    let view = {
+        let mut guard = state.store.lock().map_err(|_| "state_unavailable")?;
+        let store = guard.as_mut().ok_or("settings_loading")?;
+        store.transaction(|lib| {
+            sbp_core::profile_actions::ensure_removable(lib, &ids)?;
+            lib.remove(&ids);
+            Ok(())
+        })?;
+        store.library.view()
+    };
+    for id in &ids {
+        if state.runtime.uses_profile(id).await {
+            replan_session(&state, app, &ids).await?;
+            break;
+        }
+    }
+    Ok(view)
+}
+
+// Caller holds the connection lock. Do not retain old credentials in a
+// fallback plan, or leave the active server disconnected for a reserve edit.
+async fn replan_session(
+    state: &AppState,
+    app: tauri::AppHandle,
+    removed: &[String],
+) -> Result<(), String> {
+    let status = state.runtime.status().await;
+    let Some(active) = status
+        .profile_id
+        .filter(|id| status.session_active && !removed.contains(id))
+    else {
+        state.runtime.disconnect().await;
+        return Ok(());
+    };
+    let preview = state
+        .session_preview
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    if let Err(error) = connect_locked(active, preview, state, app, false).await {
+        state.runtime.disconnect().await;
+        return Err(error);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn update_profile(
+    id: String,
+    name: String,
+    group: String,
+    state: State<'_, AppState>,
+) -> Result<LibraryView, String> {
+    if name.trim().is_empty() || name.len() > 256 || group.trim().is_empty() || group.len() > 256 {
+        return Err("invalid_profile_name".into());
+    }
+    let mut guard = state.store.lock().map_err(|_| "state_unavailable")?;
+    let store = guard.as_mut().ok_or("settings_loading")?;
+    store.transaction(|lib| {
+        let profile = lib
+            .profiles
+            .iter_mut()
+            .find(|p| p.id == id)
+            .ok_or("profile_not_found")?;
+        profile.name = name.trim().into();
+        profile.group = group.trim().into();
+        Ok(())
+    })?;
+    Ok(store.library.view())
+}
+
+#[tauri::command]
+async fn save_settings(
+    app: tauri::AppHandle,
+    settings: Settings,
+    state: State<'_, AppState>,
+) -> Result<LibraryView, String> {
+    settings.validate()?;
+    let _operation = state.connection.lock().await;
+    let (previous, profile) = {
+        let guard = state.store.lock().map_err(|_| "state_unavailable")?;
+        let store = guard.as_ref().ok_or("settings_loading")?;
+        if settings.advanced.routing_mode == "rules" {
+            resolve_route_targets(&store.library, &settings)?;
+        }
+        let profile = store
+            .library
+            .profiles
+            .iter()
+            .find(|p| Some(&p.id) == store.library.selected.as_ref())
+            .and_then(|p| sbp_core::editor::resolve(&store.library, p).ok());
+        (store.library.settings.advanced.clone(), profile)
+    };
+    if let Some(profile) = profile {
+        state.runtime.validate(&profile, &settings).await?;
+    }
+    for (template, link) in [
+        (
+            &settings.advanced.xray_template,
+            "vless://00000000-0000-4000-8000-000000000001@localhost:443?security=none",
+        ),
+        (
+            &settings.advanced.singbox_template,
+            "hysteria2://validation@localhost:443",
+        ),
+    ] {
+        if !template.trim().is_empty() {
+            let probe = sbp_core::profiles::import_link(link)?;
+            state.runtime.validate(&probe, &settings).await?;
+        }
+    }
+
+    if let Err(e) = desktop::hotkeys(&app, &settings.advanced) {
+        let _ = desktop::hotkeys(&app, &previous);
+        return Err(e);
+    }
+    let mut guard = state.store.lock().map_err(|_| "state_unavailable")?;
+    let store = guard.as_mut().ok_or("settings_loading")?;
+    if let Err(e) = store.transaction(|lib| {
+        lib.settings = settings;
+        Ok(())
+    }) {
+        let _ = desktop::hotkeys(&app, &previous);
+        return Err(e.into());
+    }
+    Ok(store.library.view())
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    if sbp_runtime::system_proxy_guardian() {
+        return;
+    }
+    let context = tauri::generate_context!();
+    #[cfg(windows)]
+    let context = {
+        let mut context = context;
+        if portable::launcher().is_some() {
+            // Tauri uses this identifier for single-instance and WebView storage.
+            context.config_mut().identifier.push_str(".portable");
+        }
+        context
+    };
+    let builder = tauri::Builder::default();
+    #[cfg(desktop)]
+    let builder = builder
+        .plugin(desktop::plugin())
+        .plugin(tauri_plugin_dialog::init());
+    #[cfg(desktop)]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
+        if let Some(window) = app.get_webview_window("main") {
+            let _ = window.show();
+            let _ = window.set_focus();
+        }
+    }));
+    builder
+        .plugin(tauri_plugin_sbp_platform::init())
+        .setup(|app| {
+            #[cfg(not(target_os = "android"))]
+            let dir = {
+                let executable = std::env::current_exe()?;
+                let portable = executable
+                    .parent()
+                    .filter(|p| p.join("portable.flag").exists());
+                let dir = match portable {
+                    Some(dir) => dir.join("data"),
+                    None => app.path().app_data_dir()?,
+                };
+                dir
+            };
+            #[cfg(target_os = "android")]
+            let dir = app.path().app_data_dir()?;
+            #[cfg(not(target_os = "android"))]
+            let engines = app.path().resource_dir()?.join("engines");
+            #[cfg(target_os = "android")]
+            let engines = dir.join("engines");
+            let path = dir.join("settings.bin");
+            #[cfg(windows)]
+            let path = portable::launcher()
+                .map(|launcher| launcher.with_file_name("sbp-app.json"))
+                .unwrap_or(path);
+            app.manage(AppState {
+                #[cfg(target_os = "android")]
+                background: std::sync::atomic::AtomicBool::new(false),
+                connection: tokio::sync::Mutex::new(()),
+                session_preview: Mutex::new(None),
+                profile_testing: Default::default(),
+                cancel_test: Default::default(),
+                profile_results: Default::default(),
+                store: Mutex::new(None),
+                path,
+                runtime: sbp_runtime::Runtime::new(engines),
+                subscriptions: tokio::sync::Mutex::new(()),
+            });
+            // Tauri's Android app_data_dir is dataDir, while FileProvider's
+            // files-path intentionally exposes only filesDir/updates.
+            #[cfg(target_os = "android")]
+            let update_dir = dir.join("files/updates");
+            #[cfg(not(target_os = "android"))]
+            let update_dir = dir.join("updates");
+            app.manage(updates::Updater::new(update_dir));
+            tauri::async_runtime::spawn(updates::maintain(app.handle().clone()));
+            tauri::async_runtime::spawn(subscriptions::maintain(app.handle().clone()));
+            tauri::async_runtime::spawn(subscriptions::supervise(app.handle().clone()));
+            #[cfg(windows)]
+            tauri::async_runtime::spawn(taskbar::maintain(app.handle().clone()));
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            profile_actions::profile_action,
+            profile_actions::profile_cleanup_candidates,
+            profile_actions::test_profile,
+            profile_actions::cancel_profile_tests,
+            profile_actions::share_profile,
+            profile_actions::export_profiles,
+            desktop::select_profile,
+            desktop::windows_proxy_exclusions,
+            desktop::clear_statistics,
+            desktop::open_storage,
+            desktop::export_backup,
+            desktop::inspect_backup,
+            desktop::restore_backup,
+            desktop::uwp_apps,
+            desktop::set_uwp_loopback,
+            desktop::restart_as_admin,
+            profile_editor::get_profile,
+            profile_editor::profile_configuration,
+            profile_editor::save_profile,
+            profile_editor::validate_profile,
+            qr::read_clipboard,
+            qr::copy_text,
+            qr::scan_qr_image,
+            qr::scan_qr_screen,
+            initialize,
+            library,
+            import_profiles,
+            remove_profiles,
+            update_profile,
+            save_settings,
+            runtime_status,
+            desktop::pick_route_application,
+            active_connections,
+            close_active_connection,
+            connect_profile,
+            disconnect,
+            check_udp,
+            diagnostics::engine_events,
+            diagnostics::connection_diagnostics,
+            diagnostics::export_diagnostics,
+            updates::update_status,
+            updates::check_update,
+            updates::download_update,
+            updates::install_update,
+            subscriptions::add_subscription,
+            subscriptions::refresh_subscription,
+            subscriptions::update_subscription_preferences,
+            subscriptions::remove_subscription
+        ])
+        .run(context)
+        .expect("SBP App runtime failed");
+}

@@ -1,0 +1,373 @@
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+use url::Url;
+
+pub const MAX_MANIFEST_BYTES: usize = 2 * 1024 * 1024;
+pub fn now() -> i64 {
+    OffsetDateTime::now_utc().unix_timestamp()
+}
+pub fn new_id() -> String {
+    uuid::Uuid::new_v4().to_string()
+}
+
+#[derive(Clone, Default, Serialize, Deserialize, Debug, PartialEq, Eq)]
+#[serde(default)]
+pub struct Usage {
+    pub upload: Option<u64>,
+    pub download: Option<u64>,
+    pub total: Option<u64>,
+}
+impl Usage {
+    pub fn from_header(value: &str) -> Self {
+        let mut usage = Self::default();
+        for pair in value.split(';') {
+            let Some((key, value)) = pair.trim().split_once('=') else {
+                continue;
+            };
+            let value = value.trim().parse::<u64>().ok();
+            match key.trim() {
+                "upload" => usage.upload = value,
+                "download" => usage.download = value,
+                "total" => usage.total = value,
+                _ => {}
+            }
+        }
+        usage
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct SavedSubscription {
+    #[serde(default)]
+    pub preferences: SubscriptionPreferences,
+    pub id: String,
+    pub url: String,
+    pub certificate_sha256: String,
+    pub manifest: Manifest,
+    pub refreshed_at: i64,
+    pub retry_at: i64,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SubscriptionPreferences {
+    pub name: String,
+    pub refresh_seconds: u64,
+    pub use_proxy: bool,
+    pub ignore_routing: bool,
+}
+impl Default for SubscriptionPreferences {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            refresh_seconds: 0,
+            use_proxy: false,
+            ignore_routing: false,
+        }
+    }
+}
+#[derive(Serialize)]
+pub struct SubscriptionSummary {
+    pub usage: Usage,
+    pub routing: Vec<crate::advanced::RouteRule>,
+    pub kind: String,
+    pub preferences: SubscriptionPreferences,
+    pub id: String,
+    pub name: String,
+    pub server: String,
+    pub expires_at: String,
+    pub active: bool,
+    pub revision: u64,
+    pub refreshed_at: i64,
+    pub error: Option<String>,
+}
+
+impl SavedSubscription {
+    pub fn summary(&self) -> SubscriptionSummary {
+        SubscriptionSummary {
+            usage: self.manifest.usage.clone(),
+            routing: self.manifest.routing.clone(),
+            kind: if self.manifest.schema == "sbp.external.v1" {
+                "external"
+            } else {
+                "sbp"
+            }
+            .into(),
+            preferences: self.preferences.clone(),
+            id: self.id.clone(),
+            name: if self.preferences.name.is_empty() {
+                self.manifest.name.clone()
+            } else {
+                self.preferences.name.clone()
+            },
+            server: Url::parse(&self.url)
+                .ok()
+                .and_then(|u| u.host_str().map(str::to_owned))
+                .unwrap_or_default(),
+            expires_at: self.manifest.expires_at.clone(),
+            active: self
+                .manifest
+                .available_at(OffsetDateTime::now_utc().unix_timestamp()),
+            revision: self.manifest.revision,
+            refreshed_at: self.refreshed_at,
+            error: self.error.clone(),
+        }
+    }
+}
+
+pub struct SubscriptionSource {
+    manifest_url: Url,
+    profile_prefix: String,
+    token: String,
+}
+
+impl SubscriptionSource {
+    pub fn parse(value: &str) -> Result<Self, &'static str> {
+        let mut url = Url::parse(value).map_err(|_| "invalid_subscription_url")?;
+        if url.scheme() != "https"
+            || url.host_str().is_none()
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.query().is_some()
+            || url.fragment().is_some()
+        {
+            return Err("subscription_requires_https");
+        }
+        let path = url
+            .path()
+            .strip_suffix("/manifest.json")
+            .ok_or("invalid_subscription_path")?;
+        let (base, token) = path.rsplit_once("/s/").ok_or("invalid_subscription_path")?;
+        if token.len() != 43
+            || !token
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+        {
+            return Err("invalid_subscription_token");
+        }
+        let token = token.to_owned();
+        let profile_prefix = format!("{base}/client/v1/profile/");
+        let manifest_path = format!("{base}/client/v1/manifest");
+        url.set_path(&manifest_path);
+        Ok(Self {
+            manifest_url: url,
+            profile_prefix,
+            token,
+        })
+    }
+
+    pub fn manifest_url(&self) -> &Url {
+        &self.manifest_url
+    }
+
+    pub fn bearer_token(&self) -> &str {
+        &self.token
+    }
+
+    pub fn profile_url(&self, device: &Device) -> Result<Url, &'static str> {
+        let expected = format!(
+            "{}{}/{}",
+            self.profile_prefix, device.binding_id, device.device_id
+        );
+        if device.profile_path != expected {
+            return Err("invalid_profile_path");
+        }
+        self.manifest_url
+            .join(&expected)
+            .map_err(|_| "invalid_profile_path")
+    }
+}
+
+impl std::fmt::Debug for SubscriptionSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SubscriptionSource(<redacted>)")
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Device {
+    pub binding_id: i64,
+    pub device_id: i64,
+    pub name: String,
+    pub server: String,
+    pub method: String,
+    pub generation: u64,
+    pub profile_path: String,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Manifest {
+    #[serde(default)]
+    pub usage: Usage,
+    #[serde(default)]
+    pub routing: Vec<crate::advanced::RouteRule>,
+    pub schema: String,
+    pub name: String,
+    pub expires_at: String,
+    pub active: bool,
+    pub revision: u64,
+    pub refresh_after_seconds: u64,
+    pub devices: Vec<Device>,
+    #[serde(default)]
+    pub warnings: Vec<String>,
+}
+
+impl Manifest {
+    pub fn parse(
+        bytes: &[u8],
+        source: &SubscriptionSource,
+        previous: Option<&Self>,
+    ) -> Result<Self, &'static str> {
+        if bytes.len() > MAX_MANIFEST_BYTES {
+            return Err("manifest_too_large");
+        }
+        let mut manifest: Self = serde_json::from_slice(bytes).map_err(|_| "invalid_manifest")?;
+        if manifest.schema != "linker.subscription.v1"
+            || manifest.revision == 0
+            || manifest.devices.len() > 4096
+        {
+            return Err("unsupported_manifest");
+        }
+        manifest.expires_unix()?;
+        let routing = crate::advanced::Advanced {
+            rules: manifest.routing.clone(),
+            ..Default::default()
+        };
+        routing.validate()?;
+        if let Some(previous) = previous {
+            if manifest.revision < previous.revision {
+                return Err("subscription_revision_rollback");
+            }
+        }
+        let generations: HashMap<_, _> = previous
+            .into_iter()
+            .flat_map(|m| &m.devices)
+            .map(|d| ((d.binding_id, d.device_id), d.generation))
+            .collect();
+        let mut identities = HashSet::new();
+        for device in &manifest.devices {
+            if device.binding_id <= 0
+                || device.device_id <= 0
+                || device.generation == 0
+                || !identities.insert((device.binding_id, device.device_id))
+            {
+                return Err("invalid_device_identity");
+            }
+            source.profile_url(device)?;
+            if generations
+                .get(&(device.binding_id, device.device_id))
+                .is_some_and(|old| device.generation < *old)
+            {
+                return Err("profile_generation_rollback");
+            }
+        }
+        // Old panels may include a retired provider alongside usable devices.
+        manifest.devices.retain(|d| {
+            d.method
+                .strip_prefix("bypass-")
+                .is_none_or(crate::profiles::supports_provider)
+        });
+        manifest.refresh_after_seconds = manifest.refresh_after_seconds.clamp(30, 3600);
+        Ok(manifest)
+    }
+
+    pub fn expires_unix(&self) -> Result<i64, &'static str> {
+        if self.schema == "sbp.external.v1" && self.expires_at.is_empty() {
+            return Ok(i64::MAX);
+        }
+        OffsetDateTime::parse(&self.expires_at, &Rfc3339)
+            .map(|t| t.unix_timestamp())
+            .map_err(|_| "invalid_subscription_expiry")
+    }
+
+    pub fn available_at(&self, now_unix: i64) -> bool {
+        self.active && self.expires_unix().is_ok_and(|expires| expires > now_unix)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn retired_provider_does_not_block_other_profiles_in_a_subscription() {
+        let source = SubscriptionSource::parse(&format!(
+            "https://example.com/api/s/{}/manifest.json",
+            "A".repeat(43)
+        ))
+        .unwrap();
+        let devices: Vec<_> = ["bypass-retired", "xray", "bypass-telemost"]
+            .iter()
+            .enumerate()
+            .map(|(i, method)| {
+                let id = i + 1;
+                json!({
+                    "binding_id": 1, "device_id": id, "generation": 1,
+                    "name": "device", "server": "test", "method": method,
+                    "profile_path": format!("/api/client/v1/profile/1/{id}")
+                })
+            })
+            .collect();
+        let value = json!({
+            "schema": "linker.subscription.v1", "name": "test", "revision": 1,
+            "expires_at": "2030-01-01T00:00:00Z", "active": true,
+            "refresh_after_seconds": 60, "devices": devices
+        });
+        let parsed = Manifest::parse(&serde_json::to_vec(&value).unwrap(), &source, None).unwrap();
+        assert_eq!(parsed.devices.len(), 2);
+        assert_eq!(parsed.devices[0].method, "xray");
+        assert_eq!(parsed.devices[1].method, "bypass-telemost");
+    }
+
+    #[test]
+    fn subscription_scope_and_rollback_are_enforced() {
+        let source = SubscriptionSource::parse(&format!(
+            "https://example.com/api/s/{}/manifest.json",
+            "A".repeat(43)
+        ))
+        .unwrap();
+        let mut value = json!({"schema":"linker.subscription.v1","name":"QA","expires_at":"2030-01-01T00:00:00Z","active":true,"revision":10,"refresh_after_seconds":60,"devices":[{"binding_id":1,"device_id":2,"name":"phone","server":"node","method":"xray","generation":4,"profile_path":"/api/client/v1/profile/1/2"}]});
+        let parse = |v: &serde_json::Value, old: Option<&Manifest>| {
+            Manifest::parse(&serde_json::to_vec(v).unwrap(), &source, old)
+        };
+        let old = parse(&value, None).unwrap();
+        value["revision"] = json!(9);
+        assert_eq!(
+            parse(&value, Some(&old)).err(),
+            Some("subscription_revision_rollback")
+        );
+        value["revision"] = json!(11);
+        value["devices"][0]["generation"] = json!(3);
+        assert_eq!(
+            parse(&value, Some(&old)).err(),
+            Some("profile_generation_rollback")
+        );
+        value["devices"][0]["generation"] = json!(4);
+        value["devices"][0]["profile_path"] = json!("https://attacker.example/profile");
+        assert_eq!(
+            parse(&value, Some(&old)).err(),
+            Some("invalid_profile_path")
+        );
+        assert!(!format!("{source:?}").contains(&"A".repeat(43)));
+        assert!(!source.manifest_url().as_str().contains(&"A".repeat(43)));
+        assert!(!old.available_at(old.expires_unix().unwrap()));
+    }
+}
+
+#[cfg(test)]
+mod usage_tests {
+    use super::*;
+    #[test]
+    fn quota_header_rejects_invalid_and_overflow_without_inventing_zero() {
+        let u = Usage::from_header("upload=10;download=90;total=100;expire=123");
+        assert_eq!(u.upload, Some(10));
+        assert_eq!(u.total, Some(100));
+        let u = Usage::from_header("upload=-1;download=18446744073709551616;total=0");
+        assert_eq!(u.upload, None);
+        assert_eq!(u.download, None);
+        assert_eq!(u.total, Some(0));
+    }
+}

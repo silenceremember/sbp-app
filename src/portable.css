@@ -1,0 +1,195 @@
+/* Appearance baseline: SBP-App-PC-2026-11-17-blocks-portable (1a31d24).
+   Keep later layouts and features; do not import the server's global resets. */
+:root {
+  --bad: var(--danger);
+  --ui-positive: var(--accent);
+  --ui-hover: light-dark(rgb(0 0 0 / 5%), rgb(255 255 255 / 7%));
+  --ui-pressed: light-dark(rgb(0 0 0 / 10%), rgb(255 255 255 / 13%));
+  --ui-focus: var(--ui-hover);
+  --ui-focus-pressed: var(--ui-pressed);
+  --ui-section: transparent;
+  --ui-font-size: 11px;
+  --ui-control-height: 28px;
+  --ui-compact-height: 24px;
+  --ui-field-height: 28px;
+  --ui-dialog-action-height: 28px;
+  --ui-space: 10px;
+  --ui-gap: 6px;
+  --ui-item-radius: 3px;
+  --line-strong: var(--border);
+}
+body { font-family: "Segoe UI", system-ui, sans-serif; -webkit-font-smoothing: antialiased; }
+.app .window-bar { background: var(--sidebar); }
+.app .window-bar > button {
+  display: grid; place-items: center; width: 43px; height: 29px;
+  min-height: 0; padding: 0; border: 0; border-radius: 0;
+  background: transparent; color: var(--muted); box-shadow: none;
+}
+.app .window-bar > button:hover { background: var(--surface); color: var(--text); }
+/* Microsoft's caption glyphs, rendered by the installed Windows font.
+   A 1px end margin centers the 10px glyph on whole pixels in the 43x29 button. */
+.app .window-bar .window-caption-icon {
+  display:block;width:10px;height:10px;margin:0 1px 1px 0;
+  font-family:"Segoe Fluent Icons","Segoe MDL2 Assets";
+  font-size:10px;font-weight:400;font-style:normal;line-height:10px;
+  font-synthesis:none;letter-spacing:0;text-transform:none;
+  user-select:none;pointer-events:none;
+}
+.app .window-bar > .window-close:hover { background: #ba303e; color: #fff; }
+.app .window-bar nav .nav.active { background: var(--selected); box-shadow: none; }
+.app .window-bar nav .nav.active::after { display: none; }
+.app .window-bar nav .nav.active > svg { color: var(--accent); }
+.app .profiles-page .toolbar { background: var(--bg); background-image: none; padding: 4px 12px; }
+.app .profiles-page .toolbar :is(.button, summary) { height:28px; min-height:28px; }
+.app .profiles-page .toolbar .search { background: var(--field); border: 1px solid var(--border); }
+.app .profiles-page .toolbar .search:focus-within { box-shadow: none; }
+.app .profiles-page thead th { background: var(--surface); }
+.app .subscription-row td { background: var(--sidebar); }
+.app .button:not(.advanced-settings *) {
+  border: 1px solid var(--border); border-radius: 4px;
+  background: var(--surface); font-weight: 400;
+}
+.app .button.primary, .app .button.primary:not(.advanced-settings *) {
+  background: var(--accent); border-color: var(--accent); color: #252624;
+}
+.app .button.primary:hover { background: var(--accent-hover); }
+.app .button.danger { color: var(--danger); border-color: var(--danger-border); }
+.app :is(input:not([type=checkbox], [type=radio]), select, textarea),
+.app .modal :is(input:not([type=checkbox], [type=radio], [type=file]), select, textarea) {
+  background-color: var(--field); border: 1px solid var(--border); border-radius: 4px;
+}
+.app input[type=checkbox] { accent-color: var(--accent); }
+.app input[type=number] { appearance:textfield; -moz-appearance:textfield; }
+.app input[type=number]::-webkit-inner-spin-button,
+.app input[type=number]::-webkit-outer-spin-button { -webkit-appearance:none; appearance:none; margin:0; }
+.app :is(.icon-button, .tree-toggle, .group-drag-handle),
+.app .profiles-page th button { border: 0; background: transparent; box-shadow: none; }
+.app .protocol-block { background: var(--surface); border: 1px solid var(--border); border-radius: 3px; }
+.app .protocol-block.live { background: var(--good-soft); color: var(--good); border-color: var(--good-dot); }
+.app .subscription-expiry.expiring { color: var(--warning); }
+.app .bottom-connection .connection-controls {
+  width:350px;grid-template-columns:124px 106px minmax(0,1fr);gap:8px;align-items:center;
+}
+.app .ui-segmented {
+  --segment-height:19px;--segment-gap:2px;
+  position:relative;display:flex;flex-direction:column;min-width:0;gap:var(--segment-gap);padding:1px;
+  border:1px solid var(--border);border-radius:5px;background:var(--field);
+}
+.app .ui-segmented-indicator {
+  position:absolute;top:1px;left:1px;right:1px;height:var(--segment-height);
+  border-radius:3px;pointer-events:none;
+  background:color-mix(in srgb,var(--accent) 13%,var(--field));
+  transform:translateY(calc(var(--segment-index) * (var(--segment-height) + var(--segment-gap))));
+  transition:transform 180ms cubic-bezier(.2,.8,.2,1),opacity 120ms linear;
+}
+.app .ui-segmented .ui-segmented-option {
+  position:relative;flex:none;min-width:0;display:grid;place-items:center;
+  height:var(--segment-height);padding:0 6px;margin:0;border:0;border-radius:3px;
+  white-space:nowrap;color:var(--muted);font-size:10px;font-weight:400;
+  cursor:pointer;
+}
+.app .ui-segmented input {
+  position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;
+  cursor:inherit;
+}
+.app .ui-segmented-option span { position:relative;pointer-events:none; }
+.app .ui-segmented-option:has(input:checked) {
+  color:var(--accent-ink);
+}
+.app .ui-segmented-option:has(input:not(:disabled)):hover,
+.app .ui-segmented-option:has(input:focus-visible) { background:var(--hover);color:var(--text); }
+.app .ui-segmented-option:has(input:checked):hover,
+.app .ui-segmented-option:has(input:checked:focus-visible) {
+  color:var(--accent-ink);background:transparent;
+}
+.app .ui-segmented-option:has(input:disabled) { cursor:not-allowed;opacity:.65; }
+.app .connection-modes { grid-column:1;grid-row:1; }
+.app .connection-routing {
+  grid-column:2;grid-row:1;display:flex;align-items:center;gap:5px;min-width:0;
+}
+.app .connection-routing .ui-segmented { flex:1; }
+.app .ui-segmented-subtle .ui-segmented-indicator { background:var(--selected); }
+.app .ui-segmented-subtle .ui-segmented-option:has(input:checked) {
+  color:var(--text);background:transparent;
+}
+.app .connection-routing .setting-hint { flex:none; }
+@media (prefers-reduced-motion:reduce) {
+  .app .ui-segmented-indicator { transition:none; }
+}
+@media (min-width:701px) and (max-width:1000px) {
+  .app .bottom-connection .connection-name { min-width:80px;max-width:150px; }
+  .app .bottom-connection .connection-picker { width:185px; }
+  .app .bottom-connection .connection-controls { width:330px; }
+}
+.app .bottom-connection .connection-controls .connection-endpoints {
+  grid-column:3;grid-row:1;display:flex;flex-direction:column;gap:2px;line-height:12px;
+}
+@media (max-width:700px) {
+  .app .bottom-connection .connection-controls { width:100%;grid-template-columns:124px 106px minmax(0,1fr); }
+}
+.app .modal { padding: 18px; border: 1px solid var(--border); border-radius: 7px; background: var(--surface); }
+.app .modal-backdrop { z-index:100; }
+.app .modal h2 { font-size: 15px; }
+.app .configuration-options, .app .profile-context { background: var(--surface); border: 1px solid var(--border); border-radius: 4px; }
+.app .log-heading .icon-button { color: var(--muted); }
+.app .log-heading .icon-button:hover { color: var(--accent); background: var(--hover); }
+.app .dock-tab { border-radius: var(--ui-item-radius); }
+.app .dock-tab.active { color: var(--text); background: var(--selected); }
+.app .member-options label { border-radius: var(--ui-item-radius); }
+.app .profiles-page .toolbar .search input { border: 0; background: transparent; box-shadow: none; }
+.app .profiles-page .empty { flex-direction:row;justify-content:flex-start;padding:12px;gap:12px; }
+.app .profiles-page .empty h2 { font-size:12px;font-weight:400; }
+.app .profiles-page .empty .button { margin:0; }
+@media (max-width:700px) { .app .window-bar > button { width:33px; } }
+@media (max-width:700px) {
+  .app .configuration-options { left:0;right:auto;max-width:calc(100vw - 24px); }
+}
+
+/* Text must not be re-rasterized by a hover filter or opacity layer. The
+   interaction state is painted behind it, using the server surface tokens. */
+.app :is(.button, .dock-tab, .settings-tab, .ui-select-trigger, .ui-select-option) {
+  filter: none; text-shadow: none; font-weight: 400;
+}
+.app .button.primary:hover:not(:disabled) { filter: none; }
+.app .modal { padding:12px; border-radius:6px; }
+.app .modal h2 { font-size:13px; }
+.app .server-select .ui-select-trigger { background-color:var(--surface); }
+.server-chevron { display:inline-flex; flex:none; width:12px; height:12px; align-items:center; justify-content:center; pointer-events:none; }
+.server-chevron > svg { display:block; width:12px; height:12px; }
+.server-chevron.open > svg { transform:rotate(90deg); }
+
+.app summary.server-disclosure { display:flex; align-items:center; justify-content:flex-start; gap:6px; list-style:none; font-size:11px; font-weight:400; }
+.app summary.server-disclosure::-webkit-details-marker { display:none; }
+.app summary.server-disclosure::after { display:none; }
+.app details[open] > .server-disclosure > .server-chevron > svg { transform:rotate(90deg); }
+.app .profile-context .server-disclosure > .server-chevron { order:1; margin-left:auto; }
+
+/* Secondary explanations are available on demand without adding another row. */
+.app .modal .setting-label {
+  display:inline-flex; flex-direction:row; align-items:center; justify-content:flex-start;
+  gap:5px; min-width:0; font-size:11px; line-height:18px; font-weight:400;
+}
+.app .setting-label > span { min-width:0; }
+.app .setting-hint {
+  display:inline-flex; align-items:center; justify-content:center; flex:0 0 18px;
+  width:18px; height:18px; min-height:18px; margin:0; padding:2px;
+  border:0; border-radius:3px; background:transparent; color:var(--dim);
+  font-weight:400; cursor:help; box-shadow:none;
+}
+.app .setting-hint:is(:hover,:focus-visible) { background:var(--ui-hover); color:var(--muted); outline:0; }
+.app .setting-hint svg { display:block; width:13px; height:13px; stroke-width:1.75; }
+.setting-tooltip {
+  position:fixed; z-index:200; max-width:min(340px,calc(100vw - 16px)); width:max-content;
+  padding:8px 10px; border:1px solid var(--border); border-radius:4px;
+  background:var(--surface); color:var(--text); box-shadow:0 4px 14px #0003;
+  font:400 12px/18px "Segoe UI",system-ui,sans-serif; text-align:left; overflow-wrap:anywhere;
+  pointer-events:none; -webkit-font-smoothing:antialiased;
+}
+
+.settings-floating-actions { position:absolute; z-index:35; top:5px; right:145px; display:flex; gap:4px; padding:0 4px; background:var(--sidebar); border-radius:4px; }
+.app .settings-floating-actions .button { height:20px; min-height:20px; padding:0 8px; gap:5px; font-size:11px; line-height:16px; }
+.app .settings-floating-actions .button:disabled { background:transparent; color:var(--dim); border-color:var(--subtle-border); box-shadow:none; filter:none; cursor:default; }
+@media (max-width:700px) {
+  .settings-floating-actions { right:103px; }
+  .app .settings-floating-actions .button { width:24px;padding:0;gap:0;font-size:0; }
+}

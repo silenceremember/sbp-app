@@ -1,0 +1,40 @@
+{
+  "name": "sbp-app",
+  "version": "0.3.0-beta.1",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1",
+    "build": "tsc -b && vite build",
+    "preview": "vite preview --host 127.0.0.1",
+    "tauri": "tauri",
+    "local:doctor": "powershell -NoProfile -File scripts/local.ps1 doctor",
+    "local:dev": "powershell -NoProfile -File scripts/local.ps1 dev",
+    "local:demo": "powershell -NoProfile -File scripts/local.ps1 demo",
+    "local:bundle": "powershell -NoProfile -File scripts/local.ps1 bundle",
+    "local:build": "powershell -NoProfile -File scripts/local.ps1 build",
+    "local:android": "powershell -NoProfile -File scripts/local.ps1 android",
+    "local:android-dev": "powershell -NoProfile -File scripts/local.ps1 android-dev",
+    "local:test": "powershell -NoProfile -File scripts/local.ps1 test",
+    "test": "vitest run",
+    "local:verify": "powershell -NoProfile -File scripts/verify-local.ps1"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "2.12.4",
+    "lucide-react": "1.73.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.65.1",
+    "@tauri-apps/cli": "2.12.4",
+    "@types/node": "^24.19.2",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "@vitejs/plugin-react": "6.3.0",
+    "prettier": "^3.10.1",
+    "typescript": "7.0.2",
+    "vite": "8.3.8",
+    "vitest": "^4"
+  }
+}

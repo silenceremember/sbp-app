@@ -1,0 +1,3 @@
+components.css -text whitespace=cr-at-eol
+
+*.js -text whitespace=cr-at-eol

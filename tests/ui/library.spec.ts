@@ -1,0 +1,2567 @@
+import { expect, test } from "@playwright/test";
+
+test.beforeEach(async ({ page }) => {
+  await page.addInitScript(() => {
+    const settings = {
+      proxy_port: 10808,
+      connection_mode: "proxy",
+      system_proxy: true,
+      auto_switch: true,
+      theme: "dark",
+      language: "ru",
+      test_url: "https://www.gstatic.com/generate_204",
+      dns: ["1.1.1.1"],
+      ...JSON.parse(sessionStorage.getItem("sbp-test-settings") ?? "{}"),
+    };
+    const profiles = [
+      {
+        id: "one",
+        name: "Sofia · основной",
+        protocol: "vless",
+        engine: "xray",
+        server: "bg.example.test",
+        port: 443,
+        group: "SBP",
+        source: null,
+        warnings: [],
+      },
+      {
+        id: "two",
+        name: "Amsterdam · резерв",
+        protocol: "amneziawg",
+        engine: "amnezia_wg",
+        server: "nl.example.test",
+        port: 51820,
+        group: "SBP",
+        source: null,
+        warnings: [],
+      },
+      {
+        id: "three",
+        name: "Telemost",
+        protocol: "bypass-telemost",
+        engine: "bypass",
+        server: "telemost.example.test",
+        port: 443,
+        group: "Whitelist",
+        source: null,
+        warnings: [],
+      },
+    ];
+    let view: any = { profiles, settings, selected: "one", subscriptions: [] };
+    let runtime: any = {
+      state: "disconnected",
+      session_active: false,
+      profile_id: null,
+      port: null,
+      mode: "proxy",
+      latency_ms: null,
+      sent: 0,
+      received: 0,
+      switches: 0,
+      error: null,
+    };
+    let activeConnections: any[] = [];
+    const connections: string[] = [];
+    const connectionSettings: any[] = [];
+    let clipboard = "";
+    Object.defineProperty(window, "__sbpTest", {
+      value: {
+        connections,
+        connectionSettings,
+        liveConnections: (rows: any[]) => {
+          activeConnections = rows;
+        },
+        clipboard: () => clipboard,
+        traffic: (sent: number, received: number) => {
+          runtime = { ...runtime, sent, received };
+        },
+        subscription: (s: any) => {
+          view.subscriptions.push(s);
+          view.profiles[0].source = s.id;
+        },
+        fail: () => {
+          runtime = {
+            ...runtime,
+            state: "failed",
+            error: "Test connection failure",
+          };
+        },
+        recover: () => {
+          runtime = { ...runtime, state:"connected", session_active:true, profile_id:"one", error:null };
+        },
+        failover: (id: string) => {
+          runtime = { ...runtime, state: "connected", session_active: true, profile_id: id, switches: runtime.switches + 1 };
+        },
+        view: () => structuredClone(view),
+        add: (p: any) => view.profiles.push(p),
+      },
+    });
+    Object.defineProperty(window, "__TAURI_INTERNALS__", {
+      value: {
+        metadata: { currentWindow: { label: "main" } },
+        transformCallback: () => 1,
+        unregisterCallback: () => {},
+        invoke: async (command: string, args: Record<string, any>) => {
+          if (
+            command.startsWith("plugin:window|") ||
+            command.startsWith("plugin:event|")
+          )
+            return false;
+          if (command === "initialize" || command === "library")
+            return structuredClone(view);
+          if (command === "runtime_status") return runtime;
+          if (command === "active_connections")
+            return structuredClone(activeConnections);
+          if (command === "close_active_connection") {
+            activeConnections = activeConnections.filter(
+              (r) => r.id !== args.id,
+            );
+            return;
+          }
+          if (command === "copy_text") {
+            clipboard = args.text;
+            return;
+          }
+          if (command === "engine_events") return [];
+          if (command === "inspect_backup") {
+            const copy = JSON.parse(args.text);
+            return { profiles: copy.profiles.length, subscriptions: copy.subscriptions.length };
+          }
+          if (command === "connection_diagnostics")
+            return { dns_udp: true, https: true };
+          if (command === "connect_profile") {
+            connections.push(args.id);
+            const effective = structuredClone(args.preview ?? view.settings);
+            connectionSettings.push(effective);
+            runtime = {
+              ...runtime,
+              state: "connected",
+              session_active: true,
+              profile_id: args.id,
+              port: effective.proxy_port,
+              mode: effective.connection_mode ?? "proxy",
+              latency_ms: 20,
+            };
+            return;
+          }
+          if (command === "disconnect") {
+            runtime = {
+              ...runtime,
+              state: "disconnected",
+              session_active: false,
+              profile_id: null,
+              port: null,
+            };
+            return;
+          }
+          if (command === "update_status")
+            return {
+              state: "idle",
+              version: null,
+              notes: "",
+              downloaded: 0,
+              total: 0,
+              last_checked: 0,
+              error: null,
+            };
+          if (command === "select_profile") {
+            view.selected = args.id;
+            return;
+          }
+          if (command === "get_profile") {
+            const profile = view.profiles.find((p: any) => p.id === args.id);
+            if (!profile) throw new Error("profile_not_found");
+            return {
+              ...structuredClone(profile),
+              fields: { type: "raw", security: "none" },
+              configuration: "",
+              raw_outbound: "",
+              raw_mode: false,
+              members: [],
+              strategy: "leastPing",
+            };
+          }
+          if (command === "test_profile")
+            return {
+              kind: args.kind,
+              ok: true,
+              latency_ms: 42,
+              mbps: 98.5,
+              bytes: 10000000,
+              error: null,
+              tested_at: 1700000000,
+            };
+          if (command === "profile_action") {
+            if (args.action === "clone")
+              view.profiles.push(
+                ...view.profiles
+                  .filter((p) => args.ids.includes(p.id))
+                  .map((p) => ({
+                    ...p,
+                    id: p.id + "copy",
+                    name: p.name + " · копия",
+                  })),
+              );
+            if (args.action === "group")
+              view.profiles.forEach((p) => {
+                if (args.ids.includes(p.id)) p.group = args.value;
+              });
+            return structuredClone(view);
+          }
+          if (command === "save_settings") {
+            view.settings = args.settings;
+            return structuredClone(view);
+          }
+          if (command === "remove_profiles") {
+            view.profiles = view.profiles.filter(
+              (p) => !args.ids.includes(p.id),
+            );
+            return structuredClone(view);
+          }
+          if (command === "import_profiles") throw "unsupported_protocol";
+          throw new Error(`Unexpected command: ${command}`);
+        },
+      },
+    });
+    Object.defineProperty(window, "__TAURI_EVENT_PLUGIN_INTERNALS__", {
+      value: { unregisterListener: () => {} },
+    });
+    Object.defineProperty(window, "isTauri", { value: true });
+  });
+  await page.goto("/");
+  await expect(page.getByLabel("Пароль", { exact: true })).toHaveCount(0);
+  await expect(page.locator('[data-protocol-id="one"]')).toBeVisible({
+    timeout: 30000,
+  });
+});
+
+test("an invalid new backup clears the previous restore target", async ({ page }) => {
+  await page.getByRole("button", { name: "Настройки", exact: true }).click();
+  await page.locator(".settings-tabs").getByRole("button", { name: "Резервные копии", exact: true }).click();
+  const file = page.locator('#settings-form input[type="file"]');
+  await file.setInputFiles({ name: "valid-backup.json", mimeType: "application/json", buffer: Buffer.from('{"profiles":[{}],"subscriptions":[]}') });
+  await expect(page.getByRole("button", { name: "Восстановить", exact: true })).toBeVisible();
+  await expect(page.locator(".backup-preview")).toContainText("valid-backup.json");
+  await file.setInputFiles({ name: "broken-backup.json", mimeType: "application/json", buffer: Buffer.from("not JSON") });
+  await expect(page.getByRole("button", { name: "Восстановить", exact: true })).toHaveCount(0);
+  await expect(page.locator(".backup-preview")).toHaveCount(0);
+  await expect(page.getByRole("log").locator(".error")).toHaveCount(1);
+  await expect(page.getByRole("alert")).toHaveCount(0);
+});
+
+test("an empty server search stays above its dock and resets on reopen", async ({ page }) => {
+  await page.evaluate(() => {
+    const app = (window as any).__sbpTest;
+    const sample = app.view().profiles[0];
+    for (let i = 0; i < 8; i++) app.add({ ...sample, id: `extra-${i}`, server: `extra-${i}.example.test` });
+  });
+  await expect(page.locator('[data-protocol-id="extra-7"]')).toBeAttached({ timeout: 10000 });
+  const picker = page.locator(".bottom-connection").getByRole("combobox", { name: "Сервер", exact: true });
+  await picker.click();
+  const popup = page.locator(".ui-select-popup:visible");
+  await popup.getByLabel("Поиск вариантов").fill("no-such-server");
+  await expect(popup.getByRole("status")).toHaveText("Ничего не найдено");
+  const bounds = await popup.boundingBox();
+  const anchor = await picker.boundingBox();
+  expect(bounds!.y + bounds!.height).toBeLessThanOrEqual(anchor!.y);
+  await page.keyboard.press("Escape");
+  await picker.click();
+  await expect(popup.getByRole("status")).toBeHidden();
+  await expect(popup.getByRole("option").first()).toBeVisible();
+});
+
+test("creation menu remains reachable after the toolbar wraps", async ({ page }) => {
+  await page.setViewportSize({ width: 640, height: 600 });
+  await page.locator(".configuration-menu summary").click();
+  const menu = page.locator(".configuration-options");
+  const bounds = await menu.boundingBox();
+  expect(bounds!.x).toBeGreaterThanOrEqual(0);
+  expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(640);
+  await menu.getByRole("button", { name: "VMess", exact: true }).click();
+  await expect(page.getByRole("dialog")).toBeVisible();
+});
+
+test("errors stay in the log without switching panes or moving the layout", async ({ page }) => {
+  const panel = page.getByRole("region", { name: "Логи подключения" });
+  const separator = page.getByRole("separator", { name: "Высота логов" });
+  const tab = page.getByRole("button", { name: "Логи", exact: true });
+  const connections = page.getByRole("button", { name: "Соединения", exact: true });
+  await connections.click();
+  for (let i = 0; i < 8; i++) await separator.press("ArrowDown");
+  await expect(separator).toHaveAttribute("aria-valuenow", "36");
+  const box = await panel.boundingBox();
+  const toolbar = await page.locator(".toolbar").boundingBox();
+  await page.evaluate(() => (window as any).__sbpTest.fail());
+  await expect(tab).toHaveAttribute("data-unread", "true");
+  await expect(connections).toHaveClass(/active/);
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  expect(await panel.boundingBox()).toEqual(box);
+  expect(await page.locator(".toolbar").boundingBox()).toEqual(toolbar);
+  await separator.press("ArrowUp");
+  await expect(tab).toHaveAttribute("data-unread", "true");
+  await tab.click();
+  await expect(tab).not.toHaveAttribute("data-unread", "true");
+  await expect(page.getByRole("log")).toContainText("Test connection failure");
+});
+
+test("pending connection names the requested profile before the native command resolves", async ({ page }) => {
+  await page.evaluate(() => {
+    const tauri = (window as any).__TAURI_INTERNALS__;
+    const invoke = tauri.invoke;
+    tauri.invoke = async (command: string, args: any) => {
+      if (command === "connect_profile") {
+        await new Promise<void>((done) => { (window as any).__sbpTest.resume = done; });
+      }
+      return invoke(command, args);
+    };
+  });
+  const button = page.getByRole("button", { name: "Подключить", exact: true });
+  await button.click();
+  await expect(button).toBeDisabled();
+  await expect(page.locator(".connection-name")).toContainText("Подключение");
+  await expect(page.locator(".connection-name")).toContainText("Sofia");
+  await expect(page.getByRole("log")).toContainText("Подключение: Sofia");
+  await page.evaluate(() => (window as any).__sbpTest.resume());
+  await expect(page.getByRole("log")).toContainText("Подключено: Sofia");
+  await expect(page.locator(".connection-name")).not.toContainText("Подключение");
+});
+
+test("engine warnings carry details and obey filters, copying and clearing", async ({ page }) => {
+  await page.evaluate(() => {
+    const tauri = (window as any).__TAURI_INTERNALS__;
+    const invoke = tauri.invoke;
+    tauri.invoke = async (command: string, args: any) => {
+      if (command !== "engine_events") return invoke(command, args);
+      const event = { engine: "Xray", time: 1735689600, protocol: "XHTTP" };
+      return [
+        { ...event, id: 1, code: "listener_ready", level: "info", port: 10808 },
+        { ...event, id: 2, code: "probe_http_status", level: "warn", elapsed_ms: 52, http_status: 503 },
+      ];
+    };
+  });
+  const logs = page.getByRole("log");
+  await expect(logs).toContainText("127.0.0.1:10808");
+  await expect(logs).toContainText("HTTP 503, 52 мс");
+  await page.getByRole("combobox", { name: "Уровень логов", exact: true }).click();
+  await page.getByRole("option", { name: "WARN", exact: true }).click();
+  await expect(logs.locator(".warn")).toHaveCount(1);
+  await page.getByRole("button", { name: "Скопировать логи", exact: true }).click();
+  const copied = await page.evaluate(() => (window as any).__sbpTest.clipboard());
+  expect(copied).toContain("WARN Xray / XHTTP");
+  expect(copied).not.toContain("INFO");
+  await page.getByRole("button", { name: "Очистить логи", exact: true }).click();
+  await expect(logs).toContainText("Событий пока нет");
+  await page.evaluate(() => (window as any).__sbpTest.fail());
+  await expect(logs).toContainText("Нет событий по фильтру");
+  await expect(logs.locator(".warn")).toHaveCount(0);
+});
+
+test("settings remember their tab and start a different section at the top", async ({page}) => {
+  await page.setViewportSize({width:640,height:480});
+  await page.getByRole("button", {name:"Настройки",exact:true}).click();
+  await page.locator(".settings-tabs").getByRole("button",{name:"DNS",exact:true}).click();
+  await page.locator("#settings-form").evaluate(el=>el.scrollTop=el.scrollHeight);
+  expect(await page.locator("#settings-form").evaluate(el=>el.scrollTop)).toBeGreaterThan(0);
+  await page.locator(".settings-tabs").getByRole("button",{name:"TUN",exact:true}).click();
+  expect(await page.locator("#settings-form").evaluate(el=>el.scrollTop)).toBe(0);
+  await page.getByRole("button",{name:"Профили",exact:true}).click();
+  await page.getByRole("button",{name:"Настройки",exact:true}).click();
+  await expect(page.locator('.settings-tabs [aria-current="page"]')).toHaveText("TUN");
+  await expect(page.getByLabel("MTU",{exact:true})).toBeVisible();
+  await page.setViewportSize({width:1220,height:780});
+  const backupTab = page.locator(".settings-tabs").getByRole("button",{name:"Резервные копии",exact:true});
+  await backupTab.click();
+  await page.setViewportSize({width:480,height:600});
+  await expect.poll(async () => {
+    const box = (await backupTab.boundingBox())!;
+    return box.x >= 0 && box.x + box.width <= 480;
+  }).toBe(true);
+  await expect(page.getByRole("button",{name:"Создать резервную копию",exact:true})).toBeVisible();
+});
+
+test("overflowing settings tabs have navigation without changing the active page", async ({ page }) => {
+  await page.setViewportSize({ width: 480, height: 600 });
+  await page.getByRole("button", { name: "Настройки", exact: true }).click();
+  const next = page.getByRole("button", { name: "Следующие разделы настроек", exact: true });
+  const previous = page.getByRole("button", { name: "Предыдущие разделы настроек", exact: true });
+  await expect(previous).toBeDisabled();
+  await next.click();
+  await next.click();
+  await expect(next).toBeDisabled();
+  const updates = page.locator(".settings-tabs").getByRole("button", { name: "Обновления", exact: true });
+  await expect(updates).toBeInViewport({ ratio: 1 });
+  await updates.click();
+  await previous.click();
+  await previous.click();
+  await expect(previous).toBeDisabled();
+  await expect(page.locator(".settings-tabs").getByRole("button", { name: "Основные", exact: true })).toBeInViewport({ ratio: 1 });
+  await expect(updates).toHaveAttribute("aria-current", "page");
+  await page.setViewportSize({ width: 1220, height: 780 });
+  await expect(next).toHaveCount(0);
+  await expect(updates).toBeInViewport({ ratio: 1 });
+});
+
+test("dialogs contain keyboard focus and Escape closes a popup before its editor", async ({page}) => {
+  const add=page.locator(".configuration-menu summary");
+  for(const name of ["VLESS","Добавить SBP","Ссылки / файл"]) {
+    await add.click();
+    await page.locator(".configuration-options").getByRole("button",{name,exact:name!=="Ссылки / файл"}).click();
+    const dialog=page.getByRole("dialog");
+    await expect(dialog).toBeVisible();
+    for(let i=0;i<20;i++) await page.keyboard.press("Tab");
+    expect(await dialog.evaluate(el=>el.contains(document.activeElement))).toBe(true);
+    if(name==="VLESS") {
+      await dialog.locator(".ui-select-trigger").first().click();
+      await expect(page.locator('.ui-select-popup:popover-open')).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(dialog).toBeVisible();
+      await expect(page.locator('.ui-select-popup:popover-open')).toHaveCount(0);
+    }
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+    await expect(add).toBeFocused();
+  }
+});
+
+test("an empty profile search has a direct reset action", async ({page}) => {
+  await page.getByLabel("Поиск профилей").fill("no-such-profile");
+  await expect(page.getByText("Профили не найдены",{exact:true})).toBeVisible();
+  await page.getByRole("button",{name:"Сбросить поиск",exact:true}).click();
+  await expect(page.getByLabel("Поиск профилей")).toHaveValue("");
+  await expect(page.getByLabel("Поиск профилей")).toBeFocused();
+  await expect(page.locator('[data-protocol-id="one"]')).toBeVisible();
+});
+
+test("settings keep one vertical flow, a full width tab strip and final fields clear of the log overlay", async ({ page }) => {
+  for (const width of [1220, 800, 480]) {
+    await page.setViewportSize({ width, height: 600 });
+    await page.getByRole("button", { name: "Настройки", exact: true }).click();
+    await page.locator(".settings-tabs").getByRole("button", { name: "Основные", exact: true }).click();
+    const rows = await page.locator(".settings-general > .setting-row").evaluateAll(elements => elements.map(element => {
+      const { top, bottom, left, right } = element.getBoundingClientRect();
+      return { top, bottom, left, right };
+    }));
+    expect(rows.length).toBeGreaterThan(1);
+    for (let index = 1; index < rows.length; index++) {
+      expect(rows[index].top).toBeGreaterThanOrEqual(rows[index - 1].bottom);
+      expect(rows[index].left).toBe(rows[0].left);
+      expect(rows[index].right).toBe(rows[0].right);
+    }
+    await page.locator(".settings-tabs").getByRole("button", { name: "DNS", exact: true }).click();
+    const form = page.locator("#settings-form");
+    await form.evaluate(el => { el.scrollTop = el.scrollHeight; });
+    const bounds = await form.evaluate(el => {
+      const last = el.querySelector("textarea")!.getBoundingClientRect();
+      const dock = document.querySelector(".connection-log")!.getBoundingClientRect();
+      const tabs = document.querySelector(".settings-tabs")!.getBoundingClientRect();
+      return { bottom: last.bottom, dockTop: dock.top, right: tabs.right,
+        horizontalOverflow: el.scrollWidth > el.clientWidth };
+    });
+    expect(bounds.bottom).toBeLessThanOrEqual(bounds.dockTop);
+    expect(bounds.right).toBe(width);
+    expect(bounds.horizontalOverflow).toBe(false);
+    await page.screenshot({path:`artifacts/settings-final-field-${width}.png`});
+    const save = await page.getByRole("button", { name: "Сохранить настройки", exact: true }).boundingBox();
+    expect(save!.y + save!.height).toBeLessThanOrEqual(30);
+  }
+});
+
+test("recovery keeps an error once and permits another identical failure", async ({ page }) => {
+  const errors = page.getByRole("log").locator(".error");
+  await page.evaluate(() => (window as any).__sbpTest.fail());
+  await expect(errors).toContainText("Test connection failure");
+  await page.evaluate(() => (window as any).__sbpTest.recover());
+  await expect(page.getByRole("log")).toContainText("Подключено");
+  await expect(errors).toHaveCount(1);
+  await page.evaluate(() => (window as any).__sbpTest.fail());
+  await expect(errors).toHaveCount(2);
+  await expect(page.getByRole("alert")).toHaveCount(0);
+});
+
+test("context deletion confirms the selected profiles and cancellation preserves them", async ({ page }) => {
+  await page.getByRole("searchbox", { name: "Поиск профилей" }).fill("sofia");
+  await expect(page.locator("[data-profile-id]")).toHaveCount(1);
+  const row = page.locator('[data-profile-id="one"]');
+  await row.click();
+  await row.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Удалить выбранные" }).click();
+  const confirmation = page.getByRole("dialog", { name: "Удалить профили?" });
+  await expect(confirmation).toBeVisible();
+  await expect(confirmation.locator(".deletion-list li")).toHaveText(["Sofia · основной"]);
+  expect(await page.evaluate(() => (window as any).__sbpTest.view().profiles.length)).toBe(3);
+  await confirmation.getByRole("button", { name: "Отмена", exact: true }).click();
+  await expect(confirmation).toHaveCount(0);
+  await expect(row).toBeVisible();
+  expect(await page.evaluate(() => (window as any).__sbpTest.view().profiles.length)).toBe(3);
+  await row.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Удалить выбранные" }).click();
+  await confirmation.getByRole("button", { name: "Удалить", exact: true }).click();
+  await expect(confirmation).toHaveCount(0);
+  await expect(row).toHaveCount(0);
+  await page.getByRole("searchbox", { name: "Поиск профилей" }).fill("");
+  await expect(page.locator("[data-profile-id]")).toHaveCount(2);
+  await expect(page.locator('[data-profile-id="two"]')).toBeVisible();
+  await expect(page.locator('[data-profile-id="three"]')).toBeVisible();
+});
+
+test("selecting servers keeps toolbar controls and geometry unchanged", async ({ page }) => {
+  const toolbar = page.locator(".profiles-page .toolbar");
+  const one = page.locator('[data-profile-id="one"]');
+  const two = page.locator('[data-profile-id="two"]');
+  const controls = () => toolbar.locator(":scope > *").evaluateAll(elements => elements.map(element => {
+    const { x, y, width, height } = element.getBoundingClientRect();
+    return { text: element.textContent, x, y, width, height };
+  }));
+  for (const width of [1220, 640]) {
+    await page.setViewportSize({ width, height: 780 });
+    await page.getByLabel("Свободная область списка").click();
+    const originalControls = await controls();
+    const originalBounds = await toolbar.boundingBox();
+    await one.locator(".server-cell").click();
+    await expect(one).toHaveAttribute("aria-selected", "true");
+    expect(await controls()).toEqual(originalControls);
+    expect(await toolbar.boundingBox()).toEqual(originalBounds);
+    await two.locator(".server-cell").click({ modifiers: ["Control"] });
+    await expect(page.locator('.server-entry[aria-selected="true"]')).toHaveCount(2);
+    expect(await controls()).toEqual(originalControls);
+    expect(await toolbar.boundingBox()).toEqual(originalBounds);
+    await expect(toolbar.getByRole("button", { name: /Удалить/ })).toHaveCount(0);
+  }
+});
+
+test("import retains content and logs each failed attempt", async ({
+  page,
+}) => {
+  await page.locator(".configuration-menu summary").click();
+  await page
+    .getByRole("button", { name: "Ссылки / файл", exact: false })
+    .click();
+  await page.getByLabel("Ссылки или конфигурация").fill("invalid://bad");
+  await page
+    .getByRole("button", { name: "Импортировать", exact: true })
+    .click();
+  const errors = page.locator(".log-lines .error");
+  await expect(errors).toContainText("Неизвестный формат ссылки");
+  await page.getByRole("button", { name: "Импортировать", exact: true }).click();
+  await expect(errors).toHaveCount(2);
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  await expect(page.getByLabel("Ссылки или конфигурация")).toHaveValue(
+    "invalid://bad",
+  );
+});
+
+test("desktop layout is compact and connection remains truthful", async ({
+  page,
+}) => {
+  expect(
+    (await page.locator(".profiles-page .toolbar").boundingBox())!.height,
+  ).toBeLessThanOrEqual(36);
+  expect((await page.locator(".search").boundingBox())!.height).toBe(28);
+  await page.setViewportSize({ width: 1220, height: 780 });
+  await expect(page.getByText("Не подключено", { exact: true })).toBeVisible();
+  const row = await page.locator("[data-profile-id]").first().boundingBox();
+  expect(row!.height).toBeLessThanOrEqual(90);
+  await page.screenshot({ path: "artifacts/sbp-app-desktop.png" });
+});
+
+test("mobile layout fits screen width", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const overflow = await page.evaluate(
+    () => document.documentElement.scrollWidth > innerWidth,
+  );
+  expect(overflow).toBe(false);
+  await expect(
+    page.getByRole("button", { name: "Подключить", exact: true }).first(),
+  ).toBeVisible();
+  await page.screenshot({ path: "artifacts/sbp-app-android-layout.png" });
+});
+
+test("context actions select without connecting, clone, move and test", async ({
+  page,
+}) => {
+  const row = page.locator('[data-profile-id="one"]');
+  await row.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Выбрать активным" }).click();
+  await expect(page.getByText("Не подключено", { exact: true })).toBeVisible();
+  await row.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Клонировать выбранные" }).click();
+  await expect(page.locator("[data-protocol-id]")).toHaveCount(4);
+  await page.locator('[data-protocol-id="onecopy"]').click({ button: "right" });
+  const copy = page.locator('[data-profile-id="onecopy"]');
+  await page.getByRole("menuitem", { name: "Перенести в группу…" }).click();
+  await page.getByRole("dialog").getByRole("combobox").fill("Personal");
+  await page.getByRole("button", { name: "Перенести 1" }).click();
+  await expect(
+    copy.locator("xpath=preceding-sibling::tr[@data-section-key][1]"),
+  ).toHaveAttribute("data-section-key", "group:Personal");
+  await copy.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Реальная задержка" }).click();
+  await expect(copy).toContainText("42 мс");
+  await expect(page.getByText("Не подключено", { exact: true })).toBeVisible();
+  await page.getByRole("radio", { name: "VPN устройства", exact: true }).click();
+  await expect(page.getByRole("radio", { name: "VPN устройства", exact: true })).toBeChecked();
+  await page.getByRole("radiogroup", { name: "Режим маршрутизации", exact: true })
+    .getByRole("radio", { name: "Весь трафик", exact: true }).click();
+  await expect(page.getByText("Не подключено", { exact: true })).toBeVisible();
+});
+
+test("automatic fallback keeps the main disconnect action available", async ({ page }) => {
+  await page.getByRole("button", { name: "Подключить", exact: true }).click();
+  await page.evaluate(() => (window as any).__sbpTest.failover("two"));
+  await expect(page.locator(".connection-name strong")).toHaveText("Amsterdam · резерв");
+  await expect(page.getByRole("button", { name: "Переключить", exact: true })).toHaveCount(0);
+  await page.getByRole("button", { name: "Отключить", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Подключить", exact: true })).toBeVisible();
+  expect(await page.evaluate(() => (window as any).__sbpTest.connections)).toEqual(["one"]);
+});
+
+test("tree navigation and explicit server switching replace removed pages", async ({
+  page,
+}) => {
+  const nav = page.getByRole("navigation", { name: "Основная навигация" });
+  await expect(nav.getByRole("button")).toHaveCount(2);
+  for (const label of ["Подписки", "Журнал", "Группы", "Обновления"])
+    await expect(
+      nav.getByRole("button", { name: label, exact: true }),
+    ).toHaveCount(0);
+  for (const name of ["Порт", "Транспорт", "TLS"])
+    await expect(
+      page.getByRole("columnheader", { name, exact: true }),
+    ).toBeVisible();
+  await page
+    .getByRole("button", {
+      name: "Свернуть SBP",
+      exact: true,
+    })
+    .click();
+  await expect(page.locator('[data-protocol-id="one"]')).toHaveCount(0);
+  await page.getByLabel("Поиск профилей").fill("Sofia");
+  await expect(page.locator('[data-profile-id="one"]')).toBeVisible();
+  await page.getByLabel("Поиск профилей").fill("");
+  await expect(page.locator('[data-protocol-id="one"]')).toHaveCount(0);
+  await page.getByRole("combobox", { name: "Сервер", exact: true }).click();
+  await page
+    .getByRole("option", { name: "nl.example.test", exact: true })
+    .click();
+  await expect(page.locator("#connection-protocol")).toHaveValue("two");
+  expect(
+    await page.evaluate(() => (window as any).__sbpTest.connections),
+  ).toEqual([]);
+  await page.getByRole("button", { name: "Подключить", exact: true }).click();
+  await expect(
+    page.getByRole("button", { name: "Отключить", exact: true }),
+  ).toBeVisible();
+  await page.getByRole("combobox", { name: "Сервер", exact: true }).click();
+  await page
+    .getByRole("option", { name: "bg.example.test", exact: true })
+    .click();
+  await page.getByRole("button", { name: "Переключить", exact: true }).click();
+  await expect
+    .poll(() => page.evaluate(() => (window as any).__sbpTest.connections))
+    .toEqual(["two", "one"]);
+  await page.getByRole("button", { name: "Настройки", exact: true }).click();
+  await page.getByRole("button", { name: "Обновления", exact: true }).click();
+  await page.getByLabel("Проверять автоматически").uncheck();
+  await page.getByRole("button", { name: "Основные", exact: true }).click();
+  await page
+    .getByRole("button", { name: "Сохранить настройки", exact: true })
+    .click();
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () => (window as any).__sbpTest.view().settings.updates.automatic,
+      ),
+    )
+    .toBe(false);
+  await expect(page.locator("form form")).toHaveCount(0);
+});
+
+test("subscription actions live in Add and bottom logs stay available", async ({
+  page,
+}) => {
+  await expect(
+    page.getByRole("region", { name: "Логи подключения" }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: /^(Скрыть|Показать|Закрыть) логи$/ }),
+  ).toHaveCount(0);
+  await page.locator('[data-protocol-id="one"]').dblclick();
+  await page.getByRole("button", { name: "Подключить", exact: true }).click();
+  await expect(
+    page.getByRole("button", { name: "Отключить", exact: true }),
+  ).toBeVisible();
+  await expect(page.getByRole("log")).toContainText("Sofia · основной");
+  await expect(page.locator(".window-bar")).not.toContainText("SBP");
+  await page.locator(".configuration-menu summary").click();
+  await page.getByRole("button", { name: "Добавить SBP", exact: true }).click();
+  await expect(
+    page.getByRole("dialog", { name: "Добавить SBP" }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Закрыть добавление SBP" }).click();
+  await page.locator(".configuration-menu summary").click();
+  await page
+    .getByRole("button", { name: "Добавить подписку", exact: true })
+    .click();
+  await expect(
+    page.getByRole("dialog", { name: "Добавить подписку", exact: true }),
+  ).toBeVisible();
+});
+
+test("protocol blocks share a server row and change the correct profile metadata and context target", async ({
+  page,
+}) => {
+  await page.evaluate(() =>
+    localStorage.setItem(
+      "sbp.connection-folds",
+      JSON.stringify([JSON.stringify(["group:SBP", "bg.example.test"])]),
+    ),
+  );
+  await page.reload();
+  await expect(page.locator('[data-protocol-id="one"]')).toBeVisible();
+  await page.evaluate(() => {
+    const t = (window as any).__sbpTest;
+    const p = t.view().profiles[0];
+    t.add({
+      ...p,
+      id: "awg",
+      name: "Sofia AWG",
+      protocol: "amneziawg",
+      port: 51820,
+      transport: "udp",
+      tls: "none",
+    });
+  });
+  await expect(page.locator('[data-protocol-id="awg"]')).toBeVisible({
+    timeout: 8000,
+  });
+  await expect(page.locator("[data-profile-id]")).toHaveCount(3);
+  await page.locator('[data-protocol-id="awg"]').click();
+  await expect(page.locator('[data-profile-id="awg"]')).toHaveCount(0);
+  await expect(page.locator("#connection-protocol")).toHaveValue("one");
+  await expect(page.locator('[data-protocol-id="awg"]')).toHaveAttribute(
+    "aria-pressed",
+    "false",
+  );
+  await page.locator('[data-protocol-id="awg"]').dblclick();
+  await expect(page.locator("#connection-protocol")).toHaveValue("awg");
+  await expect(page.locator('[data-profile-id="awg"]')).toContainText("51820");
+  await expect(page.locator('[data-profile-id="awg"]')).toContainText("udp");
+  expect(
+    await page.evaluate(() => (window as any).__sbpTest.connections),
+  ).toEqual([]);
+  await page.locator('[data-protocol-id="one"]').dblclick();
+  await page.getByRole("button", { name: "Подключить", exact: true }).click();
+  await expect(page.locator('[data-protocol-id="one"]')).toHaveClass(/live/);
+  await expect(page.locator('[data-protocol-id="one"]')).not.toContainText(
+    "Подключён",
+  );
+  await page.locator('[data-protocol-id="awg"]').click();
+  await expect(page.locator('[data-protocol-id="awg"]')).toHaveAttribute(
+    "aria-description",
+    "Не подключён",
+  );
+  await expect(page.locator('[data-protocol-id="awg"]')).not.toContainText(
+    "Выбран",
+  );
+  await expect(page.locator('[data-protocol-id="one"]')).toHaveAttribute(
+    "aria-description",
+    "Выбран и подключён",
+  );
+  expect(
+    await page.evaluate(() => (window as any).__sbpTest.connections),
+  ).toEqual(["one"]);
+  const serverRow = page.locator('[data-profile-id="one"]');
+  expect((await serverRow.boundingBox())!.height).toBeLessThanOrEqual(36);
+  await expect(
+    page.getByRole("button", { name: /^(Свернуть|Развернуть) сервер / }),
+  ).toHaveCount(0);
+  await expect(serverRow.locator(".protocol-block.live")).toHaveCount(1);
+  const titleBox = (await serverRow.locator(".server-title").boundingBox())!;
+  const protocolsBox = (await serverRow
+    .locator(".protocol-blocks")
+    .boundingBox())!;
+  expect(
+    Math.abs(
+      titleBox.y +
+        titleBox.height / 2 -
+        protocolsBox.y -
+        protocolsBox.height / 2,
+    ),
+  ).toBeLessThanOrEqual(1);
+  await serverRow.locator(".port-column").dblclick();
+  const editor = page.getByRole("dialog", { name: "Изменить VLESS", exact: true });
+  await expect(editor).toBeVisible();
+  await expect(editor.getByLabel("Название", { exact: true })).toHaveValue("Sofia · основной");
+  expect(
+    await page.evaluate(() => (window as any).__sbpTest.connections),
+  ).toEqual(["one"]);
+  await editor.getByRole("button", { name: "Закрыть редактор" }).click();
+  await page.locator('[data-protocol-id="awg"]').dblclick();
+  await expect(page.locator('[data-protocol-id="awg"]')).toHaveClass(/live/);
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(page.locator('[data-protocol-id="one"]')).not.toHaveClass(
+    /live/,
+  );
+  expect(
+    await page.evaluate(() => (window as any).__sbpTest.connections),
+  ).toEqual(["one", "awg"]);
+  await page.locator('[data-protocol-id="awg"]').dblclick();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  expect(
+    await page.evaluate(() => (window as any).__sbpTest.connections),
+  ).toEqual(["one", "awg"]);
+  await page.getByRole("button", { name: "Отключить", exact: true }).click();
+  await expect(page.locator(".protocol-block.live")).toHaveCount(0);
+  await page.locator('[data-protocol-id="one"]').click();
+  await page.locator('[data-protocol-id="awg"]').click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Клонировать выбранные" }).click();
+  await expect(page.locator('[data-protocol-id="awgcopy"]')).toBeVisible();
+  await expect(page.locator('[data-protocol-id="onecopy"]')).toHaveCount(0);
+});
+
+test("bottom dock stays visible while logs resize on desktop and mobile", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1220, height: 780 });
+  await expect(page.locator(".sidebar")).toHaveCount(0);
+  const dock = await page
+    .getByRole("region", { name: "Состояние подключения" })
+    .boundingBox();
+  expect(dock!.y + dock!.height).toBe(780);
+  const panel = page.getByRole("region", { name: "Логи подключения" });
+  const initial = (await panel.boundingBox())!;
+  const grip = (await page
+    .getByRole("separator", { name: "Высота логов" })
+    .boundingBox())!;
+  await page.mouse.move(grip.x + 200, grip.y + 3);
+  await page.mouse.down();
+  await page.mouse.move(grip.x + 200, grip.y - 57, { steps: 5 });
+  await page.mouse.up();
+  expect((await panel.boundingBox())!.height).toBeGreaterThan(
+    initial.height + 40,
+  );
+  await expect(
+    page.getByRole("button", { name: "Открепить логи", exact: true }),
+  ).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: "Свернуть логи", exact: true }),
+  ).toHaveCount(0);
+  await expect(panel).toHaveClass(/log-docked/);
+  await expect(
+    page.getByRole("button", { name: "Закрыть логи", exact: true }),
+  ).toHaveCount(0);
+  await page.setViewportSize({ width: 390, height: 844 });
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth > innerWidth,
+    ),
+  ).toBe(false);
+  await expect(
+    page.getByRole("button", { name: "Подключить", exact: true }),
+  ).toBeVisible();
+});
+
+test("row clicks highlight, row double-click opens its editor, and protocol double-click selects without editing", async ({
+  page,
+}) => {
+  const row = page.locator('[data-profile-id="two"]');
+  await row.click();
+  await expect(row).toHaveAttribute("aria-selected", "true");
+  await row.click();
+  await expect(row).toHaveAttribute("aria-selected", "false");
+  await row.click();
+  await expect(row).toHaveAttribute("aria-selected", "true");
+  await expect(page.locator("#connection-protocol")).toHaveValue("one");
+  expect(
+    await page.evaluate(() => (window as any).__sbpTest.view().selected),
+  ).toBe("one");
+  await row.click({ button: "right" });
+  await page
+    .getByRole("menuitem", { name: "Выбрать активным", exact: true })
+    .click();
+  await expect(page.locator("#connection-protocol")).toHaveValue("two");
+  expect(
+    await page.evaluate(() => (window as any).__sbpTest.connections),
+  ).toEqual([]);
+  await page.locator('[data-profile-id="one"] .server-title').dblclick();
+  const editor = page.getByRole("dialog", { name: "Изменить VLESS", exact: true });
+  await expect(editor).toBeVisible();
+  await expect(editor.getByLabel("Название", { exact: true })).toHaveValue("Sofia · основной");
+  await expect(page.locator("#connection-protocol")).toHaveValue("two");
+  expect(
+    await page.evaluate(() => (window as any).__sbpTest.view().selected),
+  ).toBe("two");
+  expect(
+    await page.evaluate(() => (window as any).__sbpTest.connections),
+  ).toEqual([]);
+  await editor.getByRole("button", { name: "Закрыть редактор" }).click();
+  await page.locator('[data-protocol-id="one"]').dblclick();
+  await expect(page.locator("#connection-protocol")).toHaveValue("one");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  const actions = page.getByRole("button", { name: "Действия", exact: true });
+  await actions.click();
+  await expect(page.getByRole("menu")).toBeVisible();
+  await actions.click();
+  await expect(page.getByRole("menu")).toHaveCount(0);
+  const blank = page.getByLabel("Свободная область списка");
+  await expect(blank).toBeVisible();
+  await blank.click({ button: "right" });
+  await expect(
+    page.getByRole("menuitem", { name: "Добавить SBP", exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("menuitem", { name: "Изменить", exact: true }),
+  ).toHaveCount(0);
+  await page
+    .getByRole("menuitem", {
+      name: "Импортировать ссылки / файл…",
+      exact: true,
+    })
+    .click();
+  await expect(page.getByLabel("Группа", { exact: true })).toHaveValue(
+    "Без группы",
+  );
+  await page.getByRole("button", { name: "Закрыть диалог" }).click();
+  await expect(
+    page.locator(".subscription-row").filter({ hasText: "Без группы" }),
+  ).toBeVisible();
+});
+test("sort shows its direction and dragging logs down leaves an expandable strip", async ({
+  page,
+}) => {
+  await expect(page.getByLabel("Сортировка", { exact: true })).toHaveCount(0);
+  const header = page.getByRole("columnheader", {
+    name: "Сервер",
+    exact: true,
+  });
+  await header.getByRole("button").click();
+  await expect(header).toHaveAttribute("aria-sort", "ascending");
+  await expect(page.locator("[data-profile-id]").first()).toHaveAttribute(
+    "data-profile-id",
+    "one",
+  );
+  await header.getByRole("button").click();
+  await expect(header).toHaveAttribute("aria-sort", "descending");
+  await expect(page.locator("[data-profile-id]").first()).toHaveAttribute(
+    "data-profile-id",
+    "two",
+  );
+  await header.getByRole("button").click();
+  await expect(header).toHaveAttribute("aria-sort", "none");
+  await expect(page.locator("[data-profile-id]").first()).toHaveAttribute(
+    "data-profile-id",
+    "one",
+  );
+  for (const label of ["Порт", "Транспорт", "TLS", "TCP", "HTTPS", "Мбит/с"]) {
+    const column = page.getByRole("columnheader", { name: label, exact: true });
+    await column.getByRole("button").click();
+    await expect(column).toHaveAttribute(
+      "aria-sort",
+      label === "Мбит/с" ? "descending" : "ascending",
+    );
+    await column.getByRole("button").click();
+    await expect(column).toHaveAttribute(
+      "aria-sort",
+      label === "Мбит/с" ? "ascending" : "descending",
+    );
+    await column.getByRole("button").click();
+    await expect(column).toHaveAttribute("aria-sort", "none");
+  }
+  await page
+    .getByRole("columnheader", { name: "Порт", exact: true })
+    .getByRole("button")
+    .click();
+  await expect(header).toHaveAttribute("aria-sort", "none");
+  const panel = page.getByRole("region", { name: "Логи подключения" }),
+    size = (await panel.boundingBox())!,
+    grip = (await page
+      .getByRole("separator", { name: "Высота логов" })
+      .boundingBox())!;
+  await page.mouse.move(grip.x + 160, grip.y + 3);
+  await page.mouse.down();
+  await page.mouse.move(grip.x + 160, grip.y + size.height - 20, { steps: 8 });
+  await page.mouse.up();
+  await expect(panel).toBeVisible();
+  expect((await panel.boundingBox())!.height).toBe(36);
+  const strip = (await page
+    .getByRole("separator", { name: "Высота логов" })
+    .boundingBox())!;
+  await page.mouse.move(strip.x + 160, strip.y + 3);
+  await page.mouse.down();
+  await page.mouse.move(strip.x + 160, strip.y - 120, { steps: 8 });
+  await page.mouse.up();
+  expect((await panel.boundingBox())!.height).toBeGreaterThan(150);
+  await expect(page.getByRole("log")).toContainText("Отключено");
+});
+
+test("logs filter by text and severity without discarding history", async ({
+  page,
+}) => {
+  const logs = page.getByRole("log");
+  await expect(logs).toContainText("Отключено");
+  await page.getByRole("button", { name: "Подключить", exact: true }).click();
+  await expect(logs).toContainText("Sofia");
+  const search = page.getByRole("searchbox", { name: "Фильтр логов" });
+  await search.fill("SOFIA");
+  await expect(logs).toContainText("Sofia");
+  await expect(logs).not.toContainText("Отключено");
+  await page
+    .getByRole("button", { name: "Скопировать логи", exact: true })
+    .click();
+  const copied = await page.evaluate(() =>
+    (window as any).__sbpTest.clipboard(),
+  );
+  expect(copied).toContain("Sofia");
+  expect(copied).toContain("INFO");
+  expect(copied).not.toContain("Отключено");
+  await expect(
+    page.getByRole("button", { name: "Скопировать логи", exact: true }),
+  ).toHaveAttribute("title", "Скопировано");
+  await page
+    .getByRole("combobox", { name: "Уровень логов", exact: true })
+    .click();
+  await page.getByRole("option", { name: "ERROR", exact: true }).click();
+  await expect(logs).toContainText("Нет событий по фильтру");
+  const separator = page.getByRole("separator", { name: "Высота логов" });
+  for (let i = 0; i < 8; i++) await separator.press("ArrowDown");
+  await expect(separator).toHaveAttribute("aria-valuenow", "36");
+  await expect(page.locator(".log-content")).toBeHidden();
+  expect(
+    await page
+      .locator(".log-lines")
+      .evaluate((e) => getComputedStyle(e).overflow),
+  ).toBe("hidden");
+  const panel = (await page
+    .getByRole("region", { name: "Логи подключения" })
+    .boundingBox())!;
+  const heading = (await page.locator(".log-heading").boundingBox())!;
+  expect(heading.y + heading.height).toBeLessThanOrEqual(
+    panel.y + panel.height,
+  );
+  for (let i = 0; i < 8; i++) await separator.press("ArrowUp");
+  await expect(page.locator(".log-content")).toBeVisible();
+  await expect(search).toHaveValue("SOFIA");
+  await search.fill("");
+  await page.evaluate(() => (window as any).__sbpTest.fail());
+  await expect(logs).toContainText("Test connection failure");
+  await expect(logs).not.toContainText("INFO");
+  await expect(logs).not.toContainText("Отключено");
+  await page
+    .getByRole("combobox", { name: "Уровень логов", exact: true })
+    .click();
+  await page.getByRole("option", { name: "Все уровни", exact: true }).click();
+  await search.fill("");
+  await expect(logs).toContainText("Отключено");
+  await expect(logs).toContainText("Sofia");
+  await page
+    .getByRole("button", { name: "Очистить логи", exact: true })
+    .click();
+  await expect(logs).toContainText("Событий пока нет");
+  await expect(
+    page.getByRole("button", { name: "Скопировать логи", exact: true }),
+  ).toBeDisabled();
+});
+
+test("subscription usage, routing presets and diagnostics are exposed without outline focus", async ({
+  page,
+}) => {
+  await page.evaluate(() =>
+    (window as any).__sbpTest.subscription({
+      id: "quota",
+      name: "Quota",
+      kind: "external",
+      error: "subscription_refresh_failed",
+      expires_at: "2030-01-01T00:00:00Z",
+      active: true,
+      refreshed_at: 1700000000,
+      usage: {
+        upload: 1073741824,
+        download: 1073741824,
+        total: 10 * 1073741824,
+      },
+      routing: [{ kind: "geosite", value: "ru", action: "direct" }],
+    }),
+  );
+  await expect(page.locator(".subscription-usage")).toContainText(
+    "8.0 ГБ / 10.0 ГБ",
+    { timeout: 8000 },
+  );
+  await expect(page.locator(".subscription-error")).toHaveText(
+    "Не удалось обновить подписку",
+  );
+  await expect(page.getByRole("log")).toContainText("Подписка Quota: Не удалось обновить подписку");
+  await expect(page.locator(".subscription-expiry")).not.toContainText("!");
+  await page
+    .getByRole("button", { name: "Параметры Quota", exact: true })
+    .click();
+  await expect(page.getByLabel("Правила подписки (1)")).toBeChecked();
+  await page.getByRole("button", { name: "Настройки", exact: true }).click();
+  await page
+    .getByRole("button", { name: "Маршрутизация", exact: true })
+    .click();
+  await page.getByLabel("Локальная сеть напрямую", { exact: true }).check();
+  await page
+    .getByLabel("Блокировать рекламу", {
+      exact: true,
+    })
+    .check();
+  await page.getByRole("combobox", { name: "Маршрут по умолчанию" }).click();
+  await page
+    .getByRole("option", { name: "Напрямую, VPN только по правилам" })
+    .click();
+  await page
+    .getByRole("button", { name: "Сохранить настройки", exact: true })
+    .click();
+  const settings = await page.evaluate(
+    () => (window as any).__sbpTest.view().settings.advanced,
+  );
+  expect(settings.bypass_lan).toBe(true);
+  expect(settings.block_ads).toBe(true);
+  expect(settings.default_route).toBe("direct");
+  const nav = page.getByRole("button", { name: "Профили", exact: true });
+  await nav.focus();
+  expect(await nav.evaluate((e) => getComputedStyle(e).outlineStyle)).toBe(
+    "none",
+  );
+  await nav.click();
+  await page.getByRole("button", { name: "Подключить", exact: true }).click();
+  await expect(
+    page.getByRole("button", { name: "Диагностика подключения" }),
+  ).toBeEnabled();
+  await page.getByRole("button", { name: "Диагностика подключения" }).click();
+  await expect(page.getByRole("log")).toContainText("DNS/UDP: OK, HTTPS: OK");
+});
+
+test("traffic graph uses live counters behind selectable log text", async ({
+  page,
+}) => {
+  await page.getByRole("button", { name: "Подключить", exact: true }).click();
+  await expect(
+    page.getByRole("button", { name: "Отключить", exact: true }),
+  ).toBeVisible();
+  await page.waitForTimeout(1100);
+  await page.evaluate(() => (window as any).__sbpTest.traffic(32768, 262144));
+  const graph = page.getByRole("img", { name: /Трафик за 2 минуты/ });
+  await expect(graph).toHaveAttribute("aria-label", /КБ\/с/);
+  expect(await graph.evaluate((e) => getComputedStyle(e).pointerEvents)).toBe(
+    "none",
+  );
+  const area = page.locator(".log-content"),
+    canvas = area.locator("canvas");
+  expect((await canvas.boundingBox())!.width).toBe(
+    (await area.boundingBox())!.width,
+  );
+  expect((await canvas.boundingBox())!.height).toBe(
+    (await area.boundingBox())!.height,
+  );
+  const originalCanvas = await canvas.elementHandle();
+  const separator = page.getByRole("separator", { name: "Высота логов" });
+  for (let i = 0; i < 8; i++) await separator.press("ArrowDown");
+  await expect(separator).toHaveAttribute("aria-valuenow", "36");
+  for (let i = 0; i < 12; i++) await separator.press("ArrowUp");
+  expect(
+    await canvas.evaluate((e, original) => e === original, originalCanvas),
+  ).toBe(true);
+  await expect
+    .poll(() =>
+      canvas.evaluate((e) => {
+        const c = e as HTMLCanvasElement;
+        const pixels = c
+          .getContext("2d")!
+          .getImageData(0, 0, c.width, c.height).data;
+        // Orange traffic pixels above the baseline prove that the prior spike survived.
+        for (let y = 0; y < c.height - 15; y++) {
+          for (let x = 0; x < c.width; x++) {
+            const i = (y * c.width + x) * 4;
+            if (pixels[i] > pixels[i + 2] + 40 && pixels[i + 3] > 0)
+              return true;
+          }
+        }
+        return false;
+      }),
+    )
+    .toBe(true);
+  expect((await canvas.boundingBox())!.height).toBe(
+    (await area.boundingBox())!.height,
+  );
+  await expect(page.getByRole("log")).toContainText("Sofia");
+  await page.getByRole("searchbox", { name: "Фильтр логов" }).fill("Sofia");
+  await expect(graph).toBeVisible();
+  await expect(page.getByRole("log")).toContainText("Sofia");
+});
+
+test("server multi-selection uses Ctrl, Shift and a mouse rectangle without checkboxes", async ({
+  page,
+}) => {
+  await expect(page.locator('.table-wrap input[type="checkbox"]')).toHaveCount(
+    0,
+  );
+  const one = page.locator('[data-profile-id="one"]');
+  const two = page.locator('[data-profile-id="two"]');
+  const three = page.locator('[data-profile-id="three"]');
+  const selectedRows = page.locator('.server-entry[aria-selected="true"]');
+  await one.click();
+  await two.click({ modifiers: ["Control"] });
+  await expect(selectedRows).toHaveCount(2);
+  await one.click({ modifiers: ["Control"] });
+  await expect(selectedRows).toHaveCount(1);
+  await expect(two).toHaveAttribute("aria-selected", "true");
+  await one.click();
+  await three.click({ modifiers: ["Shift"] });
+  await expect(selectedRows).toHaveCount(3);
+  expect(
+    await page.evaluate(() => (window as any).__sbpTest.connections),
+  ).toEqual([]);
+  const blank = page.getByLabel("Свободная область списка");
+  await blank.click();
+  await expect(selectedRows).toHaveCount(0);
+  const from = (await blank.boundingBox())!,
+    to = (await one.boundingBox())!;
+  await page.mouse.move(from.x + 700, from.y + 25);
+  await page.mouse.down();
+  await page.mouse.move(to.x + 30, to.y + 3, { steps: 15 });
+  await expect(page.locator(".selection-marquee")).toBeVisible();
+  await expect(selectedRows).toHaveCount(3);
+  await page.mouse.up();
+  await expect(page.locator(".selection-marquee")).toHaveCount(0);
+  await expect(selectedRows).toHaveCount(3);
+  await one.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Клонировать выбранные" }).click();
+  for (const id of ["onecopy", "twocopy", "threecopy"])
+    await expect(page.locator(`[data-protocol-id="${id}"]`)).toBeVisible();
+});
+
+test("only group handles reorder complete sections and preserve order on restart", async ({
+  page,
+}) => {
+  const order = () =>
+    page
+      .locator("[data-section-key]")
+      .evaluateAll((rows) =>
+        rows.map((r) => r.getAttribute("data-section-key")),
+      );
+  const before = await order();
+  const handle = page.getByRole("button", {
+    name: "Переместить SBP",
+    exact: true,
+  });
+  const target = page.locator('[data-section-key="group:Whitelist"]');
+  await expect(page.locator(".server-entry [data-drag-handle]")).toHaveCount(0);
+  const a = (await handle.boundingBox())!,
+    b = (await target.boundingBox())!;
+  await page.mouse.move(a.x + a.width / 2, a.y + a.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(b.x + 50, b.y + b.height - 3, { steps: 12 });
+  await expect(target).toHaveClass(/drop-after/);
+  await page.mouse.up();
+  await expect
+    .poll(order)
+    .toEqual(["group:ungrouped", "group:Whitelist", "group:SBP"]);
+  await expect(page.locator("[data-profile-id]")).toHaveCount(3);
+  expect(
+    await page.evaluate(() => (window as any).__sbpTest.connections),
+  ).toEqual([]);
+  await page.reload();
+  await expect
+    .poll(order)
+    .toEqual(["group:ungrouped", "group:Whitelist", "group:SBP"]);
+  await page
+    .getByRole("button", { name: "Переместить SBP", exact: true })
+    .press("Alt+ArrowUp");
+  await expect.poll(order).toEqual(before);
+});
+
+test("logs compress without inherited padding and expand over the whole list; settings stay compact", async ({
+  page,
+}) => {
+  const separator = page.getByRole("separator", { name: "Высота логов" });
+  for (let i = 0; i < 8; i++) await separator.press("ArrowDown");
+  const panel = page.getByRole("region", { name: "Логи подключения" });
+  await expect(separator).toHaveAttribute("aria-valuenow", "36");
+  const content = page.locator(".log-content");
+  expect(await content.evaluate((e) => getComputedStyle(e).padding)).toBe(
+    "0px",
+  );
+  await expect(content).toBeHidden();
+  expect(await content.boundingBox()).toBeNull();
+  await page.screenshot({ path: "artifacts/log-strip-fixed.png" });
+  const workspace = (await page.locator(".profiles-page").boundingBox())!;
+  const grip = (await separator.boundingBox())!;
+  await page.mouse.move(grip.x + 600, grip.y + 3);
+  await page.mouse.down();
+  await page.mouse.move(grip.x + 600, 0, { steps: 15 });
+  await page.mouse.up();
+  expect((await panel.boundingBox())!.height).toBeGreaterThan(600);
+  expect(await page.locator(".profiles-page").boundingBox()).toEqual(workspace);
+  await expect(
+    page.getByRole("button", { name: "Подключить", exact: true }),
+  ).toBeVisible();
+  const connection = (await page
+    .getByRole("region", { name: "Состояние подключения" })
+    .boundingBox())!;
+  expect(connection.y + connection.height).toBeLessThanOrEqual(
+    page.viewportSize()!.height,
+  );
+  await page.screenshot({ path: "artifacts/log-full-height.png" });
+  for (let i = 0; i < 30; i++) await separator.press("ArrowDown");
+  await page.getByRole("button", { name: "Настройки", exact: true }).click();
+  await expect(
+    page.getByRole("heading", { name: "Настройки", exact: true }),
+  ).toHaveCount(0);
+  await expect(
+    page.getByRole("switch", { name: "Локальный прокси вручную", exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Сохранить настройки", exact: true }),
+  ).toBeDisabled();
+  await page.screenshot({ path: "artifacts/settings-compact.png" });
+});
+
+test("profile list omits redundant counters and group column; logs snap instead of showing partial rows", async ({
+  page,
+}) => {
+  await expect(page.locator(".table-footer")).toHaveCount(0);
+  await expect(
+    page.getByRole("columnheader", { name: "Группа", exact: true }),
+  ).toHaveCount(0);
+  await expect(page.locator(".profiles-page thead th")).toHaveCount(9);
+  await expect(
+    page.getByRole("columnheader", { name: "Протоколы", exact: true }),
+  ).toBeVisible();
+  await expect(page.locator(".tree-toggle small")).toHaveCount(0);
+  await expect(page.locator(".subscription-row")).toHaveCount(3);
+  const separator = page.getByRole("separator", { name: "Высота логов" });
+  const panel = page.getByRole("region", { name: "Логи подключения" });
+  const start = (await separator.boundingBox())!;
+  const initial = (await panel.boundingBox())!.height;
+  const x = start.x + 500,
+    y = start.y + 3;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x, y + initial - 100, { steps: 8 });
+  await expect(separator).toHaveAttribute("aria-valuenow", "112");
+  await page.mouse.move(x, y + initial - 94, { steps: 3 });
+  await expect(separator).toHaveAttribute("aria-valuenow", "36");
+  await expect(page.locator(".log-content")).toBeHidden();
+  expect(await page.locator(".log-content").boundingBox()).toBeNull();
+  await page.mouse.move(x, y + initial - 98, { steps: 3 });
+  await expect(separator).toHaveAttribute("aria-valuenow", "112");
+  await expect(page.getByRole("log")).toContainText("Отключено");
+  await page.mouse.up();
+  await separator.press("ArrowDown");
+  await expect(separator).toHaveAttribute("aria-valuenow", "36");
+  await separator.press("ArrowUp");
+  await expect(separator).toHaveAttribute("aria-valuenow", "112");
+  expect(
+    await page
+      .locator("html")
+      .evaluate((e) => getComputedStyle(e).getPropertyValue("--accent").trim()),
+  ).toBe("#f3a34b");
+  await page.screenshot({ path: "artifacts/sbp-palette-dark.png" });
+  await page.evaluate(() => {
+    document.documentElement.dataset.theme = "light";
+  });
+  expect(
+    await page
+      .locator("html")
+      .evaluate((e) =>
+        getComputedStyle(e).getPropertyValue("--accent-ink").trim(),
+      ),
+  ).toBe("#91440d");
+  await page.screenshot({ path: "artifacts/sbp-palette-light.png" });
+});
+
+test("log resizing keeps server position while its scroll viewport ends above the dock", async ({
+  page,
+}) => {
+  await page.evaluate(() => {
+    const t = (window as any).__sbpTest;
+    const profile = t.view().profiles[0];
+    for (let i = 0; i < 70; i++)
+      t.add({
+        ...profile,
+        id: `scroll-${i}`,
+        name: `Server ${i}`,
+        server: `scroll-${i}.example.test`,
+      });
+  });
+  await expect(page.locator("[data-profile-id]")).toHaveCount(73, {
+    timeout: 8000,
+  });
+  const list = page.locator(".table-wrap");
+  const outer = page.locator(".profiles-page");
+  const outerBefore = await outer.boundingBox();
+  const panel = page.getByRole("region", { name: "Логи подключения" });
+  await list.evaluate((e) => {
+    e.scrollTop = 460;
+  });
+  const snapshot = () =>
+    list.evaluate((e) => {
+      const r = e.getBoundingClientRect();
+      return {
+        top: r.top,
+        height: r.height,
+        scroll: e.scrollTop,
+        total: e.scrollHeight,
+        rowTop: e.querySelector('[data-profile-id="scroll-10"]')!.getBoundingClientRect().top,
+      };
+    });
+  const initial = await snapshot();
+  expect(initial.scroll).toBe(460);
+  const expectStationaryRows = async () => {
+    const current = await snapshot();
+    expect(current).toMatchObject({
+      top: initial.top,
+      scroll: initial.scroll,
+      total: initial.total,
+      rowTop: initial.rowTop,
+    });
+    expect(await outer.boundingBox()).toEqual(outerBefore);
+    if (current.height > 0) {
+      const dock = (await panel.boundingBox())!;
+      expect(Math.abs(current.top + current.height - dock.y)).toBeLessThanOrEqual(1);
+    }
+  };
+  await expectStationaryRows();
+  const separator = page.getByRole("separator", { name: "Высота логов" });
+  for (let i = 0; i < 8; i++) await separator.press("ArrowDown");
+  await expectStationaryRows();
+  expect((await snapshot()).height).toBeGreaterThan(initial.height);
+  const grip = (await separator.boundingBox())!;
+  await page.mouse.move(grip.x + 600, grip.y + 3);
+  await page.mouse.down();
+  await page.mouse.move(grip.x + 600, 30, { steps: 15 });
+  await page.mouse.up();
+  await expectStationaryRows();
+  expect((await snapshot()).height).toBe(0);
+  await expect(
+    page.getByRole("region", { name: "Логи подключения" }),
+  ).toHaveCSS("position", "absolute");
+  await page.screenshot({ path: "artifacts/log-overlay-scroll.png" });
+  for (let i = 0; i < 40; i++) await separator.press("ArrowDown");
+  await expectStationaryRows();
+  await expect(page.locator(".protocol-block[title]")).toHaveCount(0);
+  await expect(
+    page.locator(".protocol-state").filter({ hasText: "Выбран" }),
+  ).toHaveCount(0);
+  const protocol = page.locator('[data-protocol-id="scroll-10"]');
+  await protocol.dblclick();
+  await expect(protocol).toHaveAttribute("aria-pressed", "true");
+  await expect(protocol).not.toContainText("Выбран");
+  expect(
+    await page.evaluate(() => (window as any).__sbpTest.connections),
+  ).toEqual([]);
+});
+
+test("wheel scrolling reaches the final server above expanded logs on desktop and narrow windows", async ({ page }) => {
+  await page.evaluate(() => {
+    const library = (window as any).__sbpTest;
+    const profile = library.view().profiles[0];
+    for (let i = 0; i < 70; i++) library.add({
+      ...profile,
+      id: `wheel-${i}`,
+      name: `Wheel server ${i}`,
+      server: `wheel-${i}.example.test`,
+    });
+  });
+  await expect(page.locator("[data-profile-id]")).toHaveCount(73, { timeout: 8000 });
+  const list = page.locator(".table-wrap");
+  const panel = page.getByRole("region", { name: "Логи подключения" });
+  const separator = page.getByRole("separator", { name: "Высота логов" });
+  const last = list.locator(".server-entry").last();
+  async function scrollToLastServer() {
+    const bounds = (await list.boundingBox())!;
+    expect(bounds.height).toBeGreaterThan(100);
+    await page.mouse.move(bounds.x + 50, bounds.y + bounds.height / 2);
+    await page.mouse.wheel(0, 100000);
+    await expect.poll(() => list.evaluate(e => e.scrollHeight - e.clientHeight - e.scrollTop)).toBeLessThanOrEqual(1);
+    const dock = (await panel.boundingBox())!;
+    const row = (await last.boundingBox())!;
+    const header = (await list.locator("thead").boundingBox())!;
+    expect(Math.abs(bounds.y + bounds.height - dock.y)).toBeLessThanOrEqual(1);
+    expect(row.y).toBeGreaterThanOrEqual(header.y + header.height);
+    expect(row.y + row.height).toBeLessThanOrEqual(dock.y);
+    const id = await last.getAttribute("data-profile-id");
+    expect(await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.closest("[data-profile-id]")?.getAttribute("data-profile-id"), {
+      x: row.x + 50,
+      y: row.y + row.height / 2,
+    })).toBe(id);
+  }
+  await page.setViewportSize({ width: 1220, height: 780 });
+  await scrollToLastServer();
+  const before = (await panel.boundingBox())!.height;
+  for (let i = 0; i < 4; i++) await separator.press("ArrowUp");
+  expect((await panel.boundingBox())!.height).toBeGreaterThan(before);
+  await scrollToLastServer();
+  await page.setViewportSize({ width: 480, height: 600 });
+  await scrollToLastServer();
+});
+
+test("overlay scrollbar preserves full-width server rows and columns when logs introduce overflow", async ({ page }) => {
+  await page.setViewportSize({ width: 1220, height: 780 });
+  await page.evaluate(() => {
+    const library = (window as any).__sbpTest;
+    const profile = library.view().profiles[0];
+    for (let i = 0; i < 8; i++) library.add({
+      ...profile,
+      id: `edge-${i}`,
+      name: `Edge server ${i}`,
+      server: `edge-${i}.example.test`,
+    });
+  });
+  await expect(page.locator("[data-profile-id]")).toHaveCount(11, { timeout: 8000 });
+  const list = page.locator(".table-wrap");
+  const scrollbar = page.getByRole("scrollbar", { name: "Прокрутка серверов" });
+  const separator = page.getByRole("separator", { name: "Высота логов" });
+  for (let i = 0; i < 8; i++) await separator.press("ArrowDown");
+  await expect.poll(() => list.evaluate(e => e.scrollHeight - e.clientHeight)).toBeLessThanOrEqual(1);
+  await expect(scrollbar).toBeHidden();
+  await expect(list).toHaveCSS("scrollbar-width", "none");
+  const columns = () => list.locator("thead th").evaluateAll(cells => cells.map(cell => {
+    const { x, width } = cell.getBoundingClientRect();
+    return { x, width };
+  }));
+  const initialColumns = await columns();
+  const initialWidth = (await list.locator("table").boundingBox())!.width;
+  const row = list.locator('[data-profile-id="one"]');
+  async function expectFullWidthRow() {
+    const bounds = (await list.boundingBox())!;
+    const table = (await list.locator("table").boundingBox())!;
+    const server = (await row.boundingBox())!;
+    const cell = (await row.locator(".actions-cell").boundingBox())!;
+    const action = (await row.locator(".actions-cell button").boundingBox())!;
+    expect(Math.abs(table.x + table.width - bounds.x - bounds.width)).toBeLessThanOrEqual(1);
+    expect(Math.abs(server.x + server.width - bounds.x - bounds.width)).toBeLessThanOrEqual(1);
+    expect(action.x).toBeGreaterThanOrEqual(cell.x);
+    expect(action.x + action.width).toBeLessThanOrEqual(cell.x + cell.width);
+    expect(action.x + action.width).toBeLessThanOrEqual(bounds.x + bounds.width - 8);
+    await row.hover();
+    expect(await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.closest(".server-entry")?.getAttribute("data-profile-id"), {
+      x: bounds.x + bounds.width - 10,
+      y: server.y + server.height / 2,
+    })).toBe("one");
+  }
+  await expectFullWidthRow();
+  for (let i = 0; i < 4; i++) await separator.press("ArrowUp");
+  await expect.poll(() => list.evaluate(e => e.scrollHeight - e.clientHeight)).toBeGreaterThan(1);
+  await expect(scrollbar).toBeVisible();
+  await expect(scrollbar.locator(".overlay-scrollbar-thumb")).toBeVisible();
+  expect(await columns()).toEqual(initialColumns);
+  expect((await list.locator("table").boundingBox())!.width).toBe(initialWidth);
+  await expectFullWidthRow();
+  for (let i = 0; i < 8; i++) await separator.press("ArrowDown");
+  await expect(scrollbar).toBeHidden();
+  expect(await columns()).toEqual(initialColumns);
+  expect((await list.locator("table").boundingBox())!.width).toBe(initialWidth);
+});
+
+test("overlay scrollbar supports drag and keyboard navigation without changing profile selection", async ({ page }) => {
+  await page.setViewportSize({ width: 1220, height: 780 });
+  await page.evaluate(() => {
+    const library = (window as any).__sbpTest;
+    const profile = library.view().profiles[0];
+    for (let i = 0; i < 70; i++) library.add({
+      ...profile,
+      id: `thumb-${i}`,
+      name: `Thumb server ${i}`,
+      server: `thumb-${i}.example.test`,
+    });
+  });
+  await expect(page.locator("[data-profile-id]")).toHaveCount(73, { timeout: 8000 });
+  const list = page.locator(".table-wrap");
+  const scrollbar = page.getByRole("scrollbar", { name: "Прокрутка серверов" });
+  const thumb = scrollbar.locator(".overlay-scrollbar-thumb");
+  await list.locator('[data-profile-id="one"]').click();
+  await list.locator('[data-profile-id="two"]').click({ modifiers: ["Control"] });
+  const selection = () => page.evaluate(() => ({
+    checked: [...document.querySelectorAll('.server-entry[aria-selected="true"]')].map(e => e.getAttribute("data-profile-id")),
+    protocols: [...document.querySelectorAll('.protocol-block[aria-pressed="true"]')].map(e => e.getAttribute("data-protocol-id")),
+    profile: (window as any).__sbpTest.view().selected,
+    connections: (window as any).__sbpTest.connections,
+  }));
+  const originalSelection = await selection();
+  expect(originalSelection.checked).toEqual(["one", "two"]);
+  const scrollTop = () => list.evaluate(e => e.scrollTop);
+  const remaining = () => list.evaluate(e => e.scrollHeight - e.clientHeight - e.scrollTop);
+  await expect(scrollbar).toBeVisible();
+  await expect(scrollbar).toHaveAttribute("aria-orientation", "vertical");
+  await scrollbar.press("Home");
+  await expect.poll(scrollTop).toBe(0);
+  await scrollbar.press("PageDown");
+  await expect.poll(scrollTop).toBeGreaterThan(0);
+  const firstPage = await scrollTop();
+  await scrollbar.press("PageDown");
+  await expect.poll(scrollTop).toBeGreaterThan(firstPage);
+  const secondPage = await scrollTop();
+  await scrollbar.press("PageUp");
+  await expect.poll(scrollTop).toBeLessThan(secondPage);
+  await scrollbar.press("End");
+  await expect.poll(remaining).toBeLessThanOrEqual(1);
+  await scrollbar.press("Home");
+  await expect.poll(scrollTop).toBe(0);
+  await expect(scrollbar).toHaveAttribute("aria-valuenow", "0");
+  const track = (await scrollbar.boundingBox())!;
+  const handle = (await thumb.boundingBox())!;
+  await page.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(track.x + track.width / 2, track.y + track.height - 1, { steps: 15 });
+  await page.mouse.up();
+  await expect.poll(remaining).toBeLessThanOrEqual(1);
+  await expect(page.locator(".selection-marquee")).toHaveCount(0);
+  expect(await selection()).toEqual(originalSelection);
+  const last = list.locator(".server-entry").last();
+  const row = (await last.boundingBox())!;
+  const dock = (await page.getByRole("region", { name: "Логи подключения" }).boundingBox())!;
+  const header = (await list.locator("thead").boundingBox())!;
+  expect(row.y).toBeGreaterThanOrEqual(header.y + header.height);
+  expect(row.y + row.height).toBeLessThanOrEqual(dock.y);
+  expect(await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.closest(".server-entry")?.getAttribute("data-profile-id"), {
+    x: row.x + 50,
+    y: row.y + row.height / 2,
+  })).toBe(await last.getAttribute("data-profile-id"));
+});
+
+test("server settings controls preserve drafts, keyboard selection and popup lifecycle", async ({
+  page,
+}) => {
+  await page.getByRole("button", { name: "Настройки", exact: true }).click();
+  const theme = page.getByRole("combobox", {
+    name: "Тема",
+    exact: true,
+  });
+  await theme.click();
+  await expect(theme).toHaveAttribute("aria-expanded", "true");
+  await expect(
+    page.locator(".ui-select-popup:popover-open .search-field"),
+  ).toBeHidden();
+  await theme.click();
+  await expect(theme).toHaveAttribute("aria-expanded", "false");
+  await theme.press("ArrowDown");
+  await theme.press("End");
+  await theme.press("Enter");
+  await expect(theme).toContainText("Системная");
+  await page.getByLabel("Порт локального прокси").fill("11080");
+  await page.getByRole("button", { name: "DNS", exact: true }).click();
+  await page.getByRole("button", { name: "Основные", exact: true }).click();
+  await expect(theme).toContainText("Системная");
+  await expect(page.getByLabel("Порт локального прокси")).toHaveValue("11080");
+  await page
+    .getByRole("button", { name: "Сохранить настройки", exact: true })
+    .click();
+  expect(
+    await page.evaluate(
+      () => (window as any).__sbpTest.view().settings.proxy_port,
+    ),
+  ).toBe(11080);
+  expect(
+    await page.evaluate(
+      () => (window as any).__sbpTest.view().settings.theme,
+    ),
+  ).toBe("system");
+  await theme.click();
+  await theme.press("Escape");
+  await expect(theme).toHaveAttribute("aria-expanded", "false");
+  for (const label of [
+    "Маршрутизация",
+    "DNS",
+    "Шаблоны",
+    "Клавиши",
+    "Резервные копии",
+    "Windows",
+    "Обновления",
+    "Основные",
+  ]) {
+    await page
+      .getByRole("navigation", { name: "Разделы настроек" })
+      .getByRole("button", { name: label, exact: true })
+      .click();
+    await expect(page.locator(".settings-tabs .active")).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+    await expect(page.locator(".ui-select-popup:popover-open")).toHaveCount(0);
+  }
+  await page
+    .getByRole("button", { name: "Маршрутизация", exact: true })
+    .click();
+  await page.getByRole("button", { name: "Правило", exact: true }).click();
+  const kind = page.getByRole("combobox", {
+    name: "Условие 1",
+    exact: true,
+  });
+  await kind.click();
+  await page.getByRole("combobox", { name: "Поиск вариантов" }).fill("GeoIP");
+  await expect(
+    page.locator(".ui-select-popup:popover-open").getByRole("option"),
+  ).toHaveCount(1);
+  await page.getByRole("option", { name: "GeoIP", exact: true }).click();
+  await expect(kind).toContainText("GeoIP");
+  await page
+    .getByRole("button", { name: "Закрыть правило", exact: true })
+    .click();
+  await expect(kind).toHaveCount(0);
+});
+
+test("connection mode radios are exclusive and repeated selection does not reconnect", async ({ page }) => {
+  const modes = page.getByRole("radiogroup", { name: "Способ подключения", exact: true });
+  const vpn = modes.getByRole("radio", { name: "VPN устройства", exact: true });
+  const proxy = modes.getByRole("radio", { name: "Системный прокси", exact: true });
+  const routing = page.getByRole("radiogroup", { name: "Режим маршрутизации", exact: true });
+  const rules = routing.getByRole("radio", { name: "По правилам", exact: true });
+  const global = routing.getByRole("radio", { name: "Весь трафик", exact: true });
+  const lastConnection = () => page.evaluate(() => (window as any).__sbpTest.connectionSettings.at(-1));
+  const connectionCount = () => page.evaluate(() => (window as any).__sbpTest.connectionSettings.length);
+  const saved = () => page.evaluate(() => (window as any).__sbpTest.view().settings);
+  const save = page.getByRole("button", { name: "Сохранить настройки", exact: true });
+  const cancel = page.getByRole("button", { name: "Отменить изменения настроек", exact: true });
+  await expect(vpn).not.toBeChecked();
+  await expect(proxy).toBeChecked();
+  await expect(vpn).toBeEnabled();
+  await expect(proxy).toBeEnabled();
+  await expect(modes.getByRole("radio")).toHaveCount(2);
+  await expect(routing.getByRole("radio")).toHaveCount(2);
+  await expect(rules).toBeChecked();
+  await vpn.click();
+  await expect(vpn).toBeChecked();
+  await expect.poll(saved).toMatchObject({ connection_mode: "vpn", system_proxy: false });
+  await expect(save).toBeDisabled();
+  await expect(cancel).toBeDisabled();
+  await expect(proxy).toBeEnabled();
+  await page.getByRole("button", { name: "Подключить", exact: true }).click();
+  await expect.poll(lastConnection).toMatchObject({ connection_mode: "vpn", system_proxy: false });
+  await proxy.click();
+  await expect(proxy).toBeChecked();
+  await expect(vpn).not.toBeChecked();
+  await expect.poll(lastConnection).toMatchObject({ connection_mode: "proxy", system_proxy: true });
+  await expect.poll(saved).toMatchObject({ connection_mode: "proxy", system_proxy: true });
+  await expect(save).toBeDisabled();
+  await expect(cancel).toBeDisabled();
+  await vpn.click();
+  await expect(vpn).toBeChecked();
+  await expect(proxy).not.toBeChecked();
+  await expect.poll(lastConnection).toMatchObject({ connection_mode: "vpn", system_proxy: false });
+  await expect(vpn).toBeEnabled();
+  const beforeRepeatedMode = await connectionCount();
+  await vpn.click();
+  await expect(vpn).toBeChecked();
+  await expect(proxy).not.toBeChecked();
+  expect(await connectionCount()).toBe(beforeRepeatedMode);
+  await expect.poll(saved).toMatchObject({ connection_mode: "vpn", system_proxy: false });
+  await global.click();
+  await expect(global).toBeChecked();
+  await expect(rules).not.toBeChecked();
+  await expect.poll(saved).toMatchObject({ advanced: { routing_mode: "global" } });
+  await expect.poll(lastConnection).toMatchObject({ advanced: { routing_mode: "global" } });
+  await expect(global).toBeEnabled();
+  const beforeRepeatedRouting = await connectionCount();
+  await global.click();
+  expect(await connectionCount()).toBe(beforeRepeatedRouting);
+  await global.press("ArrowLeft");
+  await expect(rules).toBeChecked();
+  await expect(global).not.toBeChecked();
+  await expect.poll(saved).toMatchObject({ advanced: { routing_mode: "rules" } });
+  await expect.poll(lastConnection).toMatchObject({ advanced: { routing_mode: "rules" } });
+  await expect(save).toBeDisabled();
+  await expect(cancel).toBeDisabled();
+
+  // A configuration saved by an older version must not silently become rules/global.
+  await page.evaluate(async () => {
+    const settings = (window as any).__sbpTest.view().settings;
+    await (window as any).__TAURI_INTERNALS__.invoke("save_settings", {
+      settings: { ...settings, advanced: { ...settings.advanced, routing_mode: "direct" } },
+    });
+  });
+  await expect(page.getByRole("region", { name: "Состояние подключения" })
+    .getByText("Трафик напрямую", { exact: true })).toBeVisible({ timeout: 8000 });
+  await expect(rules).not.toBeChecked();
+  await expect(global).not.toBeChecked();
+  await expect(routing.getByRole("radio")).toHaveCount(2);
+  expect((await saved()).advanced.routing_mode).toBe("direct");
+  await rules.click();
+  await expect(rules).toBeChecked();
+  await expect.poll(saved).toMatchObject({ advanced: { routing_mode: "rules" } });
+  await expect(page.getByText("Трафик напрямую", { exact: true })).toHaveCount(0);
+});
+
+test("saving manual proxy reconnects an active automatic session and restores its previous mode", async ({ page }) => {
+  const modes = page.getByRole("radiogroup", { name: "Способ подключения", exact: true });
+  const vpn = modes.getByRole("radio", { name: "VPN устройства", exact: true });
+  const proxy = modes.getByRole("radio", { name: "Системный прокси", exact: true });
+  const manual = page.getByRole("switch", { name: "Локальный прокси вручную", exact: true });
+  const save = page.getByRole("button", { name: "Сохранить настройки", exact: true });
+  const cancel = page.getByRole("button", { name: "Отменить изменения настроек", exact: true });
+  const connections = () => page.evaluate(() => (window as any).__sbpTest.connectionSettings);
+  for (const previousMode of ["vpn", "system"] as const) {
+    const automatic = previousMode === "vpn"
+      ? { connection_mode: "vpn", system_proxy: false }
+      : { connection_mode: "proxy", system_proxy: true };
+    const radio = previousMode === "vpn" ? vpn : proxy;
+    await radio.click();
+    if (previousMode === "vpn")
+      await page.getByRole("button", { name: "Подключить", exact: true }).click();
+    await expect.poll(async () => (await connections()).at(-1)).toMatchObject(automatic);
+    await expect(radio).toBeEnabled();
+    const before = (await connections()).length;
+    await page.getByRole("button", { name: "Настройки", exact: true }).click();
+    await manual.check();
+    expect((await connections()).length).toBe(before);
+    await save.click();
+    await expect.poll(async () => (await connections()).length).toBe(before + 1);
+    expect((await connections()).at(-1)).toMatchObject({ connection_mode: "proxy", system_proxy: false });
+    await expect(page.getByRole("button", { name: "Отключить", exact: true })).toBeVisible();
+    await expect(vpn).toBeDisabled();
+    await expect(proxy).toBeDisabled();
+    await expect(save).toBeDisabled();
+    await expect(cancel).toBeDisabled();
+    await manual.uncheck();
+    await expect(vpn).toBeDisabled();
+    await expect(proxy).toBeDisabled();
+    expect((await connections()).length).toBe(before + 1);
+    await save.click();
+    await expect.poll(async () => (await connections()).length).toBe(before + 2);
+    expect((await connections()).at(-1)).toMatchObject(automatic);
+    await expect(radio).toBeChecked();
+    await expect(vpn).toBeEnabled();
+    await expect(proxy).toBeEnabled();
+    await expect(save).toBeDisabled();
+    await expect(cancel).toBeDisabled();
+  }
+});
+
+test("manual proxy drafts lock quick modes, preserve routing and restore the previous mode across remount and reload", async ({ page }) => {
+  const modes = page.getByRole("radiogroup", { name: "Способ подключения", exact: true });
+  const vpn = modes.getByRole("radio", { name: "VPN устройства", exact: true });
+  const proxy = modes.getByRole("radio", { name: "Системный прокси", exact: true });
+  const global = page.getByRole("radiogroup", { name: "Режим маршрутизации", exact: true })
+    .getByRole("radio", { name: "Весь трафик", exact: true });
+  const manual = page.getByRole("switch", { name: "Локальный прокси вручную", exact: true });
+  const save = page.getByRole("button", { name: "Сохранить настройки", exact: true });
+  const cancel = page.getByRole("button", { name: "Отменить изменения настроек", exact: true });
+  const saved = () => page.evaluate(() => (window as any).__sbpTest.view().settings);
+  const lastConnection = () => page.evaluate(() => (window as any).__sbpTest.connectionSettings.at(-1));
+  async function expectManualLock() {
+    await expect(vpn).toBeDisabled();
+    await expect(proxy).toBeDisabled();
+    await expect(vpn).not.toBeChecked();
+    await expect(proxy).not.toBeChecked();
+    await expect(global).toBeEnabled();
+    await expect(page.getByRole("region", { name: "Состояние подключения" })
+      .getByText("Локальный прокси", { exact: true })).toBeVisible();
+  }
+  for (const previousMode of ["vpn", "system"] as const) {
+    const previousRadio = previousMode === "vpn" ? vpn : proxy;
+    const previousSettings = previousMode === "vpn"
+      ? { connection_mode: "vpn", system_proxy: false }
+      : { connection_mode: "proxy", system_proxy: true };
+    await previousRadio.click();
+    await expect.poll(saved).toMatchObject(previousSettings);
+    await page.getByRole("button", { name: "Настройки", exact: true }).click();
+    await expect(page.getByRole("combobox", { name: "Режим подключения", exact: true })).toHaveCount(0);
+    await expect(manual).not.toBeChecked();
+    await manual.check();
+    await expectManualLock();
+    expect(await saved()).toMatchObject(previousSettings);
+    await expect(save).toBeEnabled();
+    await cancel.click();
+    await expect(manual).not.toBeChecked();
+    await expect(previousRadio).toBeEnabled();
+    await expect(previousRadio).toBeChecked();
+    await expect(save).toBeDisabled();
+
+    await manual.check();
+    await page.getByRole("button", { name: "Профили", exact: true }).click();
+    await expectManualLock();
+    await page.getByRole("button", { name: "Подключить", exact: true }).click();
+    await expect.poll(lastConnection).toMatchObject({ connection_mode: "proxy", system_proxy: false });
+    expect(await saved()).toMatchObject(previousSettings);
+    await global.click();
+    await expect(global).toBeChecked();
+    await expect.poll(saved).toMatchObject({ ...previousSettings, advanced: { routing_mode: "global" } });
+    await expectManualLock();
+    await page.getByRole("button", { name: "Отключить", exact: true }).click();
+    await page.getByRole("button", { name: "Настройки", exact: true }).click();
+    await expect(manual).toBeChecked();
+    await save.click();
+    await expect.poll(saved).toMatchObject({ connection_mode: "proxy", system_proxy: false });
+    await expect(save).toBeDisabled();
+    await expectManualLock();
+
+    await page.getByRole("button", { name: "Профили", exact: true }).click();
+    await page.getByRole("button", { name: "Настройки", exact: true }).click();
+    await manual.uncheck();
+    await expect(previousRadio).toBeChecked();
+    await expect(vpn).toBeDisabled();
+    await expect(proxy).toBeDisabled();
+    expect(await saved()).toMatchObject({ connection_mode: "proxy", system_proxy: false });
+    await cancel.click();
+    await expect(manual).toBeChecked();
+    await expectManualLock();
+
+    // Keep the backend fixture's saved manual setting when restarting the page.
+    await page.evaluate(() => sessionStorage.setItem("sbp-test-settings", JSON.stringify((window as any).__sbpTest.view().settings)));
+    await page.reload();
+    await expect(page.locator('[data-protocol-id="one"]')).toBeVisible();
+    await expectManualLock();
+    await page.getByRole("button", { name: "Настройки", exact: true }).click();
+    await expect(manual).toBeChecked();
+    await manual.uncheck();
+    await expect(previousRadio).toBeChecked();
+    await expect(vpn).toBeDisabled();
+    await expect(proxy).toBeDisabled();
+    await save.click();
+    await expect.poll(saved).toMatchObject(previousSettings);
+    await expect(vpn).toBeEnabled();
+    await expect(proxy).toBeEnabled();
+    await page.getByRole("button", { name: "Профили", exact: true }).click();
+  }
+});
+
+test("saved manual proxy without a remembered mode restores system proxy when disabled", async ({ page }) => {
+  await page.evaluate(() => {
+    localStorage.clear();
+    sessionStorage.setItem("sbp-test-settings", JSON.stringify({ connection_mode: "proxy", system_proxy: false }));
+  });
+  await page.reload();
+  const modes = page.getByRole("radiogroup", { name: "Способ подключения", exact: true });
+  const vpn = modes.getByRole("radio", { name: "VPN устройства", exact: true });
+  const proxy = modes.getByRole("radio", { name: "Системный прокси", exact: true });
+  await expect(vpn).toBeDisabled();
+  await expect(proxy).toBeDisabled();
+  await page.getByRole("button", { name: "Настройки", exact: true }).click();
+  const manual = page.getByRole("switch", { name: "Локальный прокси вручную", exact: true });
+  await expect(manual).toBeChecked();
+  await manual.uncheck();
+  await expect(proxy).toBeDisabled();
+  await expect(vpn).toBeDisabled();
+  await expect(proxy).toBeChecked();
+  await expect(vpn).not.toBeChecked();
+  await page.getByRole("button", { name: "Сохранить настройки", exact: true }).click();
+  await expect.poll(() => page.evaluate(() => (window as any).__sbpTest.view().settings))
+    .toMatchObject({ connection_mode: "proxy", system_proxy: true });
+  await expect(proxy).toBeEnabled();
+  await expect(vpn).toBeEnabled();
+});
+
+test("quick controls preserve an unsaved network preview and survive cancelling its draft", async ({ page }) => {
+  const tabs = page.getByRole("navigation", { name: "Разделы настроек" });
+  const saved = () => page.evaluate(() => (window as any).__sbpTest.view().settings);
+  const lastConnection = () => page.evaluate(() => (window as any).__sbpTest.connectionSettings.at(-1));
+  await page.getByRole("radio", { name: "VPN устройства", exact: true }).click();
+  await expect.poll(saved).toMatchObject({ connection_mode: "vpn", system_proxy: false });
+  await page.getByRole("button", { name: "Настройки", exact: true }).click();
+  await page.getByLabel("Порт локального прокси", { exact: true }).fill("11080");
+  await tabs.getByRole("button", { name: "DNS", exact: true }).click();
+  await page.getByLabel("DNS для VPN / прокси", { exact: true }).fill("https://dns.example.test/dns-query");
+  await tabs.getByRole("button", { name: "Маршрутизация", exact: true }).click();
+  await page.getByRole("combobox", { name: "Региональный шаблон", exact: true }).click();
+  await page.getByRole("option", { name: "Локальные сети напрямую", exact: true }).click();
+  await expect(page.locator(".routing-table tbody tr")).toHaveCount(5);
+  await page.getByRole("button", { name: "Профили", exact: true }).click();
+  await page.getByRole("button", { name: "Подключить", exact: true }).click();
+  await expect.poll(lastConnection).toMatchObject({ proxy_port: 11080 });
+  await page.getByRole("radio", { name: "Системный прокси", exact: true }).click();
+  await expect(page.getByRole("radio", { name: "Системный прокси", exact: true })).toBeChecked();
+  await page.getByRole("radiogroup", { name: "Режим маршрутизации", exact: true })
+    .getByRole("radio", { name: "Весь трафик", exact: true }).click();
+  await expect.poll(saved).toMatchObject({
+    proxy_port: 10808, connection_mode: "proxy", system_proxy: true,
+    advanced: { routing_mode: "global" },
+  });
+  const persisted = await saved();
+  expect(persisted.advanced?.network?.dns_remote || "").toBe("");
+  expect(persisted.advanced?.rules || []).toEqual([]);
+  await expect.poll(lastConnection).toMatchObject({
+    proxy_port: 11080, connection_mode: "proxy", system_proxy: true,
+    advanced: { routing_mode: "global", network: { dns_remote: "https://dns.example.test/dns-query" } },
+  });
+  expect((await lastConnection()).advanced.rules).toHaveLength(5);
+  await expect(page.getByRole("button", { name: "Сохранить настройки", exact: true })).toBeEnabled();
+  await page.getByRole("button", { name: "Настройки", exact: true }).click();
+  await expect(page.locator(".routing-table tbody tr")).toHaveCount(5);
+  await tabs.getByRole("button", { name: "DNS", exact: true }).click();
+  await expect(page.getByLabel("DNS для VPN / прокси", { exact: true })).toHaveValue("https://dns.example.test/dns-query");
+  await tabs.getByRole("button", { name: "Основные", exact: true }).click();
+  await expect(page.getByLabel("Порт локального прокси", { exact: true })).toHaveValue("11080");
+  await page.getByRole("button", { name: "Отменить изменения настроек", exact: true }).click();
+  await expect.poll(lastConnection).toMatchObject({
+    proxy_port: 10808, connection_mode: "proxy", system_proxy: true,
+    advanced: { routing_mode: "global" },
+  });
+  expect((await lastConnection()).advanced?.rules || []).toEqual([]);
+  await expect(page.getByLabel("Порт локального прокси", { exact: true })).toHaveValue("10808");
+  await expect(page.getByRole("radio", { name: "Системный прокси", exact: true })).toBeChecked();
+  await expect(page.getByRole("radiogroup", { name: "Режим маршрутизации", exact: true })
+    .getByRole("radio", { name: "Весь трафик", exact: true })).toBeChecked();
+  await expect(page.getByRole("button", { name: "Сохранить настройки", exact: true })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Отменить изменения настроек", exact: true })).toBeDisabled();
+});
+
+test("quick switches ignore untested drafts, then saving applies network changes to the running profile", async ({ page }) => {
+  const history = () => page.evaluate(() => (window as any).__sbpTest.connectionSettings);
+  await page.getByRole("button", { name: "Подключить", exact: true }).click();
+  await page.getByRole("button", { name: "Настройки", exact: true }).click();
+  const port = page.getByLabel("Порт локального прокси", { exact: true });
+  await port.fill("11080");
+  await page.getByRole("radio", { name: "VPN устройства", exact: true }).click();
+  await expect.poll(history).toHaveLength(2);
+  expect((await history()).at(-1)).toMatchObject({ proxy_port: 10808, connection_mode: "vpn" });
+  await expect(port).toHaveValue("11080");
+  await page.getByRole("button", { name: "Сохранить настройки", exact: true }).click();
+  await expect.poll(history).toHaveLength(3);
+  expect((await history()).at(-1)).toMatchObject({ proxy_port: 11080, connection_mode: "vpn" });
+});
+
+test("failed quick persistence keeps the existing connection and unrelated settings draft", async ({ page }) => {
+  await page.getByRole("button", { name: "Подключить", exact: true }).click();
+  await expect.poll(() => page.evaluate(() => (window as any).__sbpTest.connections.length)).toBe(1);
+  await page.getByRole("button", { name: "Настройки", exact: true }).click();
+  await page.getByLabel("Порт локального прокси", { exact: true }).fill("11080");
+  await page.evaluate(() => {
+    const bridge = (window as any).__TAURI_INTERNALS__;
+    const original = bridge.invoke;
+    bridge.invoke = async (command: string, args: any) => {
+      if (command === "save_settings") throw new Error("quick-save-rejected");
+      return original(command, args);
+    };
+  });
+  await page.getByRole("radio", { name: "VPN устройства", exact: true }).click();
+  await expect(page.getByRole("log").getByText("quick-save-rejected", { exact: true })).toBeVisible();
+  await expect(page.getByRole("radio", { name: "VPN устройства", exact: true })).not.toBeChecked();
+  await expect(page.getByLabel("Порт локального прокси", { exact: true })).toHaveValue("11080");
+  expect(await page.evaluate(() => (window as any).__sbpTest.connections.length)).toBe(1);
+  const persisted = await page.evaluate(() => (window as any).__sbpTest.view().settings);
+  expect(persisted.proxy_port).toBe(10808);
+  expect(persisted.connection_mode ?? "proxy").toBe("proxy");
+  await expect(page.getByRole("button", { name: "Сохранить настройки", exact: true })).toBeEnabled();
+});
+
+test("failed quick reconnect keeps the saved choice without creating a settings draft", async ({ page }) => {
+  await page.getByRole("button", { name: "Подключить", exact: true }).click();
+  await expect.poll(() => page.evaluate(() => (window as any).__sbpTest.connections.length)).toBe(1);
+  await page.evaluate(() => {
+    const bridge = (window as any).__TAURI_INTERNALS__;
+    const original = bridge.invoke;
+    bridge.invoke = async (command: string, args: any) => {
+      if (command === "connect_profile") throw new Error("quick-connect-rejected");
+      return original(command, args);
+    };
+  });
+  await page.getByRole("radio", { name: "VPN устройства", exact: true }).click();
+  await expect(page.getByRole("log").getByText("quick-connect-rejected", { exact: true })).toBeVisible();
+  await expect.poll(() => page.evaluate(() => (window as any).__sbpTest.view().settings)).toMatchObject({ connection_mode: "vpn", system_proxy: false });
+  await expect(page.getByRole("radio", { name: "VPN устройства", exact: true })).toBeChecked();
+  await expect(page.getByRole("button", { name: "Сохранить настройки", exact: true })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Отменить изменения настроек", exact: true })).toBeDisabled();
+});
+
+test("a delayed library refresh cannot undo an automatically saved quick choice", async ({ page }) => {
+  await page.evaluate(() => {
+    const bridge = (window as any).__TAURI_INTERNALS__;
+    const original = bridge.invoke;
+    const delayed: any = { captured: false, returned: false };
+    (window as any).__sbpDelayedLibrary = delayed;
+    bridge.invoke = async (command: string, args: any) => {
+      if (command === "library" && !delayed.captured) {
+        delayed.captured = true;
+        const snapshot = await original(command, args);
+        await new Promise<void>(resolve => { delayed.release = resolve; });
+        delayed.returned = true;
+        return snapshot;
+      }
+      return original(command, args);
+    };
+  });
+  await expect.poll(() => page.evaluate(() => !!(window as any).__sbpDelayedLibrary.release), { timeout: 10000 }).toBe(true);
+  await page.getByRole("radio", { name: "VPN устройства", exact: true }).click();
+  await expect(page.getByRole("radio", { name: "VPN устройства", exact: true })).toBeChecked();
+  await expect.poll(() => page.evaluate(() => (window as any).__sbpTest.view().settings)).toMatchObject({ connection_mode: "vpn", system_proxy: false });
+  await page.evaluate(() => (window as any).__sbpDelayedLibrary.release());
+  await expect.poll(() => page.evaluate(() => (window as any).__sbpDelayedLibrary.returned)).toBe(true);
+  // Flush the frame that could render the stale reply, without sleeping.
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  await expect(page.getByRole("radio", { name: "VPN устройства", exact: true })).toBeChecked();
+  await expect(page.getByRole("button", { name: "Сохранить настройки", exact: true })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Отменить изменения настроек", exact: true })).toBeDisabled();
+});
+
+test("network settings retain TUN, DNS and proxy options across tabs and save", async ({
+  page,
+}) => {
+  await page.getByRole("button", { name: "Настройки", exact: true }).click();
+  await page.getByRole("button", { name: "TUN", exact: true }).click();
+  await page.getByLabel("MTU", { exact: true }).fill("1500");
+  await page.getByRole("combobox", { name: "Сетевой стек" }).click();
+  await page.getByRole("option", { name: "System", exact: true }).click();
+  await page.getByLabel("IPv6 в TUN", { exact: true }).uncheck();
+  await page.getByRole("button", { name: "DNS", exact: true }).click();
+  await page
+    .getByLabel("DNS для VPN / прокси", { exact: true })
+    .fill("https://dns.example/dns-query");
+  await page
+    .getByLabel("DNS Hosts", { exact: true })
+    .fill("service.test 192.0.2.1");
+  await page.getByLabel("Отключить DNS-кэш", { exact: true }).check();
+  await page.getByRole("button", { name: "Прокси", exact: true }).click();
+  await page.getByLabel("Прокси для локальной сети").check();
+  await page.getByLabel("Порт LAN-прокси", { exact: true }).fill("18090");
+  await page.getByLabel("Логин LAN-прокси", { exact: true }).fill("lan-test");
+  await page
+    .getByLabel("Пароль LAN-прокси", { exact: true })
+    .fill("test-password");
+  await page
+    .getByLabel("Исключения системного прокси", { exact: true })
+    .fill("localhost;*.example.org");
+  await page.getByRole("button", { name: "Основные", exact: true }).click();
+  await page.getByLabel("Объём теста скорости, МиБ", { exact: true }).fill("2");
+  await page
+    .getByRole("button", { name: "Сохранить настройки", exact: true })
+    .click();
+  const n = await page.evaluate(
+    () => (window as any).__sbpTest.view().settings.advanced.network,
+  );
+  expect(n.tun_mtu).toBe(1500);
+  expect(n.tun_stack).toBe("system");
+  expect(n.tun_ipv6).toBe(false);
+  expect(n.dns_remote).toBe("https://dns.example/dns-query");
+  expect(n.dns_hosts).toBe("service.test 192.0.2.1");
+  expect(n.dns_disable_cache).toBe(true);
+  expect(n.proxy_bypass).toBe("localhost;*.example.org");
+  expect(n.lan_enabled).toBe(true);
+  expect(n.lan_port).toBe(18090);
+  expect(n.lan_username).toBe("lan-test");
+  expect(n.lan_password).toBe("test-password");
+  expect(n.speed_test_mib).toBe(2);
+  await page.getByRole("button", { name: "TUN", exact: true }).click();
+  await expect(page.getByLabel("MTU", { exact: true })).toHaveValue("1500");
+  await expect(
+    page.getByRole("combobox", { name: "Сетевой стек" }),
+  ).toContainText("System");
+});
+
+test("compound rules retain conditions and choose a real profile id", async ({
+  page,
+}) => {
+  await page.getByRole("button", { name: "Настройки", exact: true }).click();
+  await page
+    .getByRole("button", { name: "Маршрутизация", exact: true })
+    .click();
+  await page.getByRole("button", { name: "Правило", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Правило маршрутизации" });
+  await dialog
+    .getByLabel("Название правила", { exact: true })
+    .fill("Рабочий браузер");
+  await dialog
+    .getByRole("combobox", { name: "Условие 1", exact: true })
+    .click();
+  await page
+    .getByRole("option", { name: "Приложение / маска имени", exact: true })
+    .click();
+  await dialog
+    .getByLabel("Значения условия 1", { exact: true })
+    .fill("browser.exe; app*.exe");
+  await dialog.getByRole("button", { name: "Условие", exact: true }).click();
+  await dialog
+    .getByLabel("Значения условия 2", { exact: true })
+    .fill("443;8000-8100");
+  await dialog
+    .getByRole("combobox", { name: "Действие правила", exact: true })
+    .click();
+  await page
+    .getByRole("option", { name: "Другой сервер / цепочка", exact: true })
+    .click();
+  await dialog
+    .getByRole("combobox", { name: "Выход правила", exact: true })
+    .click();
+  await page.getByRole("option", { name: /Amsterdam/ }).click();
+  await dialog.getByRole("button", { name: "Готово", exact: true }).click();
+  await page
+    .getByRole("button", { name: "Сохранить настройки", exact: true })
+    .click();
+  const r = await page.evaluate(
+    () => (window as any).__sbpTest.view().settings.advanced.rules[0],
+  );
+  expect(r.conditions).toEqual([
+    { kind: "process_name", values: ["browser.exe", "app*.exe"] },
+    { kind: "port", values: ["443", "8000-8100"] },
+  ]);
+  expect(r.target).toBe("two");
+  expect(r.action).toBe("profile");
+  await page.setViewportSize({ width: 640, height: 600 });
+  const outputHeader = page.locator(".routing-table").getByRole("columnheader", { name: "Выход", exact: true });
+  await expect(outputHeader).toBeVisible();
+  const outputBounds = await outputHeader.boundingBox();
+  expect(outputBounds!.x + outputBounds!.width).toBeLessThanOrEqual(640);
+  await expect(page.locator(".routing-table tbody tr").first().locator("td").nth(3)).toContainText("Amsterdam");
+  await page.getByLabel("Включить правило 1").uncheck();
+  await page
+    .getByRole("button", { name: "Сохранить настройки", exact: true })
+    .click();
+  expect(
+    await page.evaluate(
+      () =>
+        (window as any).__sbpTest.view().settings.advanced.rules[0].disabled,
+    ),
+  ).toBe(true);
+});
+
+test("connections create a compound exception from engine metadata and close the actual id", async ({
+  page,
+}) => {
+  await page.evaluate(() =>
+    (window as any).__sbpTest.liveConnections([
+      {
+        id: "live-1",
+        process: "C:\\Apps\\browser.exe",
+        host: "office.example",
+        ip: "192.0.2.1",
+        port: 443,
+        network: "tcp",
+        upload: 100,
+        download: 200,
+        rule: "Работа",
+        rule_id: "r1",
+        action: "profile",
+        target: "two",
+      },
+    ]),
+  );
+  await page.getByRole("button", { name: "Соединения", exact: true }).click();
+  await expect(page.locator(".connection-table")).toContainText(
+    "office.example:443",
+  );
+  await page.screenshot({path:"artifacts/ui-audit-dec01/connections-populated.png"});
+  await page.getByLabel("Создать исключение live-1", { exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Правило маршрутизации" });
+  await expect(
+    dialog.getByLabel("Значения условия 1", { exact: true }),
+  ).toHaveValue("C:\\Apps\\browser.exe");
+  await expect(
+    dialog.getByLabel("Значения условия 2", { exact: true }),
+  ).toHaveValue("office.example");
+  await page.screenshot({path:"artifacts/ui-audit-dec01/connection-rule.png"});
+  await dialog.getByRole("button", { name: "Сохранить", exact: true }).click();
+  const rule = await page.evaluate(
+    () => (window as any).__sbpTest.view().settings.advanced.rules[0],
+  );
+  expect(rule.conditions.map((c: any) => c.kind)).toEqual([
+    "process_path",
+    "domain",
+    "port",
+    "network",
+  ]);
+  await page.getByLabel("Закрыть соединение live-1", { exact: true }).click();
+  await expect(page.locator(".connection-table tbody tr")).toHaveCount(0);
+});
+
+test("dock tabs preserve expanded and collapsed geometry and server scroll", async ({
+  page,
+}) => {
+  for (const width of [1220, 390]) {
+    await page.setViewportSize({ width, height: 780 });
+    const panel = page.getByRole("region", { name: "Логи подключения" });
+    const grip = page.getByRole("separator", { name: "Высота логов" });
+    for (const mode of ["expanded", "collapsed", "maximized"]) {
+      if (mode === "collapsed") {
+        for (let i = 0; i < 60; i++) await grip.press("ArrowDown");
+        await expect(grip).toHaveAttribute("aria-valuenow", "36");
+      }
+      if (mode === "maximized")
+        for (let i = 0; i < 40; i++) await grip.press("ArrowUp");
+      const before = await panel.boundingBox();
+      const tableBefore = await page.locator(".profiles-page").boundingBox();
+      for (let n = 0; n < 3; n++) {
+        await page
+          .getByRole("button", { name: "Соединения", exact: true })
+          .click();
+        expect(await panel.boundingBox()).toEqual(before);
+        if (mode === "collapsed")
+          await expect(page.locator(".dock-content")).toBeHidden();
+        await page.getByRole("button", { name: "Логи", exact: true }).click();
+        expect(await panel.boundingBox()).toEqual(before);
+        expect(await page.locator(".profiles-page").boundingBox()).toEqual(
+          tableBefore,
+        );
+      }
+    }
+  }
+});
+
+test("hover preserves typography and shared select supports keyboard", async ({
+  page,
+}) => {
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("DOM.enable");
+  await cdp.send("CSS.enable");
+  async function checkHover() {
+    const { root } = await cdp.send("DOM.getDocument");
+    const { nodeIds } = await cdp.send("DOM.querySelectorAll", {
+      nodeId: root.nodeId,
+      selector: "button, summary, .server-row, .protocol-block",
+    });
+    const typography = (styles: { name: string; value: string }[]) =>
+      styles.filter((s) =>
+        [
+          "font-weight",
+          "font-size",
+          "font-family",
+          "letter-spacing",
+          "text-shadow",
+          "filter",
+          "opacity",
+        ].includes(s.name),
+      );
+    for (const nodeId of nodeIds) {
+      const before = await cdp.send("CSS.getComputedStyleForNode", { nodeId });
+      await cdp.send("CSS.forcePseudoState", {
+        nodeId,
+        forcedPseudoClasses: ["hover"],
+      });
+      const after = await cdp.send("CSS.getComputedStyleForNode", { nodeId });
+      expect(typography(after.computedStyle)).toEqual(
+        typography(before.computedStyle),
+      );
+      await cdp.send("CSS.forcePseudoState", {
+        nodeId,
+        forcedPseudoClasses: [],
+      });
+    }
+  }
+  await checkHover();
+  const select = page.getByRole("combobox", {
+    name: "Сервер",
+    exact: true,
+  });
+  await expect(select.locator("svg path")).toHaveAttribute("d", "m4 6 4 4 4-4");
+  const compactFont = await select.evaluate(element => getComputedStyle(element).fontSize);
+  await select.click();
+  await expect(page.locator(".ui-select-popup:popover-open").getByRole("option").first())
+    .toHaveCSS("font-size", compactFont);
+  await select.press("End");
+  await select.press("Enter");
+  await expect(select).toHaveText("telemost.example.test");
+  await expect(page.locator("#connection-protocol")).toHaveValue("three");
+  await expect(
+    page.getByRole("button", { name: "Подключить", exact: true }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Настройки", exact: true }).click();
+  const theme = page.getByRole("combobox", { name: "Тема", exact: true });
+  const port = page.getByLabel("Порт локального прокси", { exact: true });
+  const connect = page.getByRole("button", { name: "Подключить", exact: true });
+  const mainFont = await connect.evaluate(element => getComputedStyle(element).fontSize);
+  await expect(theme).toHaveCSS("font-size", mainFont);
+  await expect(port).toHaveCSS("font-size", mainFont);
+  await expect(port.locator("..").locator(".setting-label")).toHaveCSS("font-size", mainFont);
+  expect((await theme.boundingBox())!.height).toBe((await connect.boundingBox())!.height);
+  expect((await port.boundingBox())!.height).toBe((await connect.boundingBox())!.height);
+  await theme.click();
+  await expect(page.locator(".ui-select-popup:popover-open").getByRole("option").first())
+    .toHaveCSS("font-size", mainFont);
+  await theme.press("Escape");
+  await checkHover();
+  await cdp.detach();
+});
+
+test("protocol forms share fields and select popups stay inside their frame", async ({
+  page,
+}) => {
+  for (const protocol of [
+    "VLESS",
+    "AmneziaWG",
+    "Custom config",
+    "Policy Group",
+    "Proxy Chain",
+  ]) {
+    await page.locator(".configuration-menu summary").click();
+    await page
+      .locator(".configuration-options")
+      .getByRole("button", { name: protocol, exact: true })
+      .click();
+    const dialog = page.getByRole("dialog");
+    await expect(dialog).toBeVisible();
+    const controls = await dialog
+      .locator(
+        "input:not([type=checkbox],[type=radio],[type=file]), .ui-select-trigger",
+      )
+      .evaluateAll((es) =>
+        es
+          .filter((e) => e.getBoundingClientRect().width)
+          .map((e) => ({
+            height: e.getBoundingClientRect().height,
+            weight: getComputedStyle(e).fontWeight,
+          })),
+      );
+    expect(controls.every((e) => e.height === 28 && e.weight === "400")).toBe(
+      true,
+    );
+    const combo = dialog
+      .getByRole("combobox")
+      .filter({ has: page.locator("svg") })
+      .first();
+    if (await combo.count()) {
+      await combo.click();
+      await expect(page.locator(".ui-select-popup:popover-open")).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(dialog).toBeVisible();
+      await expect(page.locator(".ui-select-popup:popover-open")).toHaveCount(
+        0,
+      );
+    }
+    await page
+      .getByRole("button", { name: "Закрыть редактор", exact: true })
+      .click();
+  }
+});
+
+test("save only enables for changed settings and clears after save or revert", async ({
+  page,
+}) => {
+  await page.getByRole("button", { name: "Настройки", exact: true }).click();
+  const save = page.getByRole("button", {
+    name: "Сохранить настройки",
+    exact: true,
+  });
+  await expect(save).toBeDisabled();
+  const port = page.getByLabel("Порт локального прокси", { exact: true });
+  await port.fill("11080");
+  await expect(save).toBeEnabled();
+  await port.fill("10808");
+  await expect(save).toBeDisabled();
+  await page.getByRole("button", { name: "TUN", exact: true }).click();
+  await page.getByLabel("MTU", { exact: true }).fill("1500");
+  await expect(save).toBeEnabled();
+  await page.getByRole("button", { name: "Основные", exact: true }).click();
+  await expect(save).toBeEnabled();
+  await page.getByRole("button", { name: "TUN", exact: true }).click();
+  await page.getByLabel("MTU", { exact: true }).fill("1280");
+  await expect(save).toBeDisabled();
+  await page.getByLabel("MTU", { exact: true }).fill("1400");
+  await save.click();
+  await expect(save).toBeDisabled();
+  await page.getByLabel("MTU", { exact: true }).fill("1500");
+  await expect(save).toBeEnabled();
+  await page.getByLabel("MTU", { exact: true }).fill("1400");
+  await expect(save).toBeDisabled();
+});
+
+test("setting hints work by hover keyboard and click without changing values", async ({
+  page,
+}) => {
+  await page.getByRole("button", { name: "Настройки", exact: true }).click();
+  await expect(page.getByRole("switch", { name: "Автопереключение", exact: true })).toHaveCount(0);
+  await page.getByRole("button", { name: "Прокси", exact: true }).click();
+  const row = page
+    .locator(".setting-row")
+    .filter({
+      has: page.getByRole("switch", {
+        name: "Локальные имена напрямую",
+        exact: true,
+      }),
+    });
+  const hint = row.getByRole("button", { name: "Справка", exact: true });
+  const toggle = page.getByRole("switch", {
+    name: "Локальные имена напрямую",
+    exact: true,
+  });
+  await expect(
+    page.locator(
+      ".advanced-settings .editor-note, .advanced-settings .setting-row small",
+    ),
+  ).toHaveCount(0);
+  await row.getByText("Локальные имена напрямую", { exact: true }).click();
+  await expect(toggle).not.toBeChecked();
+  await row.getByText("Локальные имена напрямую", { exact: true }).click();
+  await expect(toggle).toBeChecked();
+  await toggle.focus();
+  await toggle.press("Space");
+  await expect(toggle).not.toBeChecked();
+  await toggle.press("Space");
+  await expect(toggle).toBeChecked();
+  await hint.hover();
+  await expect(page.getByRole("tooltip")).toContainText("<local>");
+  await page.mouse.move(0, 0);
+  await expect(page.getByRole("tooltip")).toHaveCount(0);
+  await hint.focus();
+  await expect(page.getByRole("tooltip")).toBeVisible();
+  await hint.press("Escape");
+  await expect(page.getByRole("tooltip")).toHaveCount(0);
+  await hint.press("Space");
+  await expect(page.getByRole("tooltip")).toBeVisible();
+  await hint.press("Escape");
+  await hint.click();
+  await expect(page.getByRole("tooltip")).toBeVisible();
+  await expect(toggle).toBeChecked();
+  await expect(
+    page.getByRole("button", { name: "Сохранить настройки", exact: true }),
+  ).toBeDisabled();
+  await page.setViewportSize({ width: 390, height: 780 });
+  await hint.click();
+  const r = (await page.getByRole("tooltip").boundingBox())!;
+  expect(r.x).toBeGreaterThanOrEqual(0);
+  expect(r.x + r.width).toBeLessThanOrEqual(390);
+  expect(await page.getByRole("tooltip").innerText()).not.toMatch(/[—·]/);
+});
+
+test("draft follows both pages, previews without saving and cancels the real connection parameters", async ({
+  page,
+}) => {
+  await page.getByRole("button", { name: "Настройки", exact: true }).click();
+  await page
+    .getByLabel("Порт локального прокси", { exact: true })
+    .fill("11080");
+  const actions = page.getByRole("toolbar", {
+    name: "Несохранённые настройки",
+  });
+  await expect(actions).toBeVisible();
+  const bounds = await actions.boundingBox();
+  await page.getByRole("button", { name: "Профили", exact: true }).click();
+  expect(await actions.boundingBox()).toEqual(bounds);
+  await page.getByRole("button", { name: "Подключить", exact: true }).click();
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () => (window as any).__sbpTest.connectionSettings.at(-1)?.proxy_port,
+      ),
+    )
+    .toBe(11080);
+  expect(
+    await page.evaluate(
+      () => (window as any).__sbpTest.view().settings.proxy_port,
+    ),
+  ).toBe(10808);
+  // Periodic library refresh must not replace the draft.
+  await page.waitForTimeout(5100);
+  await page.getByRole("button", { name: "Настройки", exact: true }).click();
+  await expect(
+    page.getByLabel("Порт локального прокси", { exact: true }),
+  ).toHaveValue("11080");
+  await page.getByRole("button", { name: "Профили", exact: true }).click();
+  await page
+    .getByRole("button", { name: "Отменить изменения настроек", exact: true })
+    .click();
+  await expect(actions.getByRole("button")).toHaveCount(2);
+  await expect(actions.getByRole("button", {name:"Отменить изменения настроек",exact:true})).toBeDisabled();
+  expect(
+    await page.evaluate(
+      () => (window as any).__sbpTest.connectionSettings.at(-1).proxy_port,
+    ),
+  ).toBe(10808);
+  await page.getByRole("button", { name: "Настройки", exact: true }).click();
+  await expect(
+    page.getByLabel("Порт локального прокси", { exact: true }),
+  ).toHaveValue("10808");
+  await page
+    .getByLabel("Порт локального прокси", { exact: true })
+    .fill("12080");
+  await page.getByRole("button", { name: "Профили", exact: true }).click();
+  await page
+    .getByRole("button", { name: "Сохранить настройки", exact: true })
+    .click();
+  await expect(actions.getByRole("button")).toHaveCount(2);
+  await expect(actions.getByRole("button", {name:"Отменить изменения настроек",exact:true})).toBeDisabled();
+  expect(
+    await page.evaluate(
+      () => (window as any).__sbpTest.view().settings.proxy_port,
+    ),
+  ).toBe(12080);
+});

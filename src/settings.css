@@ -1,0 +1,574 @@
+/* One layout for every settings section, using the shared SBP form tokens. */
+.app .settings-page.advanced-settings {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  max-width: none;
+  overflow: hidden;
+  padding: 0;
+  scrollbar-gutter: auto;
+  background: var(--bg);
+  font-size: 11px;
+}
+.app .advanced-settings .settings-tabs {
+  display: flex;
+  flex: none;
+  align-items: flex-end;
+  gap: 2px;
+  min-height: 32px;
+  padding: 4px 10px 0;
+  margin: 0;
+  border: 0;
+  background: var(--sidebar);
+  box-shadow: inset 0 -1px var(--border);
+  overflow: hidden;
+  flex-wrap: nowrap;
+  scroll-padding-inline: 10px;
+}
+.settings-tabs-viewport {
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+.settings-tabs-viewport::-webkit-scrollbar {
+  display: none;
+}
+.settings-tabs-list {
+  display: flex;
+  width: max-content;
+  gap: 2px;
+  padding-inline: 1px;
+}
+.app .settings-tabs .settings-tab-arrow {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 24px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--muted);
+}
+.app .settings-tabs .settings-tab-arrow:disabled {
+  color: var(--border);
+}
+.app .settings-tabs .settings-tab-arrow:not(:disabled):hover {
+  background: var(--hover);
+  color: var(--accent);
+}
+.settings-tab-arrow.previous .server-chevron {
+  transform: rotate(180deg);
+}
+.app .advanced-settings .settings-tabs .settings-tab {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  height: 28px;
+  min-height: 28px;
+  padding: 0 10px;
+  margin: 0;
+  border: 1px solid transparent;
+  border-bottom: 0;
+  border-radius: 4px 4px 0 0;
+  background: transparent;
+  color: var(--muted);
+  font-family: inherit;
+  font-size: 11px;
+  line-height: 18px;
+  font-weight: 400;
+  white-space: nowrap;
+  box-shadow: inset 0 0 0 100vmax var(--ui-state);
+}
+.app .advanced-settings .settings-tabs .settings-tab.active {
+  border-color: var(--border);
+  background: var(--bg);
+  color: var(--text);
+}
+.app .advanced-settings .settings-tab::before,
+.app .advanced-settings .settings-tab::after {
+  display: none;
+}
+.app .advanced-settings > :is(form, .embedded-updates) {
+  flex: 1;
+  min-height: 0;
+  max-width: none;
+  overflow: auto;
+  scrollbar-gutter: stable;
+  margin: 0;
+  padding: 8px 10px calc(var(--dock-overlap, 0px) + 10px);
+  scroll-padding-bottom: calc(var(--dock-overlap, 0px) + 10px);
+  background: var(--bg);
+  border: 0;
+}
+.app
+  .advanced-settings
+  > :is(form, .embedded-updates)::-webkit-scrollbar-thumb {
+  background: var(--dim);
+}
+.app
+  .advanced-settings
+  > :is(form, .embedded-updates)::-webkit-scrollbar-thumb:hover {
+  background: var(--muted);
+}
+.app .advanced-settings .settings-section {
+  min-width: 0;
+  max-width: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.app .advanced-settings :is(form, .embedded-updates) .setting-row {
+  display: grid;
+  grid-template-columns: minmax(150px, 220px) minmax(0, 1fr);
+  align-items: center;
+  gap: 6px 12px;
+  min-height: 36px;
+  margin: 0;
+  padding: 4px 0;
+  border: 0;
+  color: var(--text);
+  font-size: var(--ui-font-size);
+  line-height: 18px;
+}
+.app .advanced-settings :is(form, .embedded-updates) .setting-row,
+.app .advanced-settings .settings-section > label:not(.setting-row) {
+  border-radius: 4px;
+  box-shadow: none;
+}
+.app .advanced-settings :is(form, .embedded-updates) .setting-row:hover,
+.app .advanced-settings :is(form, .embedded-updates) .setting-row:focus-within {
+  background: var(--sidebar);
+}
+.app .advanced-settings .setting-row > :is(span, strong) {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.app .advanced-settings .setting-row > .setting-label {
+  justify-content: flex-start;
+  text-align: left;
+}
+.app .setting-label-tail {
+  white-space: nowrap;
+}
+.app .setting-label .setting-hint {
+  margin-left: 5px;
+  vertical-align: -3px;
+}
+.app .advanced-settings .setting-label {
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 5px;
+  color: var(--text);
+  font-size: var(--ui-font-size);
+  line-height: 18px;
+  font-weight: 400;
+}
+.app .advanced-settings .setting-row strong {
+  color: var(--text);
+  font-size: var(--ui-font-size);
+  font-weight: 400;
+}
+.app
+  .advanced-settings
+  .setting-row
+  > :is(input:not([type="checkbox"]), .server-select) {
+  width: 100%;
+  max-width: none;
+  min-width: 0;
+  justify-self: start;
+}
+.app .advanced-settings .setting-row:not(.vertical) > .server-select {
+  max-width: 320px;
+}
+.app .advanced-settings .setting-row:not(.vertical) > input:not([type="checkbox"], [type="radio"], [type="number"]) {
+  max-width: 420px;
+}
+.app #settings-form[data-section="hotkeys"] .setting-row > input {
+  max-width: 320px;
+}
+.app .advanced-settings .setting-row > input[type="number"] {
+  width: 104px;
+  max-width: 100%;
+  justify-self: start;
+}
+.app .advanced-settings .setting-row input[type="checkbox"] {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  justify-self: start;
+}
+.app
+  .advanced-settings
+  :is(
+    input:not(
+      [type="checkbox"],
+      [type="radio"],
+      [type="file"],
+      .ui-select-search
+    ),
+    .ui-select-trigger
+  ) {
+  height: var(--ui-field-height);
+  min-height: var(--ui-field-height);
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--field);
+  color: var(--text);
+  font-family: inherit;
+  font-size: var(--ui-font-size);
+  font-weight: 400;
+  line-height: 18px;
+}
+.app .advanced-settings :is(.server-select, .ui-select, .ui-select-trigger) {
+  min-width: 0;
+}
+.app .advanced-settings .server-select .ui-select-label {
+  flex-direction: row;
+}
+.app .advanced-settings .settings-section > label:not(.setting-row) {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 4px 0;
+  color: var(--text);
+  font-size: 11px;
+}
+.app .advanced-settings .proxy-import {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  color: var(--muted);
+  font-size: var(--ui-font-size);
+}
+.app .advanced-settings .proxy-import [role="alert"] {
+  color: var(--danger);
+}
+.app .advanced-settings textarea {
+  width: 100%;
+  min-width: 0;
+  resize: vertical;
+  padding: 6px 8px;
+  border-radius: 4px;
+  font:
+    11px/18px Consolas,
+    monospace;
+}
+.app .advanced-settings .button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 28px;
+  min-height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 400;
+  white-space: nowrap;
+}
+.app .advanced-settings .button.primary {
+  color: #252624;
+  background: var(--accent);
+  border-color: var(--accent);
+}
+.app .advanced-settings .button.danger {
+  color: var(--danger);
+  border-color: var(--danger-border);
+}
+.app .advanced-settings .button:disabled {
+  color: var(--dim);
+  background: var(--field);
+  border-color: var(--subtle-border);
+  box-shadow: none;
+}
+.app .advanced-settings .button > svg {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  stroke-width: 1.75;
+}
+.app .advanced-settings .toolbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin: 0;
+  padding: 0;
+}
+.app .advanced-settings .settings-actions {
+  margin: 2px 0 8px;
+  gap: 12px;
+}
+.app .advanced-settings .settings-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.app .advanced-settings h2 {
+  margin: 8px 0 6px;
+  font-size: 11px;
+  line-height: 18px;
+  font-weight: 400;
+  color: var(--text);
+}
+.app .advanced-settings .settings-empty {
+  margin: 0;
+  padding: 10px 0;
+  color: var(--muted);
+  font-size: 11px;
+}
+.app .advanced-settings .settings-notice {
+  flex: none;
+  margin: 0;
+  padding: 5px 10px;
+  color: var(--good);
+  background: var(--bg);
+  border-inline: 0;
+  font-size: 11px;
+}
+.app .advanced-settings .backup-preview {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  margin: 8px 0;
+}
+.app .advanced-settings .backup-preview p {
+  margin: 0;
+  line-height: 18px;
+}
+.app .advanced-settings .backup-filename {
+  flex-basis: 100%;
+  overflow-wrap: anywhere;
+  min-width: 0;
+  color: var(--text);
+}
+.app .advanced-settings .uwp-tools {
+  flex-wrap: nowrap;
+  justify-content: flex-start;
+}
+.app .advanced-settings .uwp-tools > input {
+  flex: 1;
+  min-width: 120px;
+}
+.app .advanced-settings .uwp-list {
+  max-height: none;
+  overflow: visible;
+  margin-top: 8px;
+}
+.app .advanced-settings #settings-form[data-section="templates"] textarea {
+  height: 168px;
+  min-height: 108px;
+}
+.app .advanced-settings .routing-rules {
+  grid-column: 1 / -1;
+  min-width: 0;
+  margin-top: 10px;
+}
+.routing-heading {
+  margin: 0 0 6px;
+}
+.app .advanced-settings .routing-tools {
+  flex-wrap: nowrap;
+  margin: 0 0 6px;
+}
+.app .advanced-settings .routing-tools > input {
+  flex: 1;
+  min-width: 80px;
+  width: auto;
+}
+.app .advanced-settings .routing-tools > .server-select {
+  flex: 0 1 270px;
+  min-width: 160px;
+}
+.routing-table {
+  table-layout: fixed;
+  min-width: 420px;
+  white-space: normal;
+}
+.routing-table .rule-handle-column,
+.routing-table .rule-enabled-column {
+  width: 28px;
+}
+.routing-table .rule-target-column {
+  width: 190px;
+}
+.routing-table .rule-actions-column {
+  width: 96px;
+}
+.app .routing-table th {
+  height: 28px;
+  text-align: left;
+  padding: 5px 6px;
+  background: var(--surface);
+  color: var(--muted);
+  font-weight: 400;
+}
+.app .routing-table td {
+  height: 36px;
+  padding: 3px 6px;
+  overflow-wrap: anywhere;
+}
+.app .routing-table td:nth-child(2) {
+  padding: 3px 7px;
+}
+.app .routing-table input[type="checkbox"] {
+  margin: 0;
+  width: 14px;
+  height: 14px;
+}
+.app .routing-table .icon-button {
+  width: 28px;
+  height: 28px;
+  padding: 4px;
+}
+.app .routing-table .rule-open {
+  width: 100%;
+  min-width: 0;
+}
+.app .routing-table .rule-open strong {
+  font-weight: 400;
+}
+.app .routing-table .rule-open small {
+  font-size: 11px;
+  line-height: 16px;
+  opacity: 1;
+  color: var(--muted);
+}
+.app .routing-table .rules-empty {
+  padding: 10px 6px;
+  border: 0;
+  color: var(--muted);
+}
+.app .embedded-updates .update-status-section {
+  margin: 2px 0 10px;
+}
+.update-status-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.update-status-row > span {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.update-status-row strong {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  line-height: 18px;
+  font-weight: 400;
+}
+.update-status-row small {
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 16px;
+}
+.update-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.app .embedded-updates .update-notes {
+  margin: 8px 0;
+  white-space: pre-wrap;
+  font-size: 11px;
+  line-height: 18px;
+}
+.app .embedded-updates progress {
+  appearance: none;
+  display: block;
+  width: 100%;
+  height: 4px;
+  border: 0;
+  border-radius: 0;
+  margin: 10px 0 4px;
+  background: var(--badge);
+}
+.app .embedded-updates progress::-webkit-progress-bar {
+  background: var(--badge);
+}
+.app .embedded-updates progress::-webkit-progress-value {
+  background: var(--accent);
+}
+.app .modal .member-options small {
+  display: flex;
+  gap: 8px;
+}
+.app .modal.rule-editor .rule-output {
+  display: grid;
+  grid-template-columns: 72px minmax(0, 220px);
+  justify-content: start;
+  align-items: center;
+  gap: 12px;
+  margin: 8px 0 0;
+  padding: 0;
+  min-height: 30px;
+}
+.app .modal.rule-editor .rule-output .server-select {
+  width: 100%;
+  min-width: 0;
+}
+.app #settings-form,
+.app .advanced-settings .update-preferences,
+.app .advanced-settings .uwp-list {
+  display: block;
+}
+.app #settings-form > .settings-section {
+  display: block;
+}
+@media (max-width: 700px) {
+  .app .advanced-settings .settings-tabs {
+    padding-inline: 8px;
+    gap: 2px;
+  }
+  .app .advanced-settings .settings-tabs .settings-tab {
+    padding-inline: 8px;
+  }
+  .app .advanced-settings :is(form, .embedded-updates) .setting-row {
+    grid-template-columns: minmax(130px, 36%) minmax(0, 1fr);
+    gap: 6px 10px;
+  }
+  .app .advanced-settings #settings-form[data-section="templates"] textarea {
+    height: 132px;
+  }
+  .app .advanced-settings .routing-tools {
+    flex-wrap: wrap;
+  }
+  .app .advanced-settings .routing-tools > input {
+    flex-basis: 100%;
+  }
+  .app .advanced-settings .routing-tools > .server-select {
+    flex: 1;
+  }
+  .routing-table .rule-target-column {
+    width: 115px;
+  }
+  .routing-table .rule-actions-column {
+    width: 84px;
+  }
+  .app .routing-table .rule-actions {
+    padding-inline: 0;
+  }
+}

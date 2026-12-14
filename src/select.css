@@ -1,0 +1,86 @@
+/* The searchable selector keeps its existing behavior, with client-owned styles.
+   These selectors cannot change window buttons, table headings or other controls. */
+.server-select { display:inline-flex;min-width:0;font-size:var(--ui-font-size); }
+.server-select .ui-native-select { display:none!important; }
+.server-select .ui-select { display:inline-flex;position:relative;min-width:0;width:100%;vertical-align:middle; }
+.server-select .ui-select-trigger {
+  display:inline-flex;align-items:center;justify-content:space-between;gap:8px;
+  width:100%;min-width:0;height:var(--ui-field-height);margin:0;padding:0 8px;
+  border:1px solid var(--border);border-radius:4px;background:var(--field);color:var(--text);font-size:inherit;
+}
+.ui-select-label { display:flex;align-items:center;gap:8px;flex:1;min-width:0; }
+.ui-select-value { flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left; }
+.ui-select-detail { margin-left:auto;max-width:55%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted);font:inherit;flex-shrink:0; }
+.ui-select-trigger>svg { width:12px;height:12px;fill:none;stroke:currentColor;stroke-width:1.6;flex:none;color:var(--muted); }
+.ui-select-popup {
+  position:fixed;inset:auto;margin:0;padding:4px;max-width:calc(100vw - 16px);
+  border:1px solid var(--border);border-radius:4px;background:var(--surface);color:var(--text);
+  box-shadow:0 6px 20px #0005;box-sizing:border-box;overflow:hidden;overscroll-behavior:contain;
+}
+.ui-select-popup:not(:popover-open) { display:none; }
+.ui-select-popup [hidden] { display:none!important; }
+.ui-select-popup:popover-open { display:flex;flex-direction:column;gap:4px; }
+.ui-select-popup::backdrop { background:transparent; }
+.ui-select-popup:has(.ui-select-group) { min-width:min(240px,calc(100vw - 16px)); }
+.connection-routing .ui-select-popup { min-width:min(240px,calc(100vw - 16px)); }
+.ui-select-popup .search-field { display:flex;align-items:center;gap:6px;flex:none;width:100%;height:28px;margin:0;padding:0 6px;border:1px solid var(--border);border-radius:4px;background:var(--field); }
+.ui-select-popup .search-field svg { width:14px;height:14px;flex:none;color:var(--muted); }
+.ui-select-popup .search-field input { width:100%;min-width:0;height:100%;margin:0;padding:0;border:0;background:transparent;font:inherit;box-shadow:none; }
+.ui-select-options {
+  display:flex;flex-direction:column;gap:2px;max-height:240px;min-height:0;
+  overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;
+  scrollbar-gutter:var(--select-scroll-gutter,auto);
+  margin:0;
+  padding-right:var(--select-scroll-gap,0px);
+}
+.ui-select-popup.has-scroll { --select-scroll-gap:4px;--select-scroll-gutter:stable; }
+@supports selector(::-webkit-scrollbar) {
+  .ui-select-options { scrollbar-width:auto; }
+  .ui-select-options::-webkit-scrollbar { width:3px;height:3px; }
+  .ui-select-options::-webkit-scrollbar-thumb { background:var(--dim); }
+}
+.ui-select-option { display:flex;align-items:center;gap:8px;flex:none;width:100%;min-height:24px;margin:0;padding:3px 8px;border:0;border-radius:var(--ui-item-radius);background:transparent;color:var(--text);text-align:left;font-size:inherit; }
+.ui-select-option:hover { background:var(--hover); }
+.ui-select-option.is-current:not(:disabled) { background:var(--selected);color:var(--accent-ink); }
+.ui-select-group {
+  flex:none;padding:3px 8px;border-radius:0;
+  background:var(--badge);color:var(--muted);font-size:10px;
+  font-weight:400;line-height:16px;
+}
+.ui-select-options:has(.ui-select-group:not([hidden])) > .ui-select-option { padding-left:18px; }
+.ui-select-empty { padding:8px;color:var(--muted);font-size:11px;line-height:18px; }
+.ui-select-trigger[aria-invalid=true] { border-color:var(--danger); }
+
+/* The same select.js arrow, popup and keyboard handling as the server panel.
+   Compact contexts change geometry only, not the component implementation. */
+.app .server-select { color: var(--text); font-weight: 400; }
+.app .server-select .ui-select-trigger {
+  font-family: inherit; font-weight: 400; line-height: 18px;
+  box-shadow: none; outline: none;
+}
+.app .ui-select-trigger:not(:disabled):hover { background-image: linear-gradient(var(--ui-hover), var(--ui-hover)); }
+.app .ui-select-trigger:not(:disabled):focus-visible { background-image: linear-gradient(var(--ui-focus), var(--ui-focus)); }
+.app .ui-select-trigger:not(:disabled):active { background-image: linear-gradient(var(--ui-pressed), var(--ui-pressed)); }
+.app .ui-select-trigger:disabled { opacity: 1; color: var(--muted); background: var(--badge); cursor: not-allowed; }
+.app :is(.connection-picker, .connection-controls, .log-filters) .server-select { min-width: 0; width: 100%;font-size:10px; }
+.app :is(.connection-picker, .connection-controls, .log-filters) .ui-select-trigger {
+  height: 24px; min-height: 24px; padding: 0 7px; gap: 5px; font-size: 10px;
+}
+.app .connection-picker > .server-select { grid-row: 2; }
+.app .connection-controls > .server-select { grid-column: 1; }
+.app .log-filters .server-select { font-size: 10px; }
+.app .ui-select-option { font-family: inherit; font-weight: 400; line-height: 18px; }
+@media (max-width:700px) { .app .connection-picker > .server-select { grid-row: auto; } }
+
+/* Popup content must not inherit the layout of labels in the connection bar,
+   log header or form hosting the select. */
+.app .ui-select-popup .search-field {
+  display:flex; flex-direction:row; align-items:center; justify-content:flex-start;
+  gap:6px; flex:none; width:auto; margin:0 calc(var(--select-scrollbar,0px) + var(--select-scroll-gap,0px)) 0 0; padding:0 6px; height:24px; min-height:24px;
+  font-size:inherit; font-weight:400; line-height:18px;
+}
+.app .ui-select-popup .search-field > input {
+  width:100%; min-width:0; height:22px; min-height:0; margin:0; padding:0;
+  border:0; border-radius:0; background:transparent; font:inherit; box-shadow:none;
+}
+.app .ui-select-popup .search-field > svg { display:block; }

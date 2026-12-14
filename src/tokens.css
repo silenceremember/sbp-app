@@ -1,0 +1,74 @@
+/* Palette shared with the embedded SBP server panel (shell.css). */
+:root {
+  color-scheme: dark;
+  --bg: #161816;
+  --sidebar: #1a1d1a;
+  --surface: #1e211e;
+  --field: #1a1d1a;
+  --border: #3b423b;
+  --subtle-border: #2e342e;
+  --hover: #323832;
+  --selected: #363c35;
+  --text: #f1f3ed;
+  --muted: #acb4a7;
+  --dim: #879180;
+  --accent: #f3a34b;
+  --accent-ink: #f3a34b;
+  --accent-hover: #f8b764;
+  --badge: #282c28;
+  --good: #a3e8b9;
+  --good-dot: #65dd91;
+  --good-soft: #203d2b;
+  --danger: #ffb2aa;
+  --danger-border: #754640;
+  --error-bg: #472625;
+  --warning: #f1ca83;
+}
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f5f4f1;
+  --sidebar: #eeede9;
+  --surface: #fff;
+  --field: #faf9f6;
+  --border: #dadbd5;
+  --subtle-border: #e7e7e1;
+  --hover: #e8e7e2;
+  --selected: #f6e6d3;
+  --text: #252624;
+  --muted: #62655f;
+  --dim: #757c70;
+  --accent-ink: #91440d;
+  --badge: #eeede9;
+  --good: #21643d;
+  --good-dot: #258347;
+  --good-soft: #e0f2e5;
+  --danger: #a83030;
+  --danger-border: #dcb0a7;
+  --error-bg: #fbe8e6;
+  --warning: #81500a;
+}
+@media (prefers-color-scheme: light) {
+  :root[data-theme="system"] {
+    color-scheme: light;
+    --bg: #f5f4f1;
+    --sidebar: #eeede9;
+    --surface: #fff;
+    --field: #faf9f6;
+    --border: #dadbd5;
+    --subtle-border: #e7e7e1;
+    --hover: #e8e7e2;
+    --selected: #f6e6d3;
+    --text: #252624;
+    --muted: #62655f;
+    --dim: #757c70;
+    --accent-ink: #91440d;
+    --badge: #eeede9;
+    --good: #21643d;
+    --good-dot: #258347;
+    --good-soft: #e0f2e5;
+    --danger: #a83030;
+    --danger-border: #dcb0a7;
+    --error-bg: #fbe8e6;
+    --warning: #81500a;
+  }
+}

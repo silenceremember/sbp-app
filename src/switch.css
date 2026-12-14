@@ -1,0 +1,50 @@
+/* One compact on/off control for preferences, the connection bar and logs. */
+.app input.ui-switch[type="checkbox"][role="switch"] {
+  appearance: none;
+  position: relative;
+  display: inline-block;
+  flex: none;
+  box-sizing: border-box;
+  width: 30px;
+  min-width: 30px;
+  height: 16px;
+  min-height: 16px;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--badge);
+  box-shadow: none;
+  outline: none;
+  vertical-align: middle;
+  cursor: pointer;
+}
+.app input.ui-switch[type="checkbox"][role="switch"]::before {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--muted);
+}
+.app input.ui-switch[type="checkbox"][role="switch"]:checked {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+.app input.ui-switch[type="checkbox"][role="switch"]:checked::before {
+  transform: translateX(14px);
+  background: #252624;
+}
+.app input.ui-switch[type="checkbox"][role="switch"]:not(:disabled):is(:hover, :focus-visible) {
+  border-color: var(--dim);
+}
+.app input.ui-switch[type="checkbox"][role="switch"]:checked:not(:disabled):is(:hover, :focus-visible) {
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
+}
+.app input.ui-switch[type="checkbox"][role="switch"]:disabled {
+  opacity: .45;
+  cursor: not-allowed;
+}
