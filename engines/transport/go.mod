@@ -44,4 +44,4 @@ require (
 	gvisor.dev/gvisor v0.0.0-20250523182742-eede7a881b20 // indirect
 )
 
-replace whitelist-bypass => github.com/kulikov0/whitelist-bypass v0.5.2
+replace whitelist-bypass => github.com/kulikov0/whitelist-bypass v0.5.3

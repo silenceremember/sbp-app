@@ -1,6 +1,8 @@
 use super::AppState;
+#[cfg(not(windows))]
+use sbp_core::subscription::SubscriptionSource;
 use sbp_core::{
-    subscription::{self, SubscriptionSource},
+    subscription,
     updates::{self, Artifact},
 };
 use serde::{Deserialize, Serialize};
@@ -26,11 +28,14 @@ pub struct View {
 struct Ledger {
     highest_sequence: u64,
 }
+#[cfg(not(windows))]
 struct Source {
     base: url::Url,
     token: String,
     pin: String,
 }
+#[cfg(windows)]
+struct Source;
 struct Candidate {
     artifact: Artifact,
     envelope: Vec<u8>,
@@ -90,6 +95,87 @@ fn target() -> String {
         )
     }
 }
+#[cfg(windows)]
+fn sources(_: &AppState) -> Result<Vec<Source>, String> {
+    Ok(vec![Source])
+}
+
+#[cfg(windows)]
+fn github_redirect_allowed(url: &url::Url) -> bool {
+    url.scheme() == "https"
+        && url.port_or_known_default() == Some(443)
+        && url.username().is_empty()
+        && url.password().is_none()
+        && matches!(
+            url.host_str(),
+            Some(
+                "github.com"
+                    | "release-assets.githubusercontent.com"
+                    | "objects.githubusercontent.com"
+                    | "github-releases.githubusercontent.com"
+            )
+        )
+}
+
+#[cfg(windows)]
+impl Source {
+    fn request(url: url::Url) -> Result<reqwest::RequestBuilder, String> {
+        let client = reqwest::Client::builder()
+            .https_only(true)
+            .user_agent(concat!("SBP-App/", env!("CARGO_PKG_VERSION")))
+            .connect_timeout(std::time::Duration::from_secs(10))
+            .timeout(std::time::Duration::from_secs(30))
+            .redirect(reqwest::redirect::Policy::custom(|attempt| {
+                if attempt.previous().len() > 5 || !github_redirect_allowed(attempt.url()) {
+                    attempt.error("update_source_invalid")
+                } else {
+                    attempt.follow()
+                }
+            }))
+            .build()
+            .map_err(|_| "update_server_unavailable")?;
+        Ok(client.get(url))
+    }
+
+    fn manifest(&self) -> Result<reqwest::RequestBuilder, String> {
+        let url = url::Url::parse(
+            "https://raw.githubusercontent.com/silenceremember/sbp-app/master/release/latest.json",
+        )
+        .map_err(|_| "update_source_invalid")?;
+        Self::request(url)
+    }
+
+    fn asset(&self, version: &str, filename: &str) -> Result<reqwest::RequestBuilder, String> {
+        let tag = format!("v{version}");
+        let mut url =
+            url::Url::parse("https://github.com/silenceremember/sbp-app/releases/download")
+                .map_err(|_| "update_source_invalid")?;
+        url.path_segments_mut()
+            .map_err(|_| "update_source_invalid")?
+            .extend([tag.as_str(), filename]);
+        Self::request(url)
+    }
+}
+
+#[cfg(not(windows))]
+impl Source {
+    fn request(&self, path: &str) -> Result<reqwest::RequestBuilder, String> {
+        let url = self.base.join(path).map_err(|_| "update_source_invalid")?;
+        Ok(sbp_runtime::subscriptions::client(&self.pin)?
+            .get(url)
+            .bearer_auth(&self.token))
+    }
+
+    fn manifest(&self) -> Result<reqwest::RequestBuilder, String> {
+        self.request("latest.json")
+    }
+
+    fn asset(&self, _version: &str, filename: &str) -> Result<reqwest::RequestBuilder, String> {
+        self.request(&format!("assets/{filename}"))
+    }
+}
+
+#[cfg(not(windows))]
 fn sources(state: &AppState) -> Result<Vec<Source>, String> {
     let guard = state.store.lock().map_err(|_| "state_unavailable")?;
     let store = guard.as_ref().ok_or("settings_loading")?;
@@ -122,15 +208,8 @@ async fn check(state: &AppState, updater: &Updater) -> Result<(), String> {
     let mut error = "update_server_unavailable".to_owned();
     for source in sources {
         let result = async {
-            let client = sbp_runtime::subscriptions::client(&source.pin)?;
-            let mut response = client
-                .get(
-                    source
-                        .base
-                        .join("latest.json")
-                        .map_err(|_| "update_source_invalid")?,
-                )
-                .bearer_auth(&source.token)
+            let mut response = source
+                .manifest()?
                 .send()
                 .await
                 .map_err(|_| "update_server_unavailable")?;
@@ -194,16 +273,10 @@ async fn check(state: &AppState, updater: &Updater) -> Result<(), String> {
 async fn download(updater: &Updater) -> Result<(), String> {
     let guard = updater.candidate.lock().await;
     let candidate = guard.as_ref().ok_or("update_check_required")?;
-    updates::verify(&candidate.envelope, updater.highest(), subscription::now())?;
-    let client = sbp_runtime::subscriptions::client(&candidate.source.pin)?;
-    let url = candidate
+    let release = updates::verify(&candidate.envelope, updater.highest(), subscription::now())?;
+    let mut response = candidate
         .source
-        .base
-        .join(&format!("assets/{}", candidate.artifact.filename))
-        .map_err(|_| "update_source_invalid")?;
-    let mut response = client
-        .get(url)
-        .bearer_auth(&candidate.source.token)
+        .asset(&release.version, &candidate.artifact.filename)?
         .timeout(std::time::Duration::from_secs(900))
         .send()
         .await
@@ -413,6 +486,7 @@ pub async fn maintain(app: tauri::AppHandle) {
         let Some(preferences) = preferences else {
             continue;
         };
+        #[cfg(not(windows))]
         if sources(&state).is_err() {
             continue;
         }
@@ -446,6 +520,89 @@ pub async fn maintain(app: tauri::AppHandle) {
                 }
             }
             let _ = record(&updater, download(&updater).await).await;
+        }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "Downloads both Windows packages from the live public update channel"]
+    fn github_windows_packages_match_signed_release() {
+        tauri::async_runtime::block_on(async {
+            let response = Source.manifest().unwrap().send().await.unwrap();
+            assert!(response.status().is_success());
+            let envelope = response.bytes().await.unwrap().to_vec();
+            let release = updates::verify(&envelope, 0, subscription::now()).unwrap();
+            assert_eq!(release.version, env!("CARGO_PKG_VERSION"));
+            for (target, kind) in [
+                ("windows-x86_64", "nsis"),
+                ("windows-x86_64-portable", "portable-zip"),
+            ] {
+                let artifact = release.artifacts[target].clone();
+                assert_eq!(artifact.kind, kind);
+                let temp = tempfile::tempdir().unwrap();
+                let updater = Updater::new(temp.path().to_owned());
+                *updater.candidate.lock().await = Some(Candidate {
+                    source: Source,
+                    artifact: artifact.clone(),
+                    envelope: envelope.clone(),
+                });
+                download(&updater).await.unwrap();
+                verify_file(&temp.path().join("verified.package"), &artifact).unwrap();
+                assert_eq!(updater.view.read().await.state, "ready");
+                println!("{} {} bytes verified", target, artifact.size);
+            }
+        });
+    }
+
+    #[test]
+    fn windows_uses_public_github_without_credentials() {
+        let manifest = Source.manifest().unwrap().build().unwrap();
+        let asset = Source
+            .asset("0.3.0-beta.4", "SBP-App-Setup-x64.exe")
+            .unwrap()
+            .build()
+            .unwrap();
+        assert_eq!(
+            manifest.url().as_str(),
+            "https://raw.githubusercontent.com/silenceremember/sbp-app/master/release/latest.json"
+        );
+        assert_eq!(
+            asset.url().as_str(),
+            "https://github.com/silenceremember/sbp-app/releases/download/v0.3.0-beta.4/SBP-App-Setup-x64.exe"
+        );
+        for request in [manifest, asset] {
+            assert!(
+                !request
+                    .headers()
+                    .contains_key(reqwest::header::AUTHORIZATION)
+            );
+            assert!(!request.headers().contains_key(reqwest::header::COOKIE));
+        }
+    }
+
+    #[test]
+    fn redirects_are_limited_to_https_github_assets() {
+        for address in [
+            "https://github.com/silenceremember/sbp-app/releases/download/beta/latest.json",
+            "https://release-assets.githubusercontent.com/github-production-release-asset/x?sig=y",
+            "https://objects.githubusercontent.com/file",
+            "https://github-releases.githubusercontent.com/file",
+        ] {
+            assert!(github_redirect_allowed(&url::Url::parse(address).unwrap()));
+        }
+        for address in [
+            "http://github.com/file",
+            "https://github.com.example.com/file",
+            "https://example.com@github.com/file",
+            "https://github.com:8443/file",
+            "https://raw.githubusercontent.com/file",
+            "https://release-assets.githubusercontent.com.example.org/file",
+        ] {
+            assert!(!github_redirect_allowed(&url::Url::parse(address).unwrap()));
         }
     }
 }

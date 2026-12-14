@@ -58,7 +58,19 @@ impl Runtime {
                 isolated.advanced.rules.clear();
                 isolated.advanced.dns_mode = "engine".into();
                 let root = self.root.read().await.clone();
-                let mut engine = start(&root, profile, &isolated).await?;
+                #[cfg(windows)]
+                let bootstrap = self
+                    .operation
+                    .lock()
+                    .await
+                    .as_ref()
+                    .and_then(|s| s.vpn.as_ref())
+                    .and_then(|c| c.bootstrap.clone());
+                #[cfg(not(windows))]
+                let bootstrap = None;
+                let context = EngineContext { root, bootstrap };
+                let mut engine =
+                    start_routed(&context, profile, &isolated, &Default::default()).await?;
                 result.latency_ms = Some(wait_healthy(&mut engine, &settings.test_url).await?);
                 if kind == "speed" {
                     let proxy = reqwest::Proxy::all(format!(

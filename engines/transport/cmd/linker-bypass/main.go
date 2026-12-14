@@ -15,6 +15,18 @@ import (
 	"sbp-app/transport/engine"
 )
 
+func configureResolver(config engine.Config) {
+	if resolver := config.Bootstrap.Resolver; resolver != nil {
+		net.DefaultResolver = resolver
+	} else if ip := net.ParseIP(config.BootstrapDNS); ip != nil {
+		// Only transport bootstrap uses direct DNS; AWG user DNS remains inside its netstack.
+		address := net.JoinHostPort(ip.String(), "53")
+		net.DefaultResolver = &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return (&net.Dialer{Timeout: 10 * time.Second}).DialContext(ctx, network, address)
+		}}
+	}
+}
+
 func main() {
 	log.SetOutput(io.Discard)
 	input := bufio.NewScanner(os.Stdin)
@@ -42,13 +54,7 @@ func main() {
 		}
 		return
 	}
-	if ip := net.ParseIP(config.BootstrapDNS); ip != nil {
-		// Only transport bootstrap uses direct DNS; AWG user DNS remains inside its netstack.
-		address := net.JoinHostPort(ip.String(), "53")
-		net.DefaultResolver = &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
-			return (&net.Dialer{Timeout: 10 * time.Second}).DialContext(ctx, network, address)
-		}}
-	}
+	configureResolver(config)
 	stop := make(chan struct{})
 	var routesMu sync.Mutex
 	var routeSequence uint64

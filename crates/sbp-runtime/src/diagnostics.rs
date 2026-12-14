@@ -185,15 +185,28 @@ static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::ne
 /// Classify known failures into an allowlist of useful, non-sensitive diagnostics.
 pub fn record(engine: &str, message: &str) {
     if engine == "runtime"
-        && matches!(
-            message,
-            "bitrix_call_inactive"
-                | "transport_join_failed"
-                | "transport_captcha_required"
-                | "connection_probe_failed"
-                | "engine_exited"
-                | "system_proxy_failed"
-        )
+        && (crate::BITRIX_ERRORS.contains(&message)
+            || matches!(
+                message,
+                "transport_join_failed"
+                    | "room_dns_failed"
+                    | "telemost_signal_failed"
+                    | "telemost_media_failed"
+                    | "telemost_room_rejected"
+                    | "telemost_network_failed"
+                    | "vpn_adapter_not_ready"
+                    | "telemost_waiting"
+                    | "transport_captcha_required"
+                    | "connection_probe_failed"
+                    | "engine_exited"
+                    | "system_proxy_failed"
+                    | "system_proxy_restore_failed"
+                    | "system_proxy_replaced"
+                    | "system_proxy_guardian_exited"
+                    | "vpn_helper_exited"
+                    | "awg_upstream_failed"
+                    | "chain_upstream_unavailable"
+            ))
     {
         return push_event(engine, message);
     }

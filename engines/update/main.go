@@ -13,7 +13,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"runtime"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -40,6 +43,18 @@ type release struct {
 	Artifacts map[string]artifact `json:"artifacts"`
 }
 
+// Match the client's channel policy even if the helper is invoked directly.
+const versionNumber = `(0|[1-9][0-9]*)`
+const versionCore = versionNumber + `\.` + versionNumber + `\.` + versionNumber
+
+var stableVersion = regexp.MustCompile(`^` + versionCore + `(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$`)
+var betaVersion = regexp.MustCompile(`^` + versionCore + `-beta\.` + versionNumber + `$`)
+
+func validChannelVersion(channel, version string) bool {
+	return channel == "stable" && stableVersion.MatchString(version) ||
+		channel == "beta" && betaVersion.MatchString(version)
+}
+
 func verify(data []byte, target string) (release, artifact, error) {
 	var e envelope
 	var r release
@@ -59,7 +74,7 @@ func verify(data []byte, target string) (release, artifact, error) {
 	if err != nil || !ed25519.Verify(key, payload, signature) {
 		return r, a, errors.New("invalid signature")
 	}
-	if json.Unmarshal(payload, &r) != nil || r.Schema != "sbp.app.release.v1" || r.Expires <= time.Now().Unix() || r.Sequence == 0 || r.Channel != "stable" {
+	if json.Unmarshal(payload, &r) != nil || r.Schema != "sbp.app.release.v1" || r.Expires <= time.Now().Unix() || r.Sequence == 0 || !validChannelVersion(r.Channel, r.Version) {
 		return r, a, errors.New("expired or invalid release")
 	}
 	a, ok := r.Artifacts[target]
@@ -295,6 +310,33 @@ func portable(packagePath, executable string) error {
 	_ = exec.Command(executable).Start()
 	return errors.New("startup failed; previous version restored")
 }
+
+func waitForParent(pid int) error {
+	if pid <= 0 || uint64(pid) > 1<<32-1 {
+		return errors.New("invalid parent pid")
+	}
+	process, err := os.FindProcess(pid)
+	if err != nil {
+		// The client can finish while the helper verifies a large package.
+		// OpenProcess returns ERROR_INVALID_PARAMETER for a PID that is gone.
+		if runtime.GOOS == "windows" && errors.Is(err, syscall.Errno(87)) {
+			return nil
+		}
+		return err
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := process.Wait()
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(3 * time.Minute):
+		return errors.New("application did not exit")
+	}
+}
+
 func run() error {
 	manifest := flag.String("manifest", "", "")
 	packagePath := flag.String("package", "", "")
@@ -325,16 +367,8 @@ func run() error {
 	if err != nil || size != a.Size || !strings.EqualFold(hash, a.SHA256) {
 		return errors.New("package hash mismatch")
 	}
-	process, err := os.FindProcess(*parent)
-	if err != nil {
+	if err = waitForParent(*parent); err != nil {
 		return err
-	}
-	done := make(chan struct{})
-	go func() { _, _ = process.Wait(); close(done) }()
-	select {
-	case <-done:
-	case <-time.After(3 * time.Minute):
-		return errors.New("application did not exit")
 	}
 	hash, size, err = digest(*packagePath)
 	if err != nil || size != a.Size || !strings.EqualFold(hash, a.SHA256) {
@@ -348,7 +382,8 @@ func run() error {
 		if err = copyFile(*packagePath, installer); err != nil {
 			return err
 		}
-		if err = exec.Command(installer, "/S").Run(); err != nil {
+		// Tauri's /UPDATE preserves the user's shortcut choices. Restart once below.
+		if err = exec.Command(installer, "/S", "/UPDATE").Run(); err != nil {
 			return err
 		}
 		return exec.Command(original).Start()

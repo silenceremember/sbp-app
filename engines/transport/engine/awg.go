@@ -22,9 +22,33 @@ type awgConfig struct {
 	addresses, dns []netip.Addr
 	mtu            int
 	uapi           string
+	peer           netip.AddrPort
 }
 
 func parseAWG(raw string) (awgConfig, error) {
+	return parseAWGProfile(raw, false)
+}
+
+func parseAWGParams(config Config, params map[string]any) (awgConfig, error) {
+	raw, ok := params["configuration"].(string)
+	if !ok || config.TransportRoutes {
+		return awgConfig{}, errors.New("invalid AmneziaWG proxy parameters")
+	}
+	if config.AWGUpstream == nil {
+		if len(params) != 1 {
+			return awgConfig{}, errors.New("invalid AmneziaWG proxy parameters")
+		}
+		return parseAWG(raw)
+	}
+	// Older transports reject unknown parameters. Require the marker and
+	// credentials together so no partial configuration can select direct UDP.
+	if len(params) != 2 || params["require_upstream"] != true || !config.AWGUpstream.valid() {
+		return awgConfig{}, errAWGUpstream
+	}
+	return parseAWGProfile(raw, true)
+}
+
+func parseAWGProfile(raw string, chained bool) (awgConfig, error) {
 	c := awgConfig{mtu: 1280}
 	var uapi strings.Builder
 	section := ""
@@ -143,11 +167,22 @@ func parseAWG(raw string) (awgConfig, error) {
 			}
 			switch key {
 			case "endpoint":
-				address, err := net.ResolveUDPAddr("udp", value)
-				if err != nil || address.Port == 0 || address.IP.IsUnspecified() {
-					return c, fail
+				if chained {
+					// Resolving a hostname here would send DNS outside the chain.
+					address, err := netip.ParseAddrPort(value)
+					ip := address.Addr().Unmap()
+					if err != nil || endpoint || address.Port() == 0 || ip.Zone() != "" || ip.IsUnspecified() || ip.IsMulticast() {
+						return c, fail
+					}
+					c.peer = netip.AddrPortFrom(ip, address.Port())
+					value = c.peer.String()
+				} else {
+					address, err := net.ResolveUDPAddr("udp", value)
+					if err != nil || address.Port == 0 || address.IP.IsUnspecified() {
+						return c, fail
+					}
+					value = address.String()
 				}
-				value = address.String()
 				endpoint = true
 			case "persistentkeepalive":
 				key = "persistent_keepalive_interval"
@@ -188,6 +223,7 @@ func parseAWG(raw string) (awgConfig, error) {
 type awgSession struct {
 	mu          sync.Mutex
 	device      *device.Device
+	upstream    *awgSOCKSBind
 	listener    net.Listener
 	connections map[net.Conn]bool
 	cancel      context.CancelFunc
@@ -207,11 +243,7 @@ func (r awgResolver) Resolve(ctx context.Context, name string) (context.Context,
 }
 
 func newAWG(config Config, params map[string]any) (*awgSession, error) {
-	raw, ok := params["configuration"].(string)
-	if !ok || len(params) != 1 || config.TransportRoutes {
-		return nil, errors.New("invalid AmneziaWG proxy parameters")
-	}
-	c, err := parseAWG(raw)
+	c, err := parseAWGParams(config, params)
 	if err != nil {
 		return nil, err
 	}
@@ -219,7 +251,15 @@ func newAWG(config Config, params map[string]any) (*awgSession, error) {
 	if err != nil {
 		return nil, errors.New("could not create proxy network")
 	}
-	d := device.NewDevice(tun, conn.NewDefaultBind(), device.NewLogger(device.LogLevelSilent, ""))
+	var bind conn.Bind
+	var upstream *awgSOCKSBind
+	if config.AWGUpstream != nil {
+		upstream = &awgSOCKSBind{upstream: *config.AWGUpstream, peer: c.peer}
+		bind = upstream
+	} else {
+		bind = conn.NewDefaultBind()
+	}
+	d := device.NewDevice(tun, bind, device.NewLogger(device.LogLevelSilent, ""))
 	if err = d.IpcSet(c.uapi); err != nil {
 		d.Close()
 		return nil, errors.New("could not configure proxy network")
@@ -234,7 +274,7 @@ func newAWG(config Config, params map[string]any) (*awgSession, error) {
 		return nil, errors.New("proxy listener unavailable")
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	s := &awgSession{device: d, listener: listener, cancel: cancel, connections: map[net.Conn]bool{}, done: make(chan struct{}), state: "connected"}
+	s := &awgSession{device: d, upstream: upstream, listener: listener, cancel: cancel, connections: map[net.Conn]bool{}, done: make(chan struct{}), state: "connected"}
 	server := socks.NewServer(
 		socks.WithCredential(socks.StaticCredentials{config.Username: config.Password}),
 		socks.WithResolver(awgResolver{network}),
@@ -273,6 +313,9 @@ func newAWG(config Config, params map[string]any) (*awgSession, error) {
 func (s *awgSession) Snapshot() Snapshot {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.state == "connected" && s.upstream != nil && s.upstream.failed.Load() {
+		return Snapshot{State: "failed", ErrorCode: "awg_upstream_failed"}
+	}
 	return Snapshot{State: s.state}
 }
 

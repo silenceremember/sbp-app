@@ -35,7 +35,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
     collections::HashSet,
-    path::{Path, PathBuf},
+    path::PathBuf,
     process::Stdio,
     sync::{Arc, atomic::Ordering},
     time::{Duration, Instant},
@@ -98,14 +98,28 @@ struct Session {
     listener: JoinHandle<()>,
     lan_listener: Option<JoinHandle<()>>,
     endpoint: watch::Sender<Option<Endpoint>>,
-    _vpn: Option<tokio::net::TcpStream>,
+    #[cfg(windows)]
+    vpn: Option<Arc<windows_tun::Control>>,
+    #[cfg(not(windows))]
+    vpn: Option<Arc<tokio::net::TcpStream>>,
     port: u16,
     lan_port: Option<u16>,
     vpn_settings: String,
     #[cfg(windows)]
-    os_proxy: Option<Child>,
+    os_proxy: Option<system_proxy::Guard>,
 }
 impl Session {
+    fn vpn_alive(&self) -> bool {
+        #[cfg(windows)]
+        {
+            self.vpn.as_deref().is_some_and(windows_tun::alive)
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
+    }
+
     async fn stop(mut self) {
         self.endpoint.send_replace(None);
         if let Some(worker) = self.worker.take() {
@@ -122,9 +136,16 @@ impl Session {
             Box::pin(target.disconnect()).await;
         }
         #[cfg(windows)]
-        if let Some(mut child) = self.os_proxy.take() {
-            drop(child.stdin.take());
-            let _ = tokio::time::timeout(Duration::from_secs(5), child.wait()).await;
+        if let Some(helper) = self.vpn.take().and_then(Arc::into_inner)
+            && let Err(error) = helper.stop().await
+        {
+            Details::default().warn(error);
+        }
+        #[cfg(windows)]
+        if let Some(proxy) = self.os_proxy.take() {
+            if let Err(error) = proxy.stop().await {
+                Details::default().warn(error);
+            }
         }
     }
 }
@@ -147,6 +168,19 @@ pub struct Runtime {
     operation: Arc<Mutex<Option<Session>>>,
     status: Arc<RwLock<Status>>,
     counters: Arc<Counters>,
+}
+
+// Ephemeral capability, passed only to our own child process on stdin. Never
+// part of a profile, persisted settings, an event or a command line.
+#[derive(Clone, Serialize)]
+struct Bootstrap {
+    port: u16,
+    key: String,
+}
+
+struct EngineContext {
+    root: PathBuf,
+    bootstrap: Option<Bootstrap>,
 }
 
 fn session_profiles<'a>(profiles: impl Iterator<Item = &'a Profile>) -> HashSet<String> {
@@ -211,6 +245,34 @@ async fn reserve_proxy(
         .map_err(|_| "proxy_port_unavailable")?
         .port();
     Ok(Some(listener))
+}
+
+fn session_targets(
+    settings: &mut Settings,
+    mut targets: Vec<Profile>,
+) -> Result<Vec<Profile>, &'static str> {
+    let mut required = HashSet::new();
+    for rule in &mut settings.advanced.rules {
+        if sbp_core::route_policy::active_profile(
+            rule,
+            &settings.connection_mode,
+            &settings.advanced.routing_mode,
+        ) {
+            required.insert(rule.target.as_str());
+        } else if rule.action == "profile" {
+            // Session-local only. Skip associated Geo/DNS work without
+            // renumbering later rules or changing the saved preferences.
+            rule.disabled = true;
+        }
+    }
+    if required.len() > 16 {
+        return Err("too_many_routing_targets");
+    }
+    targets.retain(|p| required.remove(p.id.as_str()));
+    if !required.is_empty() {
+        return Err("routing_target_not_found");
+    }
+    Ok(targets)
 }
 
 impl Runtime {
@@ -321,10 +383,7 @@ impl Runtime {
                 );
                 continue;
             }
-            if upstream
-                && (matches!(p.engine, Engine::AmneziaWg | Engine::Bypass)
-                    || p.protocol == "custom")
-            {
+            if upstream && (p.engine == Engine::Bypass || p.protocol == "custom") {
                 return Err("chain_hop_not_supported");
             }
             let endpoint = Endpoint {
@@ -332,7 +391,10 @@ impl Runtime {
                 username: "validation".into(),
                 password: "validation".into(),
             };
-            let config = engine_config(&p, settings, &endpoint)?;
+            let mut config = engine_config(&p, settings, &endpoint)?;
+            if upstream && p.engine == Engine::AmneziaWg {
+                awg_upstream(&mut config, &endpoint);
+            }
             let filename = match p.engine {
                 Engine::Xray => "xray",
                 Engine::SingBox => "sing-box",
@@ -390,21 +452,29 @@ impl Runtime {
     pub async fn connect_with_targets(
         &self,
         profiles: Vec<Profile>,
-        mut settings: Settings,
+        settings: Settings,
         targets: Vec<Profile>,
     ) -> Result<(), &'static str> {
+        self.connect_inner(profiles, settings, targets, None).await
+    }
+
+    async fn connect_inner(
+        &self,
+        profiles: Vec<Profile>,
+        mut settings: Settings,
+        targets: Vec<Profile>,
+        bootstrap: Option<Bootstrap>,
+    ) -> Result<(), &'static str> {
         settings.validate()?;
-        if targets.len() > 16 {
-            return Err("too_many_routing_targets");
+        let targets = session_targets(&mut settings, targets)?;
+        if profiles.is_empty() {
+            return Err("profile_not_found");
         }
         let profile_ids = session_profiles(profiles.iter().chain(&targets));
         let mut target_sessions = Vec::new();
         let mut pending_targets = Vec::new();
         let mut target_outputs = std::collections::BTreeMap::new();
         for target in targets {
-            if target_outputs.contains_key(&target.id) {
-                continue;
-            }
             let reserved = TcpListener::bind("127.0.0.1:0")
                 .await
                 .map_err(|_| "engine_port_failed")?;
@@ -430,16 +500,6 @@ impl Runtime {
                 json!({"type":"socks","server":"127.0.0.1","server_port":port,"version":"5"}),
             );
             pending_targets.push((runtime, target, isolated, reserved));
-        }
-        for rule in settings.advanced.rules.iter().filter(|r| {
-            !r.disabled && r.action == "profile" && settings.advanced.routing_mode == "rules"
-        }) {
-            if !target_outputs.contains_key(&rule.target) {
-                return Err("routing_target_not_found");
-            }
-        }
-        if profiles.is_empty() {
-            return Err("profile_not_found");
         }
         let mut session = self.operation.lock().await;
         // Reserve new ports before tearing down the working session. Only a
@@ -470,11 +530,11 @@ impl Runtime {
             if target_outputs.is_empty()
                 && previous.targets.is_empty()
                 && settings.connection_mode == "vpn"
-                && previous._vpn.is_some()
+                && previous.vpn_alive()
                 && previous.port == settings.proxy_port
                 && previous.vpn_settings == vpn_settings
             {
-                inherited_vpn = previous._vpn.take();
+                inherited_vpn = previous.vpn.take();
                 inherited_monitor = self.monitor.read().await.clone();
             }
             previous.stop().await;
@@ -515,8 +575,16 @@ impl Runtime {
         #[cfg(windows)]
         let vpn = if settings.connection_mode == "vpn" {
             match inherited_vpn {
-                Some(stream) => Some(stream),
-                None => Some(
+                Some(mut control) => {
+                    // The previous worker and its SOCKS UDP relay have stopped.
+                    // The TUN must not reuse DNS sockets aimed at that relay.
+                    let channel = Arc::get_mut(&mut control).ok_or("vpn_control_failed")?;
+                    if channel.reset_dns().await? {
+                        Details::connection(&settings).info("tun_dns_reset");
+                    }
+                    Some(control)
+                }
+                None => Some(Arc::new(
                     windows_tun::start(
                         &root,
                         &settings,
@@ -524,7 +592,7 @@ impl Runtime {
                         tun_monitor.as_ref().unwrap(),
                     )
                     .await?,
-                ),
+                )),
             }
         } else {
             None
@@ -533,13 +601,20 @@ impl Runtime {
         let vpn = inherited_vpn;
         if vpn.is_some() {
             Details::connection(&settings).info("tun_ready");
+            #[cfg(windows)]
+            if system_proxy::external_proxy_active() {
+                Details::connection(&settings).warn("tun_external_proxy");
+            }
         }
         // Stop the old session and establish TUN routes before opening transport
         // sockets. AWG's UDP bind must not straddle a default-route change, and
         // a reconnect must not run two sessions with the same peer key at once.
+        #[cfg(windows)]
+        let bootstrap = vpn.as_ref().and_then(|v| v.bootstrap.clone()).or(bootstrap);
         for (runtime, target, isolated, reserved) in pending_targets {
             drop(reserved);
-            Box::pin(runtime.connect(vec![target], isolated)).await?;
+            Box::pin(runtime.connect_inner(vec![target], isolated, Vec::new(), bootstrap.clone()))
+                .await?;
             target_sessions.push(runtime);
         }
         let lan_listener = lan_listener.map(|listener| {
@@ -551,6 +626,7 @@ impl Runtime {
                     username: settings.advanced.network.lan_username.clone(),
                     password: settings.advanced.network.lan_password.clone(),
                 }),
+                false,
             ))
         });
         let listener = tokio::spawn(proxy::serve(
@@ -558,6 +634,7 @@ impl Runtime {
             receiver,
             self.counters.clone(),
             None,
+            vpn.is_some() || bootstrap.is_some(),
         ));
         *self.status.write().await = Status {
             session_active: true,
@@ -569,16 +646,52 @@ impl Runtime {
             ..Status::default()
         };
         *self.monitor.write().await = tun_monitor;
+        #[cfg(windows)]
+        let (proxy_failure, mut proxy_errors) = tokio::sync::mpsc::channel(1);
         let connection = ConnectionWorker {
+            #[cfg(windows)]
+            proxy_failure,
             operation: Arc::downgrade(&self.operation),
             endpoint: endpoint.clone(),
             monitor: self.monitor.clone(),
             status: self.status.clone(),
         };
         let port = settings.proxy_port;
+        #[cfg(windows)]
+        let control = vpn.clone();
         let worker = tokio::spawn(async move {
-            let error =
-                connection_loop(root, profiles, settings, target_outputs, &connection).await;
+            #[cfg(windows)]
+            let details = Details::connection(&settings);
+            let run = connection_loop(
+                EngineContext { root, bootstrap },
+                profiles,
+                settings,
+                target_outputs,
+                &connection,
+            );
+            // Watch native routing independently of transport probes, including
+            // while a room is joining or an engine is being restarted.
+            #[cfg(windows)]
+            let error = tokio::select! {
+                biased;
+                failure = async {
+                    match control.as_deref() {
+                        Some(stream) => windows_tun::wait_for_exit(stream).await,
+                        None => proxy_errors.recv().await.unwrap_or("system_proxy_guardian_exited"),
+                    }
+                } => {
+                    // The proxy guard logs its final result in Session::stop.
+                    if control.is_some() {
+                        details.warn(failure);
+                    }
+                    failure
+                }
+                error = run => error,
+            };
+            #[cfg(windows)]
+            drop(control);
+            #[cfg(not(windows))]
+            let error = run.await;
             connection.failed(error).await;
         });
         *session = Some(Session {
@@ -588,7 +701,7 @@ impl Runtime {
             listener,
             lan_listener,
             endpoint,
-            _vpn: vpn,
+            vpn,
             port,
             lan_port,
             vpn_settings,
@@ -635,10 +748,28 @@ impl EngineSession {
     }
 }
 
+const BITRIX_ERRORS: &[&str] = &[
+    "bitrix_call_inactive",
+    "bitrix_call_ended",
+    "bitrix_invalid_link",
+    "bitrix_network_timeout",
+    "bitrix_network_failed",
+    "bitrix_signal_failed",
+    "bitrix_media_failed",
+    "bitrix_guest_failed",
+    "bitrix_room_assignment_failed",
+    "bitrix_conference_unavailable",
+];
+
 fn transport_error(state: &str, code: Option<&str>) -> Option<&'static str> {
     match state {
-        "failed" if code == Some("bitrix_call_inactive") => Some("bitrix_call_inactive"),
-        "failed" => Some("transport_join_failed"),
+        "failed" => Some(
+            BITRIX_ERRORS
+                .iter()
+                .copied()
+                .find(|&allowed| code == Some(allowed))
+                .unwrap_or("transport_join_failed"),
+        ),
         "captcha" => Some("transport_captcha_required"),
         _ => None,
     }
@@ -656,6 +787,8 @@ impl Drop for EngineSession {
 }
 
 struct ConnectionWorker {
+    #[cfg(windows)]
+    proxy_failure: tokio::sync::mpsc::Sender<&'static str>,
     operation: std::sync::Weak<Mutex<Option<Session>>>,
     endpoint: watch::Sender<Option<Endpoint>>,
     status: Arc<RwLock<Status>>,
@@ -676,8 +809,12 @@ impl ConnectionWorker {
             .ok_or("not_connected")?;
         if session.os_proxy.is_none() {
             session.os_proxy = Some(
-                system_proxy::start(session.port, &settings.advanced.network.proxy_exclusions())
-                    .await?,
+                system_proxy::start(
+                    session.port,
+                    &settings.advanced.network.proxy_exclusions(),
+                    self.proxy_failure.clone(),
+                )
+                .await?,
             );
         }
         Ok(())
@@ -711,8 +848,77 @@ impl ConnectionWorker {
     }
 }
 
+// A stalled media session cannot be repaired by probing that same socket.
+// Only retry startup, on the same room and with the original credentials.
+fn room_start_retry(protocol: &str, error: &str) -> bool {
+    match protocol {
+        "bypass-telemost" => matches!(
+            error,
+            "connection_probe_failed"
+                | "room_dns_failed"
+                | "telemost_signal_failed"
+                | "telemost_network_failed"
+                | "telemost_media_failed"
+        ),
+        "bypass-bitrix" => matches!(
+            error,
+            "connection_probe_failed"
+                | "room_dns_failed"
+                | "bitrix_network_timeout"
+                | "bitrix_network_failed"
+                | "bitrix_signal_failed"
+                | "bitrix_media_failed"
+        ),
+        _ => false,
+    }
+}
+
+// Prefer a known stage over an opaque startup failure. A later successful
+// lookup or an explicit provider rejection takes precedence over old counters.
+fn room_failure(
+    protocol: &str,
+    error: &'static str,
+    metrics: &std::collections::BTreeMap<String, u64>,
+) -> &'static str {
+    let seen = |name: &str| metrics.get(name).copied().unwrap_or(0) > 0;
+    if !matches!(protocol, "bypass-telemost" | "bypass-bitrix")
+        || !matches!(
+            error,
+            "transport_join_failed"
+                | "connection_probe_failed"
+                | "bitrix_network_failed"
+                | "bitrix_network_timeout"
+        )
+    {
+        return error;
+    }
+    if protocol == "bypass-telemost" && !seen("room_assigned") {
+        if seen("room_rejected") {
+            return "telemost_room_rejected";
+        }
+        if seen("room_waiting") {
+            return "telemost_waiting";
+        }
+    }
+    if seen("dns_failed") && !seen("dns_ready") {
+        return "room_dns_failed";
+    }
+    if protocol == "bypass-telemost" {
+        if (seen("room_network_failed") || seen("room_unavailable")) && !seen("room_assigned") {
+            return "telemost_network_failed";
+        }
+        if seen("room_signal_failed") && !seen("room_signal_ready") {
+            return "telemost_signal_failed";
+        }
+        if seen("room_media_failed") && !seen("room_track") {
+            return "telemost_media_failed";
+        }
+    }
+    error
+}
+
 async fn connection_loop(
-    root: PathBuf,
+    context: EngineContext,
     profiles: Vec<Profile>,
     settings: Settings,
     targets: std::collections::BTreeMap<String, Value>,
@@ -726,9 +932,16 @@ async fn connection_loop(
     } = worker;
     let mut index = 0;
     let mut unsuccessful = 0;
+    let mut retried_room = false;
     loop {
         let last_error;
         let profile = &profiles[index];
+        let manual_room = profiles.len() == 1
+            && !targets.contains_key(&profile.id)
+            && matches!(
+                profile.protocol.as_str(),
+                "bypass-bitrix" | "bypass-telemost"
+            );
         {
             let mut current = status.write().await;
             current.profile_id = Some(profile.id.clone());
@@ -736,7 +949,7 @@ async fn connection_loop(
             current.transport_metrics.clear();
         }
         Details::engine(profile).info("engine_starting");
-        let started = start_routed(&root, profile, &settings, &targets).await;
+        let started = start_routed(&context, profile, &settings, &targets).await;
         match started {
             Ok(mut engine) => {
                 // Check the actual selected transport. Domain rules may send the
@@ -765,7 +978,23 @@ async fn connection_loop(
                         }
                         tokio::time::sleep(Duration::from_millis(100)).await;
                     }
-                    endpoint.send_replace(Some(engine.endpoint.clone()));
+                    if routed && profile.engine == Engine::Bypass {
+                        // The routing process starts before the conference. Avoid
+                        // reporting failed HTTPS checks while its SOCKS port is closed.
+                        loop {
+                            engine.check_alive()?;
+                            if tokio::net::TcpStream::connect((
+                                std::net::Ipv4Addr::LOCALHOST,
+                                check.port,
+                            ))
+                            .await
+                            .is_ok()
+                            {
+                                break;
+                            }
+                            tokio::time::sleep(Duration::from_millis(100)).await;
+                        }
+                    }
                     wait_for_probe(&mut engine, &check, &settings.test_url, true).await
                 };
                 let multiple = settings.auto_switch && profiles.len() > 1;
@@ -773,6 +1002,7 @@ async fn connection_loop(
                     Engine::Xray if multiple => Some(6),
                     Engine::AmneziaWg if multiple => Some(12),
                     Engine::Bypass if multiple => Some(35),
+                    Engine::Bypass if manual_room => Some(23),
                     // Fail a manual connection promptly. WebRTC rooms and
                     // explicitly composed profiles need their longer startup.
                     Engine::Xray
@@ -790,13 +1020,21 @@ async fn connection_loop(
                             .warn("probe_timeout");
                         Err("connection_probe_failed")
                     });
+                let metrics = engine.metrics.read().await.clone();
+                let result =
+                    result.map_err(|error| room_failure(&profile.protocol, error, &metrics));
+                status.write().await.transport_metrics = metrics;
                 match result {
                     Ok(latency) => {
+                        // Only the private authenticated endpoint is used to
+                        // probe. Let applications in once HTTPS actually works,
+                        // so queued DNS cannot saturate a room during startup.
+                        endpoint.send_replace(Some(engine.endpoint.clone()));
                         // Leave Windows on its existing proxy while the first
                         // usable transport is still being selected.
                         #[cfg(windows)]
                         if let Err(error) = worker.activate_system_proxy(&settings).await {
-                            diagnostics::record("runtime", error);
+                            Details::connection(&settings).warn(error);
                             return error;
                         }
                         #[cfg(windows)]
@@ -847,6 +1085,18 @@ async fn connection_loop(
                         }
                     }
                     Err(error) => {
+                        if manual_room
+                            && !retried_room
+                            && room_start_retry(&profile.protocol, error)
+                        {
+                            retried_room = true;
+                            endpoint.send_replace(None);
+                            drop(engine);
+                            Details::engine(profile).warn(error);
+                            Details::engine(profile).warn("room_start_retry");
+                            tokio::time::sleep(Duration::from_secs(2)).await;
+                            continue;
+                        }
                         last_error = error;
                     }
                 }
@@ -1092,15 +1342,8 @@ fn credential(len: usize) -> String {
         .collect()
 }
 
-async fn start(
-    root: &Path,
-    profile: &Profile,
-    settings: &Settings,
-) -> Result<EngineSession, &'static str> {
-    start_routed(root, profile, settings, &Default::default()).await
-}
 async fn start_routed(
-    root: &Path,
+    root: &EngineContext,
     profile: &Profile,
     settings: &Settings,
     targets: &std::collections::BTreeMap<String, Value>,
@@ -1152,7 +1395,7 @@ async fn start_routed(
 }
 
 fn start_composed<'a>(
-    root: &'a Path,
+    root: &'a EngineContext,
     profile: &'a Profile,
     settings: &'a Settings,
     upstream: Option<&'a Endpoint>,
@@ -1232,13 +1475,24 @@ fn start_composed<'a>(
 fn socks_outbound(endpoint: &Endpoint, tag: &str) -> Value {
     json!({"tag":tag,"protocol":"socks","settings":{"servers":[{"address":"127.0.0.1","port":endpoint.port,"users":[{"user":endpoint.username,"pass":endpoint.password}]}]}})
 }
+fn awg_upstream(config: &mut Value, previous: &Endpoint) {
+    // Older transports reject unknown AWG params. They must never silently
+    // open a direct socket in a chain requested by the user.
+    config["params"]["require_upstream"] = json!(true);
+    config["awg_upstream"] = json!({
+        "port": previous.port,
+        "username": previous.username,
+        "password": previous.password,
+    });
+}
 async fn start_leaf(
-    root: &Path,
+    context: &EngineContext,
     profile: &Profile,
     settings: &Settings,
     upstream: Option<&Endpoint>,
     controller: Option<connections::Controller>,
 ) -> Result<EngineSession, &'static str> {
+    let root = &context.root;
     let reserved = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
         .await
         .map_err(|_| "engine_port_failed")?;
@@ -1291,14 +1545,29 @@ async fn start_leaf(
                 }
                 config["outbounds"].as_array_mut().unwrap().push(json!({"type":"socks","tag":"sbp-upstream","server":"127.0.0.1","server_port":upstream.port,"version":"5","username":upstream.username,"password":upstream.password}));
             }
-            _ => return Err("chain_hop_not_supported"),
+            Engine::AmneziaWg => {
+                // AWG opens the UDP association during device startup. The
+                // previous process may still be starting its SOCKS listener.
+                tokio::time::timeout(Duration::from_secs(30), async {
+                    while proxy::open_authenticated(upstream).await.is_err() {
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                    }
+                })
+                .await
+                .map_err(|_| "chain_upstream_unavailable")?;
+                awg_upstream(&mut config, upstream);
+            }
+            Engine::Bypass => return Err("chain_hop_not_supported"),
         }
     }
     if cfg!(windows)
-        && settings.connection_mode == "vpn"
+        && (settings.connection_mode == "vpn" || context.bootstrap.is_some())
         && matches!(profile.engine, Engine::AmneziaWg | Engine::Bypass)
     {
-        config["bootstrap_dns"] = json!(settings.dns[0]);
+        config["bootstrap_dns"] = json!(settings.advanced.network.dns_bootstrap);
+        if let Some(bootstrap) = &context.bootstrap {
+            config["bootstrap"] = json!(bootstrap);
+        }
     }
     let mut command = Command::new(binary);
     match profile.engine {
@@ -1340,6 +1609,7 @@ async fn start_leaf(
     let output_metrics = metrics.clone();
     let (error_tx, transport_error_rx) = watch::channel(None);
     let bypass = profile.engine == Engine::Bypass;
+    let chained_awg = profile.engine == Engine::AmneziaWg && upstream.is_some();
     let reader = tokio::spawn(async move {
         let mut lines = BufReader::new(stdout).lines();
         while let Ok(Some(line)) = lines.next_line().await {
@@ -1348,14 +1618,6 @@ async fn start_leaf(
             }
             diagnostics::record(filename, &line);
             if let Ok(value) = serde_json::from_str::<Value>(&line) {
-                if bypass && let Some(state) = value["state"].as_str() {
-                    error_tx.send_if_modified(|current| {
-                        let error = transport_error(state, value["error_code"].as_str());
-                        let changed = *current != error;
-                        *current = error;
-                        changed
-                    });
-                }
                 if let Some(values) = value["metrics"].as_object() {
                     *output_metrics.write().await = values
                         .iter()
@@ -1370,6 +1632,20 @@ async fn start_leaf(
                         })
                         .take(32)
                         .collect();
+                }
+                if (bypass || chained_awg)
+                    && let Some(state) = value["state"].as_str()
+                {
+                    error_tx.send_if_modified(|current| {
+                        let error = if chained_awg {
+                            (state == "failed").then_some("awg_upstream_failed")
+                        } else {
+                            transport_error(state, value["error_code"].as_str())
+                        };
+                        let changed = *current != error;
+                        *current = error;
+                        changed
+                    });
                 }
             }
         }
@@ -1454,6 +1730,101 @@ mod settings_tests {
     }
 
     #[test]
+    fn session_targets_skip_unused_profiles_before_limits_and_geo_downloads() {
+        use sbp_core::{advanced::RouteRule, route_policy::Condition};
+
+        let target = test_profile();
+        let domain = RouteRule {
+            action: "profile".into(),
+            target: target.id.clone(),
+            kind: "domain".into(),
+            value: "example.test".into(),
+            ..Default::default()
+        };
+        let app = RouteRule {
+            action: "profile".into(),
+            target: "unused".into(),
+            conditions: vec![
+                Condition {
+                    kind: "process_name".into(),
+                    values: vec!["browser.exe".into()],
+                    ..Default::default()
+                },
+                Condition {
+                    kind: "geoip".into(),
+                    values: vec!["us".into()],
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let mut base = Settings::default();
+        base.advanced.rules = vec![app, domain.clone(), domain];
+        for system in [false, true] {
+            let mut settings = base.clone();
+            settings.system_proxy = system;
+            let mut unused = target.clone();
+            unused.id = "unused".into();
+            let mut supplied = vec![unused; 17];
+            supplied.extend([target.clone(), target.clone()]);
+            let selected = session_targets(&mut settings, supplied).unwrap();
+            assert_eq!(selected.len(), 1);
+            assert_eq!(selected[0].id, target.id);
+            assert!(sbp_core::advanced::rule_sets(&settings.advanced.rules, "proxy").is_empty());
+            assert_eq!(
+                session_targets(&mut settings, Vec::new()).err(),
+                Some("routing_target_not_found")
+            );
+        }
+        for mode in ["global", "direct"] {
+            let mut settings = base.clone();
+            settings.advanced.routing_mode = mode.into();
+            assert!(
+                session_targets(&mut settings, vec![target.clone()])
+                    .unwrap()
+                    .is_empty()
+            );
+            assert!(settings.advanced.rules.iter().all(|r| r.disabled));
+        }
+        base.connection_mode = "vpn".into();
+        let tun = session_targets(&mut base, vec![target]);
+        if cfg!(windows) {
+            assert_eq!(tun.err(), Some("routing_target_not_found"));
+            assert!(base.advanced.rules.iter().all(|r| !r.disabled));
+        } else {
+            assert!(tun.unwrap().is_empty());
+        }
+    }
+
+    #[test]
+    fn awg_chain_uses_the_previous_socks_listener_only_for_explicit_chains() {
+        let mut profile = test_profile();
+        profile.engine = Engine::AmneziaWg;
+        profile.protocol = "awg".into();
+        profile.config = json!({"config":"test"});
+        let local = Endpoint {
+            port: 12000,
+            username: "current".into(),
+            password: "current".into(),
+        };
+        let previous = Endpoint {
+            port: 12001,
+            username: "previous".into(),
+            password: "previous".into(),
+        };
+        let mut data = engine_config(&profile, &Settings::default(), &local).unwrap();
+        assert!(data.get("awg_upstream").is_none());
+        assert_eq!(data["params"], json!({"configuration":"test"}));
+        awg_upstream(&mut data, &previous);
+        assert_eq!(data["port"], local.port);
+        assert_eq!(data["params"]["require_upstream"], true);
+        assert_eq!(
+            data["awg_upstream"],
+            json!({"port":12001,"username":"previous","password":"previous"})
+        );
+    }
+
+    #[test]
     fn geo_rules_download_over_the_selected_proxy_and_do_not_apply_in_global_mode() {
         let endpoint = Endpoint {
             port: 19347,
@@ -1496,15 +1867,68 @@ mod settings_tests {
     }
 
     #[test]
+    fn room_failure_preserves_terminal_errors_and_distinguishes_dns() {
+        let mut metrics = std::collections::BTreeMap::from([("dns_failed".into(), 1)]);
+        let telemost = "bypass-telemost";
+        assert_eq!(
+            room_failure(telemost, "transport_join_failed", &metrics),
+            "room_dns_failed"
+        );
+        assert!(room_start_retry(telemost, "room_dns_failed"));
+        assert_eq!(
+            room_failure("bypass-bitrix", "bitrix_call_ended", &metrics),
+            "bitrix_call_ended"
+        );
+        metrics.insert("dns_ready".into(), 1);
+        assert_eq!(
+            room_failure(telemost, "connection_probe_failed", &metrics),
+            "connection_probe_failed"
+        );
+        for (stage, code) in [
+            ("room_waiting", "telemost_waiting"),
+            ("room_rejected", "telemost_room_rejected"),
+        ] {
+            metrics.insert(stage.into(), 1);
+            assert_eq!(
+                room_failure(telemost, "transport_join_failed", &metrics),
+                code
+            );
+            assert!(!room_start_retry(telemost, code));
+        }
+    }
+
+    #[test]
+    fn retries_only_transient_room_startup_failures() {
+        assert!(room_start_retry(
+            "bypass-telemost",
+            "connection_probe_failed"
+        ));
+        assert!(room_start_retry("bypass-bitrix", "bitrix_signal_failed"));
+        assert!(!room_start_retry("vless", "connection_probe_failed"));
+        for error in [
+            "bitrix_invalid_link",
+            "bitrix_call_ended",
+            "bitrix_call_inactive",
+            "bitrix_guest_failed",
+            "bitrix_room_assignment_failed",
+            "bitrix_conference_unavailable",
+            "transport_captcha_required",
+            "transport_join_failed",
+        ] {
+            assert!(!room_start_retry("bypass-bitrix", error));
+        }
+    }
+
+    #[test]
     fn room_state_does_not_replace_the_traffic_probe() {
         assert_eq!(
             transport_error("failed", Some("private")),
             Some("transport_join_failed")
         );
-        assert_eq!(
-            transport_error("failed", Some("bitrix_call_inactive")),
-            Some("bitrix_call_inactive")
-        );
+        for &code in BITRIX_ERRORS {
+            assert_eq!(transport_error("failed", Some(code)), Some(code));
+            assert_eq!(transport_error("reconnecting", Some(code)), None);
+        }
         assert_eq!(
             transport_error("captcha", None),
             Some("transport_captcha_required")

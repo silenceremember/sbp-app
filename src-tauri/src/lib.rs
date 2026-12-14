@@ -35,12 +35,13 @@ fn resolve_route_targets(
 ) -> Result<Vec<sbp_core::profiles::Profile>, &'static str> {
     let mut ids = std::collections::BTreeSet::new();
     let mut targets = Vec::new();
-    for rule in settings
-        .advanced
-        .rules
-        .iter()
-        .filter(|r| !r.disabled && r.action == "profile")
-    {
+    for rule in settings.advanced.rules.iter().filter(|rule| {
+        sbp_core::route_policy::active_profile(
+            rule,
+            &settings.connection_mode,
+            &settings.advanced.routing_mode,
+        )
+    }) {
         if !ids.insert(rule.target.clone()) {
             continue;
         }

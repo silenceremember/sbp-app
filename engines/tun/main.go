@@ -9,15 +9,18 @@ import (
 	"errors"
 	"flag"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strconv"
 	"time"
 
 	box "github.com/sagernet/sing-box"
+	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/include"
 	"github.com/sagernet/sing-box/option"
 	SJSON "github.com/sagernet/sing/common/json"
+	"github.com/sagernet/sing/service"
 )
 
 func main() {
@@ -77,11 +80,103 @@ func main() {
 		_ = encoder.Encode(map[string]string{"error": "vpn_start_failed"})
 		return
 	}
-	if encoder.Encode(map[string]bool{"ready": true}) != nil {
+	// Windows can report the new route before sing-box sees its address.
+	// Process matching ignores non-local sources, so the first transport
+	// would be sent into its own, still unconnected SOCKS listener.
+	if !waitForDevice(instance.Network(), time.Now().Add(4*time.Second)) {
+		_ = encoder.Encode(map[string]string{"error": "vpn_adapter_not_ready"})
 		return
 	}
-	// Losing the authenticated parent connection always closes the TUN and its routes.
-	input.Scan()
+	reset, err := dnsReset(ctx, configuration)
+	if err != nil {
+		_ = encoder.Encode(map[string]string{"error": "vpn_configuration_failed"})
+		return
+	}
+	ready := map[string]any{"ready": true, "dns_reset": reset != nil}
+	if config.BootstrapDNS != "" {
+		bootstrap, stop, err := startBootstrap(ctx, config.BootstrapDNS)
+		if err != nil {
+			_ = encoder.Encode(map[string]string{"error": "vpn_configuration_failed"})
+			return
+		}
+		defer stop()
+		ready["bootstrap"] = bootstrap
+	}
+	if encoder.Encode(ready) != nil {
+		return
+	}
+	serveControl(input, encoder, reset)
+}
+
+const deviceIPv4 = "172.29.255.1"
+
+func waitForDevice(manager adapter.NetworkManager, deadline time.Time) bool {
+	ip := netip.MustParseAddr(deviceIPv4)
+	for {
+		if manager.UpdateInterfaces() == nil {
+			for _, nic := range manager.InterfaceFinder().Interfaces() {
+				if nic.Name != "SBP App" {
+					continue
+				}
+				for _, prefix := range nic.Addresses {
+					if prefix.Addr().Unmap() == ip {
+						return true
+					}
+				}
+			}
+		}
+		if !time.Now().Before(deadline) {
+			return false
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// A reused TUN outlives the previous engine's SOCKS UDP association. Invalidate
+// only connections routed through that engine. ClearCache also flushes Windows
+// DNS, while a network-wide reset would terminate unrelated connections.
+func dnsReset(ctx context.Context, configuration map[string]any) (func(), error) {
+	manager := service.FromContext[adapter.DNSTransportManager](ctx)
+	if manager == nil {
+		return nil, errors.New("DNS transport manager missing")
+	}
+	dns, _ := configuration["dns"].(map[string]any)
+	servers, _ := dns["servers"].([]any)
+	var transports []adapter.DNSTransport
+	for _, raw := range servers {
+		server, _ := raw.(map[string]any)
+		if server["detour"] != "tunnel" {
+			continue
+		}
+		tag, _ := server["tag"].(string)
+		transport, found := manager.Transport(tag)
+		if !found || tag == "" {
+			return nil, errors.New("tunneled DNS transport missing")
+		}
+		transports = append(transports, transport)
+	}
+	if len(transports) == 0 {
+		return nil, nil
+	}
+	return func() {
+		for _, transport := range transports {
+			transport.Reset()
+		}
+	}, nil
+}
+
+// Only the already authenticated parent may ask for a reset. EOF and protocol
+// errors always tear down the helper and its routes as before.
+func serveControl(input *bufio.Scanner, output *json.Encoder, reset func()) {
+	for input.Scan() {
+		if reset == nil || input.Text() != "reset_dns" {
+			return
+		}
+		reset()
+		if output.Encode(map[string]bool{"dns_reset": true}) != nil {
+			return
+		}
+	}
 }
 
 type TunNetwork struct {
@@ -93,6 +188,7 @@ type TunNetwork struct {
 	Sniff       bool   `json:"sniff"`
 }
 type Config struct {
+	BootstrapDNS      string            `json:"bootstrap_dns"`
 	CompiledRules     *[]map[string]any `json:"compiled_rules"`
 	CompiledOutbounds []map[string]any  `json:"compiled_outbounds"`
 	Experimental      map[string]any    `json:"experimental"`
@@ -120,7 +216,7 @@ func makeConfiguration(engineRoot string, config Config) (map[string]any, error)
 	if network.MTU < 1280 || network.MTU > 9000 || (network.Stack != "mixed" && network.Stack != "system" && network.Stack != "gvisor") {
 		return nil, errors.New("invalid TUN options")
 	}
-	addresses := []string{"172.29.255.1/30"}
+	addresses := []string{deviceIPv4 + "/30"}
 	if network.IPv6 {
 		addresses = append(addresses, "fdfe:5350::1/126")
 	}

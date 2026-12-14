@@ -37,12 +37,20 @@ pub async fn serve(
     endpoint: watch::Receiver<Option<Endpoint>>,
     counters: Arc<Counters>,
     credentials: Option<Credentials>,
+    from_tun: bool,
 ) {
     let limit = Arc::new(Semaphore::new(256));
     loop {
         let Ok((stream, _)) = listener.accept().await else {
             break;
         };
+        // The TUN packet reader can synchronously open a SOCKS association
+        // for its first DNS packet. Waiting for the engine on this socket
+        // deadlocks startup: the engine needs this same reader to connect.
+        // Reject early, never forward through an unverified endpoint.
+        if from_tun && endpoint.borrow().is_none() {
+            continue;
+        }
         let Ok(permit) = limit.clone().try_acquire_owned() else {
             crate::diagnostics::Details::default().warn("proxy_busy");
             drop(stream);
@@ -53,16 +61,19 @@ pub async fn serve(
         let credentials = credentials.clone();
         tokio::spawn(async move {
             let _permit = permit;
-            // TUN clients can open sockets before the local engine has started.
-            // Wait for this session only. A closed watch cancels pending clients.
-            let target = match tokio::time::timeout(
-                Duration::from_secs(20),
-                endpoint.wait_for(Option::is_some),
-            )
-            .await
-            {
-                Ok(Ok(value)) => value.clone(),
-                _ => return,
+            // Recheck at task start in case of a simultaneous reconnect.
+            let target = if from_tun {
+                endpoint.borrow_and_update().clone()
+            } else {
+                match tokio::time::timeout(
+                    Duration::from_secs(20),
+                    endpoint.wait_for(Option::is_some),
+                )
+                .await
+                {
+                    Ok(Ok(value)) => value.clone(),
+                    _ => return,
+                }
             };
             if let Some(target) = target {
                 tokio::select! {
@@ -71,6 +82,39 @@ pub async fn serve(
                 }
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn tun_dns_cannot_hold_the_packet_reader_during_startup_or_switch() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (tx, rx) = watch::channel(None);
+        let server = tokio::spawn(serve(listener, rx, Default::default(), None, true));
+        let probe = || async {
+            let mut stream = TcpStream::connect(addr).await.unwrap();
+            let _ = stream.write_all(&[5, 1, 0]).await;
+            tokio::time::timeout(Duration::from_secs(1), async {
+                let mut buf = [0; 2];
+                stream.read_exact(&mut buf).await.map(|_| buf)
+            })
+            .await
+            .expect("TUN DNS blocked on the unready endpoint")
+        };
+        assert!(probe().await.is_err());
+        tx.send_replace(Some(Endpoint {
+            port: 1,
+            username: String::new(),
+            password: String::new(),
+        }));
+        assert_eq!(probe().await.unwrap(), [5, 0]);
+        tx.send_replace(None);
+        assert!(probe().await.is_err());
+        server.abort();
     }
 }
 

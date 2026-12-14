@@ -28,6 +28,24 @@ pub fn has(rule: &RouteRule, kinds: &[&str]) -> bool {
             .iter()
             .any(|c| kinds.contains(&c.kind.as_str()))
 }
+fn enabled(rule: &RouteRule, process: bool) -> bool {
+    // Dropping just the process condition would widen a compound match.
+    !rule.disabled && (process || !has(rule, &["process_name", "process_path"]))
+}
+
+/// Resolve only targets consumed by the active router. The Android VPN
+/// service forwards to SOCKS directly and takes no compiled Windows policy.
+pub fn active_profile(rule: &RouteRule, connection_mode: &str, routing_mode: &str) -> bool {
+    if routing_mode != "rules" || rule.action != "profile" {
+        return false;
+    }
+    match connection_mode {
+        "proxy" => enabled(rule, false),
+        "vpn" if cfg!(windows) => enabled(rule, true),
+        _ => false,
+    }
+}
+
 pub fn validate(rule: &RouteRule) -> Result<(), &'static str> {
     if rule.id.len() > 100
         || rule.name.len() > 160
@@ -173,11 +191,7 @@ pub fn compile(
     let mut result = Compiled::default();
     for (index, rule) in rules.iter().enumerate() {
         validate(rule)?;
-        if rule.disabled {
-            continue;
-        }
-        // A process condition cannot be dropped from a compound match in proxy mode.
-        if !process && has(rule, &["process_name", "process_path"]) {
+        if !enabled(rule, process) {
             continue;
         }
         let parts = conditions(rule)
@@ -229,6 +243,50 @@ pub fn compile(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn profile_selection_matches_compound_policy_compilation() {
+        let domain = Condition {
+            kind: "domain".into(),
+            values: vec!["example.test".into()],
+            negate: false,
+        };
+        let mut rule = RouteRule {
+            action: "profile".into(),
+            target: "exit".into(),
+            conditions: vec![domain.clone()],
+            ..Default::default()
+        };
+        let outputs = BTreeMap::from([("exit".into(), json!({"type":"socks"}))]);
+        assert!(active_profile(&rule, "proxy", "rules"));
+        assert_eq!(active_profile(&rule, "vpn", "rules"), cfg!(windows));
+        for mode in ["global", "direct"] {
+            for connection in ["proxy", "vpn"] {
+                assert!(!active_profile(&rule, connection, mode));
+            }
+        }
+        for kind in ["process_name", "process_path"] {
+            rule.conditions = vec![
+                domain.clone(),
+                Condition {
+                    kind: kind.into(),
+                    values: vec!["browser.exe".into()],
+                    negate: kind == "process_path",
+                },
+            ];
+            assert!(!active_profile(&rule, "proxy", "rules"));
+            assert_eq!(active_profile(&rule, "vpn", "rules"), cfg!(windows));
+            let rules = std::slice::from_ref(&rule);
+            let proxy = compile(rules, &BTreeMap::new(), false).unwrap();
+            assert!(proxy.rules.is_empty() && proxy.outbounds.is_empty());
+            let tun = compile(rules, &outputs, true).unwrap();
+            assert_eq!(tun.rules[0]["mode"], "and");
+            assert_eq!(tun.rules[0]["rules"].as_array().unwrap().len(), 2);
+            assert_eq!(tun.labels["sbp-rule-0"].target, "exit");
+        }
+        rule.disabled = true;
+        assert!(!active_profile(&rule, "vpn", "rules"));
+    }
+
     #[test]
     fn compound_preserves_and_or_negation_and_disabled_rules() {
         let mut r = RouteRule {

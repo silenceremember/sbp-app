@@ -166,7 +166,7 @@ export function Updates({
       </div>
       <div className="settings-section update-preferences">
         <label className="setting-row">
-          <SettingLabel hint="Обновления приходят через серверы вашей подписки SBP.">
+          <SettingLabel hint="На Windows приложение проверяет GitHub каждые 6 часов. На Android обновления приходят с сервера подписки SBP.">
             Проверять автоматически
           </SettingLabel>
           <ToggleSwitch

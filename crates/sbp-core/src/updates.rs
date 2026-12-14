@@ -81,7 +81,6 @@ fn verify_with_key(
     let release: Release =
         serde_json::from_slice(&payload).map_err(|_| "update_manifest_invalid")?;
     if release.schema != "sbp.app.release.v1"
-        || release.channel != "stable"
         || release.sequence == 0
         || release.artifacts.is_empty()
         || release.artifacts.len() > 12
@@ -99,7 +98,19 @@ fn verify_with_key(
         return Err("update_manifest_expired");
     }
     let version = semver::Version::parse(&release.version).map_err(|_| "update_version_invalid")?;
-    if !version.pre.is_empty() {
+    let allowed = match release.channel.as_str() {
+        "stable" => version.pre.is_empty(),
+        "beta" => {
+            version.build.is_empty()
+                && version
+                    .pre
+                    .as_str()
+                    .strip_prefix("beta.")
+                    .is_some_and(|n| !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit()))
+        }
+        _ => false,
+    };
+    if !allowed {
         return Err("update_channel_mismatch");
     }
     for artifact in release.artifacts.values() {
@@ -153,6 +164,24 @@ mod tests {
             verify_with_key(&sign(&value), &key, 2, 1000).err(),
             Some("update_manifest_expired")
         );
+        let mut beta = value.clone();
+        beta["channel"] = serde_json::json!("beta");
+        for (v, valid) in [
+            ("0.3.0-beta.4", true),
+            ("0.3.0-beta.04", false),
+            ("0.3.0-beta.4+dev", false),
+            ("0.3.0-beta.4.5", false),
+            ("0.3.0-alpha.4", false),
+            ("0.3.0", false),
+        ] {
+            beta["version"] = serde_json::json!(v);
+            assert_eq!(verify_with_key(&sign(&beta), &key, 0, 200).is_ok(), valid);
+        }
+        beta["channel"] = serde_json::json!("stable");
+        beta["version"] = serde_json::json!("0.3.0-beta.4");
+        assert!(verify_with_key(&sign(&beta), &key, 0, 200).is_err());
+        assert!(is_newer("0.3.0-beta.10", "0.3.0-beta.9").unwrap());
+        assert!(!is_newer("0.3.0-beta.4", "0.3.0").unwrap());
         let mut tampered: serde_json::Value = serde_json::from_slice(&sign(&value)).unwrap();
         tampered["payload"] = serde_json::json!(STANDARD.encode(b"modified"));
         assert_eq!(

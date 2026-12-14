@@ -32,7 +32,7 @@ foreach ($item in $downloads) {
 Push-Location (Join-Path $projectRoot 'engines/transport')
 try {
     $env:CGO_ENABLED = '0'
-    $fingerprint = @(& go version; Get-ChildItem -Recurse -File | Where-Object { $_.Extension -eq '.go' -or $_.Name -in @('go.mod', 'go.sum') } | Sort-Object FullName | ForEach-Object { (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash }) -join ':'
+    $fingerprint = @(& go version; (Get-FileHash -LiteralPath $PSCommandPath).Hash; Get-ChildItem -Recurse -File | Where-Object { $_.Extension -eq '.go' -or $_.Name -in @('go.mod', 'go.sum') } | Sort-Object FullName | ForEach-Object { (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash }) -join ':'
     $receiptPath = Join-Path $engineDir 'transport.receipt.json'
     $binaryPath = Join-Path $engineDir 'sbp-transport.exe'
     $cached = $false
@@ -41,8 +41,39 @@ try {
         $cached = $receipt.sources -eq $fingerprint -and $receipt.binary -eq (Get-FileHash -LiteralPath $binaryPath -Algorithm SHA256).Hash
     }
     if (!$cached) {
-        go build -mod=readonly -trimpath -ldflags '-s -w' -o $binaryPath ./cmd/linker-bypass
-        if ($LASTEXITCODE -ne 0) { throw 'Transport build failed' }
+        # v0.5.3 disables certificate verification on the room APIs and
+        # Telemost signalling. Keep Go's shared module cache immutable.
+        $upstream = & go list -mod=readonly -f '{{.Module.Dir}}' whitelist-bypass/relay/pion/headless-joiner-common
+        if ($LASTEXITCODE -ne 0) { throw 'Unable to locate the pinned transport sources' }
+        $stage = New-Item -ItemType Directory -Path (Join-Path $stagingDir ([guid]::NewGuid().ToString()))
+        $utf8 = [System.Text.UTF8Encoding]::new($false)
+        try {
+            Copy-Item -LiteralPath (Join-Path $upstream 'relay') -Destination $stage.FullName -Recurse
+            Copy-Item -LiteralPath (Join-Path $upstream 'go.mod') -Destination $stage.FullName
+            $joiners = Join-Path $stage.FullName 'relay/pion/headless-joiner-common'
+            foreach ($name in 'telemost_joiner.go','bitrix_joiner.go') {
+                $source = Join-Path $joiners $name
+                $code = [IO.File]::ReadAllText($source)
+                $pattern = 'InsecureSkipVerify:\s*true,'
+                $expected = if ($name -eq 'telemost_joiner.go') { 2 } else { 1 }
+                if ([regex]::Matches($code,$pattern).Count -ne $expected) { throw "Review TLS defaults in $name" }
+                (Get-Item -LiteralPath $source).IsReadOnly = $false
+                [IO.File]::WriteAllText($source, ($code -replace $pattern,'InsecureSkipVerify: false,'), $utf8)
+            }
+            $mod = Join-Path $stage.FullName 'build.mod'
+            Copy-Item -LiteralPath 'go.mod' -Destination $mod
+            Copy-Item -LiteralPath 'go.sum' -Destination (Join-Path $stage.FullName 'build.sum')
+            go mod edit "-modfile=$mod" "-replace=whitelist-bypass=../../artifacts/downloads/$($stage.Name)"
+            if ($LASTEXITCODE -ne 0) { throw 'Unable to configure the transport build' }
+            go build "-modfile=$mod" -mod=readonly -trimpath -ldflags '-s -w' -o $binaryPath ./cmd/linker-bypass
+            if ($LASTEXITCODE -ne 0) { throw 'Transport build failed' }
+        } finally {
+            if ((Resolve-Path -LiteralPath $stage.FullName).Path -eq $stage.FullName -and
+                $stage.Parent.FullName -eq (Resolve-Path -LiteralPath $stagingDir).Path -and
+                $stage.Name -match '^[0-9a-f-]{36}$') {
+                Remove-Item -LiteralPath $stage.FullName -Force -Recurse
+            }
+        }
         @{ sources = $fingerprint; binary = (Get-FileHash -LiteralPath $binaryPath -Algorithm SHA256).Hash } | ConvertTo-Json | Set-Content -LiteralPath $receiptPath
     } else { Write-Host 'AWG/Whitelist Bypass transport: cached' }
     Get-ChildItem -File -Filter '*LICENSE.txt' | ForEach-Object {

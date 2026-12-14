@@ -177,6 +177,15 @@ const errors: Record<string, string> = {
   proxy_port_changed: "Порт занят, выбран свободный порт",
   listener_ready: "Локальный прокси готов",
   engine_starting: "Запуск движка",
+  room_start_retry: "Нет ответа. Повторный вход в ту же комнату.",
+  room_dns_failed: "DNS не вернул адрес сервиса для входа в комнату.",
+  telemost_signal_failed: "Не удалось связаться с сервером сигнализации Телемоста.",
+  telemost_media_failed: "Не удалось открыть медиаканал Телемоста.",
+  telemost_room_rejected: "Телемост отклонил запрос на вход в комнату.",
+  telemost_network_failed: "Нет ответа от сервера Телемоста при входе в комнату.",
+  vpn_adapter_not_ready: "Windows не успела назначить адрес VPN-адаптеру.",
+  vpn_shutdown_failed: "Не получено подтверждение закрытия VPN-адаптера Windows.",
+  telemost_waiting: "Телемост не подтвердил допуск из комнаты ожидания.",
   probe_started: "Проверка HTTPS",
   probe_ok: "Проверка HTTPS пройдена",
   probe_timeout: "Истекло время проверки HTTPS",
@@ -188,6 +197,9 @@ const errors: Record<string, string> = {
   health_restored: "Связь восстановлена",
   system_proxy_activated: "Системный прокси включён",
   tun_ready: "Интерфейс TUN готов",
+  tun_external_proxy: "В Windows включён другой системный прокси. Отключите его, чтобы браузер использовал выбранный VPN и правила приложений.",
+  tun_dns_reset: "DNS-подключения обновлены для нового маршрута",
+  vpn_control_failed: "Потеряна связь с модулем TUN.",
   subscription_refresh_failed: "Не удалось обновить подписку",
   profile_in_routing_rule:
     "Профиль назначен выходом правила. Сначала измените или удалите это правило.",
@@ -244,6 +256,10 @@ const errors: Record<string, string> = {
   engine_job_failed:
     "Не удалось привязать движок к процессу SBP App. Перезапустите приложение.",
   system_proxy_failed: "Не удалось применить системный прокси Windows.",
+  system_proxy_restore_failed: "Не удалось вернуть предыдущий системный прокси Windows. Проверьте параметры прокси в Windows.",
+  system_proxy_replaced: "Системный прокси Windows изменён извне. SBP отключён.",
+  system_proxy_guardian_exited: "Прерван контроль системного прокси Windows. Проверьте параметры прокси.",
+  vpn_helper_exited: "Потеряно соединение с VPN-адаптером Windows. Подключитесь заново.",
   invalid_routing_mode: "Неизвестный режим маршрутизации.",
 
   invalid_test_url: "Для проверки подключения и скорости укажите адрес HTTPS.",
@@ -336,6 +352,15 @@ const errors: Record<string, string> = {
   engine_exited: "Движок завершил работу. Проверьте профиль и журнал подключения.",
   transport_join_failed: "Не удалось войти в комнату. Проверьте ссылку и доступность сервиса.",
   bitrix_call_inactive: "Битрикс не видит активного звонка. Организатор должен запустить конференцию.",
+  bitrix_call_ended: "Сеанс Битрикс завершён. Подключитесь повторно.",
+  bitrix_invalid_link: "Некорректная ссылка на конференцию Битрикс.",
+  bitrix_network_timeout: "Битрикс не ответил вовремя.",
+  bitrix_network_failed: "Не удалось установить сетевое соединение с Битрикс.",
+  bitrix_signal_failed: "Битрикс прервал соединение при установке звонка.",
+  bitrix_media_failed: "Не удалось запустить передачу данных в звонке Битрикс.",
+  bitrix_guest_failed: "Не удалось войти в конференцию Битрикс как гость.",
+  bitrix_room_assignment_failed: "Битрикс не выдал параметры медиасервера для этой комнаты.",
+  bitrix_conference_unavailable: "Не удалось получить данные конференции Битрикс. Проверьте ссылку и доступ к комнате.",
   transport_captcha_required: "Для входа в комнату сервис запросил проверку CAPTCHA.",
   connection_probe_failed:
     "Движок запущен, но проверка выхода в интернет не прошла.",
@@ -370,7 +395,9 @@ const errors: Record<string, string> = {
   composition_member_missing:
     "Один из участников удалён. Измените состав группы или цепочки.",
   chain_hop_not_supported:
-    "AmneziaWG, Whitelist Bypass и произвольный JSON могут быть только первым узлом цепочки.",
+    "Whitelist Bypass и произвольный JSON могут быть только первым узлом цепочки.",
+  chain_upstream_unavailable: "Не запустился предыдущий узел цепочки.",
+  awg_upstream_failed: "Для AmneziaWG в цепочке нужен рабочий UDP через предыдущий узел и IP-адрес сервера.",
   custom_chain_hop_not_supported:
     "Произвольный JSON может быть только первым узлом цепочки.",
   profiles_changed_retry:
