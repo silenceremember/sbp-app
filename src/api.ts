@@ -324,6 +324,10 @@ const errors: Record<string, string> = {
   profile_not_found: "Профиль больше недоступен. Выберите другой профиль.",
   subscription_access_denied:
     "Доступ к подписке отозван. Её подключения отключены.",
+  subscription_certificate_required:
+    "Сертификат подписки не удалось проверить. Укажите SHA-256, полученный у администратора.",
+  subscription_certificate_mismatch:
+    "Отпечаток сертификата не совпадает. Сверьте SHA-256 с администратором.",
   subscription_network_failed:
     "Не удалось обновить подписку. Проверьте сеть и отпечаток сертификата.",
   subscription_server_unavailable:

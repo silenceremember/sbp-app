@@ -2,7 +2,7 @@ use super::AppState;
 use sbp_core::{
     profiles::Profile,
     storage::{Library, LibraryView},
-    subscription::{self, SavedSubscription},
+    subscription::{self, SavedSubscription, SubscriptionSource},
 };
 use tauri::{Manager, State};
 
@@ -184,6 +184,93 @@ async fn update(
     outcome
 }
 
+fn normalize_pin(value: &str) -> Result<String, &'static str> {
+    if value.contains(':') && !value.split(':').all(|byte| byte.len() == 2) {
+        return Err("invalid_certificate_pin");
+    }
+    let hex = value.replace(':', "");
+    if hex.len() != 64 || !hex.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return Err("invalid_certificate_pin");
+    }
+    Ok(hex.to_ascii_lowercase())
+}
+
+fn subscription_input<'a, 's>(
+    input: &'a str,
+    manual: &str,
+    subscriptions: &'s [SavedSubscription],
+) -> Result<(&'a str, String, Option<&'s SavedSubscription>), &'static str> {
+    let input = input.trim();
+    let (url, fragment) = match input.split_once('#') {
+        Some((url, fragment)) => (url, Some(fragment)),
+        None => (input, None),
+    };
+    let source = match SubscriptionSource::parse(url) {
+        Ok(source) => source,
+        Err(error) if fragment.is_some() => return Err(error),
+        Err(_) => {
+            // External subscriptions keep their own validation and trust settings.
+            let existing = subscriptions.iter().find(|s| s.url == url);
+            return Ok((url, manual.to_owned(), existing));
+        }
+    };
+    let linked = fragment
+        .map(|part| {
+            normalize_pin(
+                part.strip_prefix("sha256=")
+                    .ok_or("invalid_certificate_pin")?,
+            )
+        })
+        .transpose()?;
+    let manual = manual.trim();
+    let explicit = (!manual.is_empty())
+        .then(|| normalize_pin(manual))
+        .transpose()?;
+    let origin = source.manifest_url().origin();
+    let mut existing = None;
+    let mut shared = None;
+    let mut ambiguous = false;
+    for saved in subscriptions {
+        let Ok(other) = SubscriptionSource::parse(&saved.url) else {
+            continue;
+        };
+        if other.manifest_url().origin() != origin {
+            continue;
+        }
+        if other.manifest_url() == source.manifest_url()
+            && other.bearer_token() == source.bearer_token()
+        {
+            existing = Some(saved);
+        }
+        if saved.certificate_sha256.is_empty() {
+            continue;
+        }
+        match normalize_pin(saved.certificate_sha256.trim()) {
+            Ok(pin) if shared.is_none() => shared = Some(pin),
+            Ok(pin) if shared.as_ref() == Some(&pin) => {}
+            _ => ambiguous = true,
+        }
+    }
+    let previous = existing
+        .map(|s| s.certificate_sha256.trim())
+        .filter(|pin| !pin.is_empty())
+        .map(normalize_pin)
+        .transpose()?;
+    if let Some(pin) = &linked {
+        if explicit.as_ref().is_some_and(|p| p != pin)
+            || previous.as_ref().is_some_and(|p| p != pin)
+        {
+            return Err("subscription_certificate_mismatch");
+        }
+    }
+    let pin = explicit
+        .or(linked)
+        .or(previous)
+        .or(shared.filter(|_| !ambiguous))
+        .unwrap_or_default();
+    Ok((url, pin, existing))
+}
+
 #[tauri::command]
 pub async fn add_subscription(
     app: tauri::AppHandle,
@@ -192,17 +279,15 @@ pub async fn add_subscription(
     state: State<'_, AppState>,
 ) -> Result<LibraryView, String> {
     let _operation = state.subscriptions.lock().await;
-    let url = url.trim();
-    let existing = {
+    let (url, pin, existing) = {
         let guard = state.store.lock().map_err(|_| "state_unavailable")?;
-        guard
+        let saved = &guard
             .as_ref()
             .ok_or("settings_loading")?
             .library
-            .subscriptions
-            .iter()
-            .find(|s| s.url == url)
-            .cloned()
+            .subscriptions;
+        let (url, pin, existing) = subscription_input(&url, &pin, saved)?;
+        (url, pin, existing.cloned())
     };
     let id = existing
         .as_ref()
@@ -431,6 +516,79 @@ pub async fn update_subscription_preferences(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn saved_sbp(host: &str, token: &str, pin: &str) -> SavedSubscription {
+        serde_json::from_value(json!({
+            "id": token, "url": format!("https://{host}/s/{}/manifest.json", token.repeat(43)),
+            "certificate_sha256": pin, "refreshed_at": 1, "retry_at": 1,
+            "manifest": {
+                "schema":"linker.subscription.v1", "active": true, "name":"Test", "revision":1,
+                "expires_at":"9999-12-31T23:59:59Z", "refresh_after_seconds":300, "devices":[]
+            }
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn linked_pin_is_removed_before_lookup_and_cannot_replace_trust() {
+        let pin = "ab".repeat(32);
+        let other = "cd".repeat(32);
+        let saved = [saved_sbp("example.test", "a", &pin)];
+        let url = &saved[0].url;
+        let link = format!("{url}#sha256={}", ["AB"; 32].join(":"));
+        let (clean, selected, existing) = subscription_input(&link, &pin, &saved).unwrap();
+        assert_eq!(clean, url);
+        assert_eq!(selected, pin);
+        assert_eq!(existing.unwrap().id, "a");
+        assert_eq!(subscription_input(&link, "", &[]).unwrap().1, pin);
+        assert_eq!(
+            subscription_input(&link, &other, &[]).err(),
+            Some("subscription_certificate_mismatch")
+        );
+        assert_eq!(
+            subscription_input(&format!("{url}#sha256={other}"), "", &saved).err(),
+            Some("subscription_certificate_mismatch")
+        );
+        for invalid in ["", "ab", &"zz".repeat(32), &format!(":{pin}")] {
+            assert_eq!(
+                subscription_input(&format!("{url}#sha256={invalid}"), "", &saved).err(),
+                Some("invalid_certificate_pin")
+            );
+        }
+        let external = format!("https://example.test/list#sha256={pin}");
+        assert!(subscription_input(&external, "", &saved).is_err());
+    }
+
+    #[test]
+    fn only_unambiguous_sbp_pins_are_shared_within_one_https_origin() {
+        let pin = "ab".repeat(32);
+        let other = "cd".repeat(32);
+        let mut saved = vec![
+            saved_sbp("EXAMPLE.test:443", "a", &pin),
+            saved_sbp("example.test", "b", &["AB"; 32].join(":")),
+        ];
+        let url = saved_sbp("example.test", "c", "").url;
+        assert_eq!(subscription_input(&url, "", &saved).unwrap().1, pin);
+        for unrelated in [
+            saved_sbp("example.test:8443", "c", "").url,
+            saved_sbp("other.test", "c", "").url,
+            "https://example.test/list".into(),
+        ] {
+            assert!(
+                subscription_input(&unrelated, "", &saved)
+                    .unwrap()
+                    .1
+                    .is_empty()
+            );
+        }
+        saved.push(saved_sbp("example.test", "d", &other));
+        assert!(subscription_input(&url, "", &saved).unwrap().1.is_empty());
+        assert_eq!(
+            subscription_input(&saved[0].url, "", &saved).unwrap().1,
+            pin
+        );
+        assert_eq!(subscription_input(&url, &other, &saved).unwrap().1, other);
+    }
 
     #[test]
     fn outage_only_preserves_authorized_connections_of_the_unreachable_node() {

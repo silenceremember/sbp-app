@@ -101,6 +101,25 @@ pub fn client_with_proxy(
     builder.build().map_err(|_| "subscription_client_failed")
 }
 
+// Classify the TLS failure locally. Never include a URL, key, or the raw error in the journal.
+fn subscription_request_error(error: reqwest::Error) -> &'static str {
+    let mut cause: Option<&(dyn std::error::Error + 'static)> = Some(&error);
+    while let Some(inner) = cause {
+        let detail = inner.to_string();
+        if detail.contains("certificate_pin_mismatch") {
+            return "subscription_certificate_mismatch";
+        }
+        if detail.contains("InvalidCertificate(UnknownIssuer)")
+            || detail.contains("invalid peer certificate: UnknownIssuer")
+            || detail.contains("CaUsedAsEndEntity")
+        {
+            return "subscription_certificate_required";
+        }
+        cause = inner.source();
+    }
+    "subscription_network_failed"
+}
+
 async fn fetch(
     client: &reqwest::Client,
     url: url::Url,
@@ -111,7 +130,7 @@ async fn fetch(
         .bearer_auth(token)
         .send()
         .await
-        .map_err(|_| "subscription_network_failed")?;
+        .map_err(subscription_request_error)?;
     match response.status().as_u16() {
         200 => {}
         401 | 403 | 404 => return Err("subscription_access_denied"),
@@ -297,7 +316,7 @@ async fn refresh_external(
         .header(reqwest::header::USER_AGENT, "v2rayN/SBP-App")
         .send()
         .await
-        .map_err(|_| "subscription_network_failed")?;
+        .map_err(subscription_request_error)?;
     match response.status().as_u16() {
         200 => {}
         401 | 403 | 404 => return Err("subscription_access_denied"),
