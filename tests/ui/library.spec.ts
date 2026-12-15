@@ -2849,6 +2849,17 @@ test.describe("SBP file workflow", () => {
   });
 });
 
+test("a confirmed SBP withdrawal is explained once without a profile lookup error", async ({ page }) => {
+  await page.evaluate(() => (window as any).__sbpTest.subscription({
+    id: "inactive", kind: "sbp", name: "Disabled", error: null, active: false,
+    refreshed_at: 1700000000, expires_at: "2020-01-01T00:00:00Z",
+  }));
+  const log = page.getByRole("log");
+  await expect(log).toContainText("Подписка «Disabled» отключена на сервере", { timeout: 9000 });
+  await expect(log).not.toContainText("Профиль больше недоступен");
+  await expect(log.getByText(/отключена на сервере/)).toHaveCount(1);
+});
+
 test("a fast connection shows engine startup before the final status", async ({ page }) => {
   await page.evaluate(() => {
     const tauri = (window as any).__TAURI_INTERNALS__;

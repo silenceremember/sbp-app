@@ -427,6 +427,9 @@ export function ConnectionLog({
         }
       }
       if (sub.error) faults.set(sub.id, "Подписка " + sub.name + ": " + errorText(sub.error));
+      else if (sub.kind === "sbp" && sub.active === false && sub.refreshed_at > 0) {
+        faults.set(sub.id, "Подписка «" + sub.name + "» отключена на сервере. После продления обновите подписку.");
+      }
     }
     lastPanel.current = used;
     journal.sync("subscription:", faults);

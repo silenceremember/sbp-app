@@ -187,6 +187,7 @@ async fn update(
     }
     let _connection = state.connection.lock().await;
     let mut changed = Vec::new();
+    let mut withdrawn = Vec::new();
     let outcome = (|| -> Result<(), String> {
         let mut guard = state.store.lock().map_err(|_| "state_unavailable")?;
         let store = guard.as_mut().ok_or("settings_loading")?;
@@ -195,6 +196,13 @@ async fn update(
                 retain_preferences(&store.library, old, &mut saved, &mut profiles);
                 preserve_unreachable_nodes(&store.library, old, &mut saved, &mut profiles);
                 let updates = changed_profiles(&store.library, id, &profiles);
+                let retained: std::collections::HashSet<_> =
+                    profiles.iter().map(|p| &p.id).collect();
+                withdrawn = updates
+                    .iter()
+                    .filter(|id| !retained.contains(*id))
+                    .cloned()
+                    .collect();
                 store.transaction(|lib| lib.replace_subscription(saved, profiles))?;
                 changed = updates;
             }
@@ -218,7 +226,9 @@ async fn update(
         Ok(())
     })();
     if session_uses(state, &changed).await {
-        if outcome.is_ok() {
+        // A successful refresh can withdraw the running profile. Reconnecting
+        // that profile would turn a valid panel response into profile_not_found.
+        if outcome.is_ok() && !session_uses(state, &withdrawn).await {
             super::replan_session(state, app.clone(), &[]).await?;
         } else {
             state.runtime.disconnect().await;
