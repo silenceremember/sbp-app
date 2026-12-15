@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => {
@@ -2721,6 +2721,132 @@ test("Discord subscription keeps both pins and reports the active panel without 
   await expect(log).not.toContainText("sha256=");
   await page.getByRole("button", { name: "Параметры Replicated", exact: true }).click();
   await expect(page.locator(".subscription-options").getByText("backup.example:9443", {exact: true})).toBeVisible();
+});
+
+test.describe("SBP file workflow", () => {
+  const contents = JSON.stringify({ panel: "panel.example", marker: "private-fixture-only" });
+  const link = "https://panel.example/linker/s/" + "q".repeat(43) + "/manifest.json";
+  const calls = (page: Page) => page.evaluate(() => (window as any).__sbpTest.fileCalls);
+
+  test.beforeEach(async ({ page }) => {
+    await page.evaluate(({ contents, link }) => {
+      const { __TAURI_INTERNALS__: tauri, __sbpTest: mock } = window as any;
+      const invoke = tauri.invoke;
+      mock.fileCalls = [];
+      tauri.invoke = async (command: string, args: any) => {
+        if (command === "read_clipboard") return link;
+        if (command === "import_subscription_file") {
+          mock.fileCalls.push(["import", args.replaceId]);
+          if (args.text !== contents) throw "unrecognised-private-payload";
+          if (!args.replaceId) mock.subscription({
+            id: "local", name: "Offline", kind: "sbp", server: "panel.example",
+            active: true, error: "subscription_network_failed", refreshed_at: 0,
+            expires_at: "1970-01-01T00:00:00Z",
+          });
+          return invoke("library");
+        }
+        if (command === "export_subscription_file") {
+          mock.fileCalls.push(["export", args.id]);
+          return contents;
+        }
+        if (command === "probe_subscription_certificate")
+          return { origin: "https://panel.example", pin: "a".repeat(64) };
+        if (command === "add_subscription") {
+          mock.fileCalls.push(["replace", args.replaceId, args.url === link, !!args.pin]);
+          if (args.pin !== "a".repeat(64)) throw "subscription_certificate_required";
+          return invoke("library");
+        }
+        return invoke(command, args);
+      };
+    }, { contents, link });
+  });
+
+  async function choose(page: Page, name: string, buffer = Buffer.from(contents)) {
+    const [picker] = await Promise.all([
+      page.waitForEvent("filechooser"),
+      page.getByRole("button", { name, exact: true }).click(),
+    ]);
+    await picker.setFiles({ name: "sample.SBP", mimeType: "application/octet-stream", buffer });
+  }
+
+  async function openSubscription(page: Page) {
+    await page.locator(".configuration-menu summary").click();
+    await page.getByRole("button", { name: "Добавить подписку", exact: true }).click();
+    await expect(page.getByRole("dialog")).toBeVisible();
+  }
+
+  test("rejects oversized or invalid files and retries in place without exposing data or a false expiry", async ({ page }) => {
+    await openSubscription(page);
+    const dialog = page.getByRole("dialog");
+    const pick = "Открыть файл .sbp";
+    await choose(page, pick, Buffer.alloc(8 * 1024 * 1024 + 1));
+    await expect(dialog.getByRole("alert")).toContainText("8 МиБ");
+    expect(await calls(page)).toEqual([]);
+    await choose(page, pick, Buffer.from("invalid"));
+    await expect(dialog.getByRole("alert")).toContainText("Не удалось открыть");
+    await expect(page.locator("body")).not.toContainText("unrecognised-private-payload");
+    await choose(page, pick);
+    await expect(dialog).toHaveCount(0);
+    const expiry = page.locator(".subscription-expiry");
+    await expect(expiry).toHaveText("Срок уточнится после подключения");
+    await expect(expiry).not.toHaveAttribute("title", /1970/);
+    await expect(page.locator(".subscription-error")).toHaveCount(0);
+    await page.getByRole("button", { name: "Параметры Offline" }).click();
+    await choose(page, "Обновить из файла");
+    await expect.poll(() => calls(page)).toEqual([
+      ["import", null], ["import", null], ["import", "local"],
+    ]);
+    await expect(page.locator("body")).not.toContainText("private-fixture-only");
+    await expect(page.getByRole("log")).not.toContainText("unrecognised-private-payload");
+  });
+
+  test("generic importer handles .sbp locally and only exports the selected subscription after confirmation", async ({ page }) => {
+    await page.locator(".configuration-menu summary").click();
+    await page.locator(".configuration-options").getByRole("button", { name: /^Ссылки/ }).click();
+    await choose(page, "Из файла");
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await page.getByRole("button", { name: "Параметры Offline" }).click();
+    const save = page.getByRole("button", { name: "Сохранить .sbp", exact: true });
+    page.once("dialog", (dialog) => dialog.dismiss());
+    await save.click();
+    expect(await calls(page)).toEqual([["import", null]]);
+    page.once("dialog", (dialog) => dialog.accept());
+    const [download] = await Promise.all([page.waitForEvent("download"), save.click()]);
+    try {
+      expect(download.suggestedFilename()).toMatch(/\.sbp$/i);
+      const chunks = [];
+      for await (const chunk of await download.createReadStream()) chunks.push(chunk);
+      expect(Buffer.concat(chunks).toString("utf8")).toEqual(contents);
+      expect(await calls(page)).toEqual([["import", null], ["export", "local"]]);
+      await expect(page.locator("body")).not.toContainText("private-fixture-only");
+    } finally {
+      await download.delete();
+    }
+  });
+
+  test("clipboard still opens the link form and certificate confirmation preserves the replacement ID", async ({ page }) => {
+    const dialog = page.getByRole("dialog");
+    await page.keyboard.press("Control+v");
+    await expect(dialog.getByLabel("Ссылка подписки")).toHaveValue(link);
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+    await openSubscription(page);
+    await choose(page, "Открыть файл .sbp");
+    await page.getByRole("button", { name: "Параметры Offline" }).click();
+    await page.getByRole("button", { name: "Заменить ссылку", exact: true }).click();
+    const input = dialog.getByLabel("Ссылка подписки");
+    await expect(input).toBeFocused();
+    await input.fill(link);
+    await input.press("Enter");
+    await expect(dialog).toContainText("https://panel.example");
+    await expect(dialog).not.toContainText(link);
+    await dialog.getByRole("button", { name: "Доверять и заменить" }).click();
+    await expect(dialog).toHaveCount(0);
+    expect(await calls(page)).toEqual([
+      ["import", null], ["replace", "local", true, false], ["replace", "local", true, true],
+    ]);
+    await expect(page.getByRole("log")).not.toContainText(link);
+  });
 });
 
 test("a fast connection shows engine startup before the final status", async ({ page }) => {

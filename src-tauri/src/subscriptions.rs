@@ -4,6 +4,7 @@ use sbp_core::{
     storage::{Library, LibraryView},
     subscription::{self, PanelMirror, SavedSubscription, SubscriptionSource},
 };
+use sbp_runtime::subscriptions::bundle;
 use tauri::{Manager, State};
 
 // A node outage omits all its connections. A disabled device, a changed scope or
@@ -85,30 +86,28 @@ async fn session_uses(state: &AppState, ids: &[String]) -> bool {
     false
 }
 
-async fn update(
-    app: &tauri::AppHandle,
+type SubscriptionData = (SavedSubscription, Vec<Profile>);
+
+async fn download(
     state: &AppState,
+    id: &str,
     url: &str,
     pin: &str,
     mirrors: &[PanelMirror],
     old: Option<&SavedSubscription>,
     proxy_override: Option<bool>,
-) -> Result<(), String> {
-    let id = old
-        .map(|s| s.id.clone())
-        .unwrap_or_else(subscription::new_id);
-    let id = id.as_str();
+) -> Result<SubscriptionData, &'static str> {
     let use_proxy = proxy_override.unwrap_or_else(|| old.is_some_and(|s| s.preferences.use_proxy));
     let proxy_port = if use_proxy {
         let status = state.runtime.status().await;
         if status.state != "connected" {
-            return Err("subscription_proxy_not_connected".into());
+            return Err("subscription_proxy_not_connected");
         }
         status.port
     } else {
         None
     };
-    let result = tokio::time::timeout(
+    tokio::time::timeout(
         std::time::Duration::from_secs(90),
         sbp_runtime::subscriptions::refresh_replicated(
             id,
@@ -120,7 +119,72 @@ async fn update(
         ),
     )
     .await
-    .unwrap_or(Err("subscription_network_failed"));
+    .unwrap_or(Err("subscription_network_failed"))
+}
+
+fn retain_preferences(
+    library: &Library,
+    old: &SavedSubscription,
+    saved: &mut SavedSubscription,
+    profiles: &mut [Profile],
+) {
+    saved.preferences = old.preferences.clone();
+    // A legacy link should not remove previously configured mirrors. Never
+    // transfer those mirrors to a different URL or a rotated credential.
+    if saved.mirrors.is_empty()
+        && old.url == saved.url
+        && old.certificate_sha256 == saved.certificate_sha256
+    {
+        saved.mirrors.clone_from(&old.mirrors);
+    }
+    if saved.refreshed_at != 0 && saved.preferences.refresh_seconds > 0 {
+        saved.retry_at = subscription::now() + saved.preferences.refresh_seconds as i64;
+    }
+    for profile in profiles {
+        if !saved.preferences.name.is_empty() {
+            profile.group = saved.preferences.name.clone();
+        }
+        // Only reuse a provider session for an unchanged transport.
+        if let Some(cache) = library
+            .profiles
+            .iter()
+            .find(|p| p.id == profile.id && p.original == profile.original)
+            .and_then(|p| p.config.get("cache"))
+        {
+            profile.config["cache"] = cache.clone();
+        }
+    }
+}
+
+// Only a refresh of the current credential may revoke a saved subscription.
+// Proposed replacements and offline snapshots take the separate import path.
+async fn update(
+    app: &tauri::AppHandle,
+    state: &AppState,
+    old: &SavedSubscription,
+    route: RefreshRoute,
+) -> Result<(), String> {
+    let id = old.id.as_str();
+    let fetch = |proxy| {
+        download(
+            state,
+            id,
+            &old.url,
+            &old.certificate_sha256,
+            &old.mirrors,
+            Some(old),
+            Some(proxy),
+        )
+    };
+    let mut result = fetch(route != RefreshRoute::Direct).await;
+    if route == RefreshRoute::ConnectedFirst && result.as_ref().is_err_and(|e| transient(e)) {
+        // Only commit the final outcome. Never retry a denial, bad pin or invalid
+        // payload and never bypass an explicitly requested proxy.
+        result = fetch(false).await;
+    }
+    if matches!(result, Err("subscription_proxy_not_connected")) {
+        return Err("subscription_proxy_not_connected".into());
+    }
     let _connection = state.connection.lock().await;
     let mut changed = Vec::new();
     let outcome = (|| -> Result<(), String> {
@@ -128,57 +192,26 @@ async fn update(
         let store = guard.as_mut().ok_or("settings_loading")?;
         match result {
             Ok((mut saved, mut profiles)) => {
-                if let Some(old) = old {
-                    saved.preferences = old.preferences.clone();
-                    // Reimporting a legacy link only contacts its primary, but should
-                    // not remove the user's existing mirrors from future refreshes.
-                    if mirrors.is_empty() && old.url == url && old.certificate_sha256 == pin {
-                        saved.mirrors.clone_from(&old.mirrors);
-                    }
-                }
-                if saved.preferences.refresh_seconds > 0 {
-                    saved.retry_at = subscription::now() + saved.preferences.refresh_seconds as i64;
-                }
-                if let Some(old) = old {
-                    preserve_unreachable_nodes(&store.library, old, &mut saved, &mut profiles);
-                }
-                if !saved.preferences.name.is_empty() {
-                    for p in &mut profiles {
-                        p.group = saved.preferences.name.clone();
-                    }
-                }
-                // Preserve refreshed provider sessions only when the actual transport configuration matches.
-                for profile in &mut profiles {
-                    if let Some(previous) = store
-                        .library
-                        .profiles
-                        .iter()
-                        .find(|p| p.id == profile.id && p.original == profile.original)
-                    {
-                        if let Some(cache) = previous.config.get("cache") {
-                            profile.config["cache"] = cache.clone();
-                        }
-                    }
-                }
+                retain_preferences(&store.library, old, &mut saved, &mut profiles);
+                preserve_unreachable_nodes(&store.library, old, &mut saved, &mut profiles);
                 let updates = changed_profiles(&store.library, id, &profiles);
                 store.transaction(|lib| lib.replace_subscription(saved, profiles))?;
                 changed = updates;
             }
             Err(error) => {
-                if old.is_some() {
-                    store.transaction(|lib| {
-                        if let Some(saved) = lib.subscriptions.iter_mut().find(|s| s.id == id) {
-                            saved.error = Some(error.into());
-                            saved.retry_at = subscription::now() + 30;
-                            if error == "subscription_access_denied" {
-                                saved.manifest.active = false;
-                                changed = changed_profiles(lib, id, &[]);
-                                lib.remove(&changed);
-                            }
+                store.transaction(|lib| {
+                    if let Some(saved) = lib.subscriptions.iter_mut().find(|s| s.id == id) {
+                        saved.error = Some(error.into());
+                        saved.retry_at = subscription::now() + 30;
+                        if error == "subscription_access_denied" {
+                            saved.refreshed_at = subscription::now();
+                            saved.manifest.active = false;
+                            changed = changed_profiles(lib, id, &[]);
+                            lib.remove(&changed);
                         }
-                        Ok(())
-                    })?;
-                }
+                    }
+                    Ok(())
+                })?;
                 return Err(error.into());
             }
         }
@@ -271,7 +304,7 @@ pub(super) fn subscription_input<'a, 's>(
         .transpose()?;
     let primary = panel_authority(&source);
     let mut existing = None;
-    let mut through_mirror = None;
+    let mut through_mirror: Option<&SavedSubscription> = None;
     let mut shared = None;
     let mut ambiguous = false;
     let mut replicated = !mirrors.is_empty();
@@ -316,6 +349,9 @@ pub(super) fn subscription_input<'a, 's>(
                 continue;
             }
             if same_device {
+                if through_mirror.is_some_and(|s| s.id != saved.id) {
+                    return Err("subscription_already_exists");
+                }
                 through_mirror = Some(saved);
             }
         }
@@ -391,27 +427,222 @@ pub async fn probe_subscription_certificate(
     Ok(PanelCertificate { origin, pin })
 }
 
-#[tauri::command]
-pub async fn add_subscription(
-    app: tauri::AppHandle,
-    url: String,
-    pin: String,
-    state: State<'_, AppState>,
+// A token may rotate, but an edit must still be scoped to the same provider.
+// subscription_input has already checked the pins of all common authorities.
+fn same_provider(old: &SavedSubscription, url: &str, mirrors: &[PanelMirror]) -> bool {
+    match (
+        SubscriptionSource::parse(&old.url),
+        SubscriptionSource::parse(url),
+    ) {
+        (Ok(previous), Ok(next)) => {
+            let previous_host = panel_authority(&previous);
+            let next_host = panel_authority(&next);
+            let known = |host: &str| {
+                previous_host.eq_ignore_ascii_case(host)
+                    || old
+                        .mirrors
+                        .iter()
+                        .any(|m| m.authority.eq_ignore_ascii_case(host))
+            };
+            previous.manifest_url().path() == next.manifest_url().path()
+                && (known(&next_host) || mirrors.iter().any(|m| known(&m.authority)))
+        }
+        (Err(_), Err(_)) => {
+            let (Ok(previous), Ok(next)) = (url::Url::parse(&old.url), url::Url::parse(url)) else {
+                return false;
+            };
+            previous.scheme() == "https" && previous.origin() == next.origin()
+        }
+        _ => false,
+    }
+}
+
+fn import_target<'a, 's>(
+    input: &'a str,
+    pin: &str,
+    replace_id: Option<&str>,
+    subscriptions: &'s [SavedSubscription],
+    offline: bool,
+) -> Result<SubscriptionInput<'a, 's>, &'static str> {
+    let (url, pin, existing, mirrors) = subscription_input(input, pin, subscriptions)?;
+    let target = if let Some(id) = replace_id {
+        let old = subscriptions
+            .iter()
+            .find(|s| s.id == id)
+            .ok_or("subscription_not_found")?;
+        if existing.is_some_and(|s| s.id != id) {
+            return Err("subscription_already_exists");
+        }
+        if !same_provider(old, url, &mirrors) {
+            return Err("subscription_device_mismatch");
+        }
+        Some(old)
+    } else {
+        existing
+    };
+    if offline
+        && target.is_some_and(|s| {
+            !s.manifest.active || s.error.as_deref() == Some("subscription_access_denied")
+        })
+    {
+        return Err("subscription_file_revoked");
+    }
+    Ok((url, pin, target, mirrors))
+}
+
+fn validate_candidate(
+    library: &Library,
+    old: Option<&SavedSubscription>,
+    saved: &SavedSubscription,
+    profiles: &[Profile],
+    offline: bool,
+) -> Result<(), &'static str> {
+    if !saved.manifest.active || (!offline && !saved.manifest.available_at(subscription::now())) {
+        return Err("subscription_expired");
+    }
+    if profiles.is_empty() {
+        return Err("invalid_subscription_profile");
+    }
+    // SBP identifies a connection by both node binding and device. An
+    // independently issued token can refer to an already imported device.
+    let devices: std::collections::HashSet<_> = saved
+        .manifest
+        .devices
+        .iter()
+        .map(|d| (d.binding_id, d.device_id))
+        .collect();
+    let overlaps = |s: &SavedSubscription| {
+        s.manifest
+            .devices
+            .iter()
+            .any(|d| devices.contains(&(d.binding_id, d.device_id)))
+    };
+    if library
+        .subscriptions
+        .iter()
+        .any(|s| s.id != saved.id && overlaps(s) && same_provider(s, &saved.url, &saved.mirrors))
+    {
+        return Err("subscription_already_exists");
+    }
+    if let Some(old) = old {
+        let same_device = match (
+            SubscriptionSource::parse(&old.url),
+            SubscriptionSource::parse(&saved.url),
+        ) {
+            (Ok(previous), Ok(next)) => {
+                previous.bearer_token() == next.bearer_token() || overlaps(old)
+            }
+            // External subscriptions have no device ID. Their stable profile IDs
+            // include a digest of the original profile within this subscription.
+            (Err(_), Err(_)) => {
+                old.url == saved.url
+                    || profiles.iter().any(|p| {
+                        library
+                            .profiles
+                            .iter()
+                            .any(|q| q.source.as_ref() == Some(&old.id) && q.id == p.id)
+                    })
+            }
+            _ => false,
+        };
+        if !same_device {
+            return Err("subscription_device_mismatch");
+        }
+    }
+    Ok(())
+}
+
+// Keep the subscription operation lock while validating a candidate, but
+// never hold the store or connection locks over network I/O. Failed imports
+// must not change the current URL, its next retry, profiles or active session.
+async fn import_subscription(
+    state: &AppState,
+    input: &str,
+    pin: &str,
+    replace_id: Option<&str>,
+    file: Option<&str>,
 ) -> Result<LibraryView, String> {
     let _operation = state.subscriptions.lock().await;
-    let (url, pin, existing, mirrors) = {
+    let (url, pin, old, mirrors) = {
         let guard = state.store.lock().map_err(|_| "state_unavailable")?;
         let saved = &guard
             .as_ref()
             .ok_or("settings_loading")?
             .library
             .subscriptions;
-        let (url, pin, existing, mirrors) = subscription_input(&url, &pin, saved)?;
+        let (url, pin, existing, mirrors) =
+            import_target(input, pin, replace_id, saved, file.is_some())?;
         (url, pin, existing.cloned(), mirrors)
     };
-    update(&app, &state, url, &pin, &mirrors, existing.as_ref(), None).await?;
-    drop(_operation);
-    super::library(state)
+    let old = old.as_ref();
+    let id = old
+        .map(|s| s.id.clone())
+        .unwrap_or_else(subscription::new_id);
+    let candidate = match file {
+        Some(text) => bundle::import(text, &id, url, &pin, &mirrors, old.map(|s| &s.manifest)),
+        None => download(state, &id, url, &pin, &mirrors, old, None).await,
+    };
+    let (mut saved, mut profiles) = match candidate {
+        Err("subscription_access_denied") if old.is_some() => {
+            return Err("subscription_replacement_denied".into());
+        }
+        other => other?,
+    };
+    let _connection = state.connection.lock().await;
+    let changed = {
+        let guard = state.store.lock().map_err(|_| "state_unavailable")?;
+        let library = &guard.as_ref().ok_or("settings_loading")?.library;
+        validate_candidate(library, old, &saved, &profiles, file.is_some())?;
+        if let Some(old) = old {
+            retain_preferences(library, old, &mut saved, &mut profiles);
+        }
+        changed_profiles(library, &id, &profiles)
+    };
+    if session_uses(state, &changed).await {
+        return Err("subscription_in_use".into());
+    }
+    let mut guard = state.store.lock().map_err(|_| "state_unavailable")?;
+    let store = guard.as_mut().ok_or("settings_loading")?;
+    store.transaction(|lib| lib.replace_subscription(saved, profiles))?;
+    Ok(store.library.view())
+}
+
+#[tauri::command]
+pub async fn add_subscription(
+    url: String,
+    pin: String,
+    replace_id: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<LibraryView, String> {
+    import_subscription(&state, &url, &pin, replace_id.as_deref(), None).await
+}
+
+#[tauri::command]
+pub async fn import_subscription_file(
+    text: String,
+    replace_id: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<LibraryView, String> {
+    let link = bundle::link(&text)?;
+    import_subscription(&state, &link, "", replace_id.as_deref(), Some(&text)).await
+}
+
+#[tauri::command]
+pub async fn export_subscription_file(
+    id: String,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    let guard = state.store.lock().map_err(|_| "state_unavailable")?;
+    let library = &guard.as_ref().ok_or("settings_loading")?.library;
+    let saved = library
+        .subscriptions
+        .iter()
+        .find(|s| s.id == id)
+        .ok_or("subscription_not_found")?;
+    if !saved.manifest.active || saved.error.as_deref() == Some("subscription_access_denied") {
+        return Err("subscription_file_revoked".into());
+    }
+    Ok(bundle::export(saved, &library.profiles)?)
 }
 
 #[tauri::command]
@@ -434,16 +665,12 @@ pub async fn refresh_subscription(
             .cloned()
             .ok_or("subscription_not_found")?
     };
-    update(
-        &app,
-        &state,
-        &saved.url,
-        &saved.certificate_sha256,
-        &saved.mirrors,
-        Some(&saved),
-        use_proxy,
-    )
-    .await?;
+    let route = if use_proxy.unwrap_or(saved.preferences.use_proxy) {
+        RefreshRoute::Proxy
+    } else {
+        RefreshRoute::Direct
+    };
+    update(&app, &state, &saved, route).await?;
     drop(_operation);
     super::library(state)
 }
@@ -472,10 +699,61 @@ pub async fn remove_subscription(
     Ok(view)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum RefreshRoute {
+    Direct,
+    Proxy,
+    ConnectedFirst,
+}
+
+fn transient(code: &str) -> bool {
+    matches!(
+        code,
+        "subscription_network_failed"
+            | "subscription_server_unavailable"
+            | "subscription_mirrors_unavailable"
+    )
+}
+
+fn automatic_route(
+    saved: &SavedSubscription,
+    now: i64,
+    connected: bool,
+    new_session: bool,
+    own_session: bool,
+) -> Option<RefreshRoute> {
+    let pending = saved.pending_sync();
+    // An offline file already contains everything needed to start its first
+    // connection. Do not spend the first launch waiting on an unreachable URL.
+    if !connected && (pending || saved.preferences.use_proxy) {
+        return None;
+    }
+    let sbp = saved.manifest.schema == "linker.subscription.v1";
+    let stale = sbp && saved.error.as_deref().is_some_and(transient);
+    let expired = sbp && saved.manifest.expires_unix().is_ok_and(|t| t <= now);
+    if saved.retry_at > now && !(new_session && (pending || stale || (own_session && expired))) {
+        return None;
+    }
+    Some(if saved.preferences.use_proxy {
+        RefreshRoute::Proxy
+    } else if connected && (pending || stale || (own_session && expired)) {
+        RefreshRoute::ConnectedFirst
+    } else {
+        RefreshRoute::Direct
+    })
+}
+
 pub async fn maintain(app: tauri::AppHandle) {
+    let mut previous = None;
     loop {
-        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
         let state = app.state::<AppState>();
+        let status = state.runtime.status().await;
+        let active = status
+            .profile_id
+            .filter(|_| status.state == "connected" && status.port.is_some());
+        let new_session = active.is_some() && active != previous;
+        previous = active.clone();
         let due = {
             let Ok(guard) = state.store.lock() else {
                 continue;
@@ -484,49 +762,58 @@ pub async fn maintain(app: tauri::AppHandle) {
                 continue;
             };
             let now = subscription::now();
-            let due: Vec<_> = store
-                .library
-                .subscriptions
-                .iter()
-                .filter(|s| s.retry_at <= now)
-                .cloned()
-                .collect();
-            due
+            let source = active
+                .as_ref()
+                .and_then(|id| store.library.profiles.iter().find(|p| &p.id == id))
+                .and_then(|p| p.source.as_ref());
+            let mut ids = Vec::new();
+            for s in &store.library.subscriptions {
+                let own = source == Some(&s.id);
+                if automatic_route(s, now, active.is_some(), new_session, own).is_some() {
+                    ids.push((!own, s.id.clone()));
+                }
+            }
+            ids.sort_by_key(|(other, _)| *other);
+            ids
         };
-        for saved in due {
+        for (other, id) in due {
             let _operation = state.subscriptions.lock().await;
-            // A manual refresh/removal may have happened while waiting for the operation lock.
+            // Re-read after locking. A replacement or removal can have happened
+            // while a previous subscription was refreshing.
+            let status = state.runtime.status().await;
+            let connected = status.state == "connected" && status.port.is_some();
+            let same_session = connected && status.profile_id == active;
             let current = {
                 let Ok(guard) = state.store.lock() else {
                     continue;
                 };
-                guard
-                    .as_ref()
-                    .and_then(|v| {
-                        v.library
-                            .subscriptions
-                            .iter()
-                            .find(|s| s.id == saved.id && s.retry_at <= subscription::now())
-                    })
-                    .cloned()
+                guard.as_ref().and_then(|store| {
+                    store
+                        .library
+                        .subscriptions
+                        .iter()
+                        .find(|s| s.id == id)
+                        .and_then(|s| {
+                            automatic_route(
+                                s,
+                                subscription::now(),
+                                connected,
+                                same_session && new_session,
+                                same_session && !other,
+                            )
+                            .map(|route| (s.clone(), route))
+                        })
+                })
             };
-            if let Some(saved) = current {
-                let _ = update(
-                    &app,
-                    &state,
-                    &saved.url,
-                    &saved.certificate_sha256,
-                    &saved.mirrors,
-                    Some(&saved),
-                    None,
-                )
-                .await;
-            }
+            let Some((saved, route)) = current else {
+                continue;
+            };
+            let _ = update(&app, &state, &saved, route).await;
         }
     }
 }
 
-/// Expiry enforcement is independent of network refreshes and of the WebView's lifecycle.
+/// Stop a session when a profile is withdrawn, independent of the WebView.
 pub async fn supervise(app: tauri::AppHandle) {
     loop {
         tokio::time::sleep(std::time::Duration::from_secs(1)).await;
@@ -645,11 +932,186 @@ mod tests {
         .unwrap()
     }
 
+    #[test]
+    fn file_waits_for_connection_then_refreshes_without_changing_user_preferences() {
+        let mut s = saved_sbp("example.test", "a", &"f".repeat(64));
+        s.refreshed_at = 0;
+        s.retry_at = 30;
+        assert_eq!(automatic_route(&s, 31, false, false, false), None);
+        assert_eq!(
+            automatic_route(&s, 2, true, true, true),
+            Some(RefreshRoute::ConnectedFirst)
+        );
+        assert_eq!(automatic_route(&s, 2, true, false, true), None);
+        assert_eq!(
+            automatic_route(&s, 31, true, false, true),
+            Some(RefreshRoute::ConnectedFirst)
+        );
+        s.refreshed_at = 5;
+        assert_eq!(automatic_route(&s, 6, true, true, true), None);
+        assert_eq!(
+            automatic_route(&s, 31, true, false, true),
+            Some(RefreshRoute::Direct)
+        );
+        s.error = Some("subscription_network_failed".into());
+        assert_eq!(
+            automatic_route(&s, 6, true, true, true),
+            Some(RefreshRoute::ConnectedFirst)
+        );
+        s.preferences.use_proxy = true;
+        assert_eq!(
+            automatic_route(&s, 6, true, true, true),
+            Some(RefreshRoute::Proxy)
+        );
+        assert_eq!(automatic_route(&s, 31, false, false, false), None);
+        assert!(!transient("subscription_access_denied"));
+        assert!(!transient("subscription_certificate_mismatch"));
+    }
+
     fn device_link(host: &str, token: &str) -> String {
         format!(
             "https://{host}:9443/linker/s/{}/manifest.json",
             token.repeat(43)
         )
+    }
+
+    fn device_data(token: &str, device_id: i64) -> SubscriptionData {
+        let mut saved = saved_sbp("primary.test:9443", token, &"aa".repeat(32));
+        saved.manifest.devices.push(subscription::Device {
+            binding_id: 7,
+            device_id,
+            name: "Phone".into(),
+            server: "Test".into(),
+            method: "xray".into(),
+            generation: 1,
+            profile_path: format!("/client/v1/profile/7/{device_id}"),
+        });
+        let mut profile = sbp_core::profiles::import_link(
+            "vless://00000000-0000-4000-8000-000000000001@example.test:443?type=tcp&security=tls",
+        )
+        .unwrap();
+        profile.source = Some(saved.id.clone());
+        profile.id = format!("{}:7:{device_id}", saved.id);
+        (saved, vec![profile])
+    }
+
+    #[test]
+    fn offline_rotation_preserves_identity_preferences_and_first_check() {
+        let (mut original, original_profiles) = device_data("a", 9);
+        original.preferences.name = "Personal".into();
+        original.preferences.refresh_seconds = 7200;
+        original.preferences.ignore_routing = true;
+        original.mirrors.push(PanelMirror {
+            authority: "old.test:9443".into(),
+            pin: "cc".repeat(32),
+        });
+        let mut library = Library::default();
+        library
+            .replace_subscription(original, original_profiles)
+            .unwrap();
+        let (mut rotated, profiles) = device_data("b", 9);
+        rotated.manifest.expires_at = "2001-01-01T00:00:00Z".into();
+        let text = bundle::export(&rotated, &profiles).unwrap();
+        let link = bundle::link(&text).unwrap();
+        let (url, pin, old, mirrors) =
+            import_target(&link, "", Some("a"), &library.subscriptions, true).unwrap();
+        let old = old.unwrap();
+        let (mut saved, mut profiles) =
+            bundle::import(&text, &old.id, url, &pin, &mirrors, Some(&old.manifest)).unwrap();
+        validate_candidate(&library, Some(old), &saved, &profiles, true).unwrap();
+        let retry = saved.retry_at;
+        retain_preferences(&library, old, &mut saved, &mut profiles);
+        library.replace_subscription(saved, profiles).unwrap();
+        assert_eq!(library.subscriptions.len(), 1);
+        let saved = &library.subscriptions[0];
+        assert_eq!(saved.id, "a");
+        assert!(saved.url == rotated.url);
+        assert!(saved.mirrors.is_empty());
+        assert!(saved.preferences.ignore_routing);
+        assert_eq!(saved.preferences.refresh_seconds, 7200);
+        assert_eq!(saved.refreshed_at, 0);
+        assert_eq!(saved.retry_at, retry);
+        assert_eq!(library.selected.as_deref(), Some("a:7:9"));
+        assert_eq!(library.profiles[0].group, "Personal");
+    }
+
+    #[test]
+    fn candidate_rejects_another_device_duplicate_and_missing_target() {
+        let (old, profiles) = device_data("a", 9);
+        let mut library = Library::default();
+        library.replace_subscription(old, profiles).unwrap();
+        let (other, profiles) = device_data("b", 10);
+        let old = &library.subscriptions[0];
+        assert_eq!(
+            validate_candidate(&library, Some(old), &other, &profiles, true),
+            Err("subscription_device_mismatch")
+        );
+        assert_eq!(
+            import_target(
+                &other.url,
+                "",
+                Some("deleted"),
+                &library.subscriptions,
+                false
+            )
+            .err(),
+            Some("subscription_not_found")
+        );
+        let unrelated = other.url.replace("primary.test", "other.test");
+        assert_eq!(
+            import_target(&unrelated, "", Some("a"), &library.subscriptions, false).err(),
+            Some("subscription_device_mismatch")
+        );
+        let (duplicate, incoming) = device_data("c", 9);
+        assert_eq!(
+            validate_candidate(&library, None, &duplicate, &incoming, false),
+            Err("subscription_already_exists")
+        );
+        let second_url = other.url.clone();
+        library.replace_subscription(other, profiles).unwrap();
+        assert_eq!(
+            import_target(&second_url, "", Some("a"), &library.subscriptions, true).err(),
+            Some("subscription_already_exists")
+        );
+    }
+
+    #[test]
+    fn offline_import_cannot_restore_revoked_credentials_or_roll_back() {
+        let (mut old, profiles) = device_data("a", 9);
+        let text = bundle::export(&old, &profiles).unwrap();
+        let link = bundle::link(&text).unwrap();
+        old.manifest.revision = 2;
+        assert_eq!(
+            bundle::import(
+                &text,
+                &old.id,
+                &old.url,
+                &old.certificate_sha256,
+                &[],
+                Some(&old.manifest)
+            )
+            .err(),
+            Some("subscription_revision_rollback")
+        );
+        old.manifest.active = false;
+        let mut saved = [old];
+        assert_eq!(
+            import_target(&link, "", None, &saved, true).err(),
+            Some("subscription_file_revoked")
+        );
+        let (rotated, _) = device_data("b", 9);
+        assert_eq!(
+            import_target(&rotated.url, "", Some("a"), &saved, true).err(),
+            Some("subscription_file_revoked")
+        );
+        // A live request can still check whether the provider restored access.
+        assert!(import_target(&rotated.url, "", Some("a"), &saved, false).is_ok());
+        saved[0].manifest.active = true;
+        saved[0].error = Some("subscription_access_denied".into());
+        assert_eq!(
+            import_target(&link, "", None, &saved, true).err(),
+            Some("subscription_file_revoked")
+        );
     }
 
     #[test]

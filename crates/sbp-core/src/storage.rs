@@ -455,7 +455,7 @@ mod tests {
     }
 
     #[test]
-    fn subscription_refresh_keeps_personal_profiles_and_enforces_expiry() {
+    fn subscription_refresh_preserves_personal_profiles_and_respects_server_revocation() {
         use crate::subscription::{Manifest, SavedSubscription};
         let mut lib = Library::default();
         lib.import("trojan://personal@example.com:443", "Personal")
@@ -492,7 +492,12 @@ mod tests {
         lib.replace_subscription(saved.clone(), vec![managed.clone()])
             .unwrap();
         assert!(lib.profile_available(&managed, 1));
-        assert!(!lib.profile_available(&managed, saved.manifest.expires_unix().unwrap()));
+        assert!(lib.profile_available(&managed, saved.manifest.expires_unix().unwrap()));
+        let mut offline = saved.clone();
+        offline.refreshed_at = 0;
+        assert!(offline.pending_sync());
+        assert!(offline.summary().expires_at.is_empty());
+        assert_eq!(saved.summary().expires_at, saved.manifest.expires_at);
         assert!(lib.profile_available(&personal, i64::MAX));
         let mut revoked = saved;
         revoked.manifest.active = false;

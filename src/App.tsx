@@ -89,7 +89,10 @@ export function App() {
 function AppWindow() {
   const journal = useJournal();
   const [library, setLibrary] = useState<Library | null>(null);
-  const [subscriptionDialog, setSubscriptionDialog] = useState<{ url: string } | null>(null);
+  const [subscriptionDialog, setSubscriptionDialog] = useState<{
+    url: string;
+    replaceId?: string;
+  } | null>(null);
   const [page, setPage] = useState<Page>("profiles");
   const [query, setQuery] = useState("");
   const [collapsed, setCollapsed] = useState<Set<string>>(() => {
@@ -865,6 +868,7 @@ function AppWindow() {
                         </tr>
                       ) : <ConnectionRows
                         sections={sections}
+                        replaceLink={(replaceId) => setSubscriptionDialog({ url: "", replaceId })}
                         collapsed={collapsed}
                         toggle={toggleSection}
                         search={!!query}
@@ -1204,6 +1208,7 @@ function AppWindow() {
       {subscriptionDialog && (
         <SubscriptionAdd
           initialUrl={subscriptionDialog.url}
+          replaceId={subscriptionDialog.replaceId}
           close={() => setSubscriptionDialog(null)}
           accept={(value) => {
             accept(value);
@@ -1287,7 +1292,7 @@ function AppWindow() {
                     spellCheck={false}
                   />
                 </label>
-                {importingSubscription && subscriptionImport.error && (
+                {subscriptionImport.error && (
                   <small role="alert" style={{ color: "var(--danger)" }}>
                     {subscriptionImport.error}
                   </small>
@@ -1296,22 +1301,30 @@ function AppWindow() {
                   hidden
                   type="file"
                   ref={fileInput}
-                  accept=".txt,.conf,.json,.yaml,.yml"
+                  accept=".sbp,.txt,.conf,.json,.yaml,.yml"
+                  disabled={busy}
+                  aria-label="Файл профилей или подписки"
                   onChange={(e) => {
                     const file = e.target.files?.[0];
-                    if (file)
-                      void task(async () => {
-                        if (file.size > 8 * 1024 * 1024)
-                          throw new Error("Файл больше 8 МБ.");
-                        setImportText(await file.text());
-                      });
                     e.target.value = "";
+                    if (!file || busy) return;
+                    subscriptionImport.clearError();
+                    if (/\.sbp$/i.test(file.name)) {
+                      subscriptionImport.importFile(file);
+                      return;
+                    }
+                    void task(async () => {
+                      if (file.size > 8 * 1024 * 1024)
+                        throw new Error("Файл больше 8 МиБ.");
+                      setImportText(await file.text());
+                    });
                   }}
                 />
                 <div className="modal-actions">
                   <button
                     type="button"
                     className="button"
+                    disabled={busy}
                     onClick={() => fileInput.current?.click()}
                   >
                     <FileUp size={16} />

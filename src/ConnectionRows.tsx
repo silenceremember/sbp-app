@@ -15,6 +15,7 @@ import { subscriptionExpiry } from "./connections";
 import { SubscriptionOptions } from "./Subscriptions";
 export function ConnectionRows({
   sections,
+  replaceLink,
   collapsed,
   toggle,
   search,
@@ -28,6 +29,7 @@ export function ConnectionRows({
   moveSection,
 }: {
   sections: ConnectionSection[];
+  replaceLink: (id: string) => void;
   collapsed: Set<string>;
   toggle: (key: string) => void;
   search: boolean;
@@ -115,7 +117,10 @@ export function ConnectionRows({
           const s = section.subscription,
             open = search || !collapsed.has(section.key),
             count = section.servers.reduce((n, s) => n + s.profiles.length, 0);
-          const expiry = subscriptionExpiry(s?.expires_at ?? "");
+          const awaitingSync = s?.kind === "sbp" && s.refreshed_at === 0;
+          const expiry = awaitingSync
+            ? { label: "Срок уточнится после подключения", state: "pending" }
+            : subscriptionExpiry(s?.expires_at ?? "");
           const refresh = (useProxy: boolean) =>
             void task(async () =>
               accept(
@@ -231,14 +236,16 @@ export function ConnectionRows({
                         <span
                           className={`subscription-expiry ${expiry.state}`}
                           title={
-                            s.error
+                            awaitingSync
+                              ? undefined
+                              : s.error
                               ? errorText(s.error)
                               : `${!s.active ? "Подписка отключена. " : ""}Обновлена ${new Date(s.refreshed_at * 1000).toLocaleString("ru")}`
                           }
                         >
                           {expiry.label}
                         </span>
-                        {s.error && (
+                        {!awaitingSync && s.error && (
                           <span
                             className="subscription-error"
                             title={errorText(s.error)}
@@ -276,6 +283,9 @@ export function ConnectionRows({
                         expanded
                         key={s.id + JSON.stringify(s.preferences)}
                         subscription={s}
+                        task={task}
+                        accept={accept}
+                        replaceLink={() => replaceLink(s.id)}
                         busy={busy}
                         save={(preferences) =>
                           void task(async () =>

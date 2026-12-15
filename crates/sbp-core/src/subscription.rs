@@ -198,7 +198,13 @@ impl SavedSubscription {
                 .ok()
                 .and_then(|u| u.host_str().map(str::to_owned))
                 .unwrap_or_default(),
-            expires_at: self.manifest.expires_at.clone(),
+            // An offline bundle can predate a renewal. Only display the date
+            // after this installation has contacted the issuing panel.
+            expires_at: if self.pending_sync() {
+                String::new()
+            } else {
+                self.manifest.expires_at.clone()
+            },
             active: self
                 .manifest
                 .available_at(OffsetDateTime::now_utc().unix_timestamp()),
@@ -206,6 +212,12 @@ impl SavedSubscription {
             refreshed_at: self.refreshed_at,
             error: self.error.clone(),
         }
+    }
+}
+
+impl SavedSubscription {
+    pub fn pending_sync(&self) -> bool {
+        self.manifest.schema == "linker.subscription.v1" && self.refreshed_at == 0
     }
 }
 
@@ -375,7 +387,12 @@ impl Manifest {
     }
 
     pub fn available_at(&self, now_unix: i64) -> bool {
-        self.active && self.expires_unix().is_ok_and(|expires| expires > now_unix)
+        // SBP enforces access at the node. A stale local date must not prevent
+        // connecting to fetch an already renewed subscription. An explicit
+        // withdrawal still removes the profiles and stops an active session.
+        self.active
+            && (self.schema == "linker.subscription.v1"
+                || self.expires_unix().is_ok_and(|expires| expires > now_unix))
     }
 }
 
@@ -491,7 +508,13 @@ mod tests {
         );
         assert!(!format!("{source:?}").contains(&"A".repeat(43)));
         assert!(!source.manifest_url().as_str().contains(&"A".repeat(43)));
-        assert!(!old.available_at(old.expires_unix().unwrap()));
+        assert!(old.available_at(old.expires_unix().unwrap()));
+        let mut denied = old.clone();
+        denied.active = false;
+        assert!(!denied.available_at(0));
+        let mut external = old;
+        external.schema = "sbp.external.v1".into();
+        assert!(!external.available_at(external.expires_unix().unwrap()));
     }
 }
 

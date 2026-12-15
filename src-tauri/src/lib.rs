@@ -550,6 +550,8 @@ pub fn run() {
             #[cfg(windows)]
             subscription_links::take_subscription_link,
             subscriptions::add_subscription,
+            subscriptions::import_subscription_file,
+            subscriptions::export_subscription_file,
             subscriptions::probe_subscription_certificate,
             subscriptions::refresh_subscription,
             subscriptions::update_subscription_preferences,

@@ -122,6 +122,8 @@
 .app .modal .modal-actions .button { height: var(--ui-dialog-action-height); }
 .app .modal .editor-grid { gap: 0 10px; }
 .app .modal .subscription-add-form { gap: 10px; }
+.app .subscription-add-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.app .subscription-add-actions .primary { flex: 1 1 auto; }
 
 /* Group headers are compact separators; protocols have their own aligned column. */
 .app .profiles-page .subscription-row td { height: 28px !important; padding-block: 0; }
@@ -143,8 +145,8 @@
 .app .profiles-page :is(.protocols-column, .protocols-cell) { border-left: 0; padding-left: 8px; }
 .app .subscription-error { color: var(--danger); font-size: 10px; line-height: 16px; }
 @media (max-width: 700px) {
-  .app .subscription-row .section-heading:has(.subscription-error) { flex-wrap: wrap; padding-block: 3px; }
-  .app .subscription-error { order: 1; flex-basis: 100%; padding-left: 26px; }
+  .app .subscription-row .section-heading:has(.subscription-error, .subscription-expiry.pending) { flex-wrap: wrap; padding-block: 3px; }
+  .app :is(.subscription-error, .subscription-expiry.pending) { order: 1; flex-basis: 100%; padding-left: 26px; }
 }
 .app .server-identity { width: 100%; gap: 8px; }
 .app .server-title { max-width: 55%; min-width: 0; }

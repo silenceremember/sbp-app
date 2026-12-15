@@ -355,8 +355,13 @@ mod replicated {
             assert_eq!(result.err(), Some(expected));
             assert_eq!(primary.paths(), [MANIFEST]);
         }
-        let expired =
-            Panel::new(|_| response(200, &manifest(2, 1).replace("9999-", "2000-"))).await;
+        let expired = Panel::new(|_| {
+            let mut value: serde_json::Value = serde_json::from_str(&manifest(2, 0)).unwrap();
+            value["active"] = json!(false);
+            value["expires_at"] = json!("2000-01-01T00:00:00Z");
+            response(200, &value.to_string())
+        })
+        .await;
         let (saved, profiles) = refresh_replicated(
             "id",
             &expired.url(),
