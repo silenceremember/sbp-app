@@ -37,9 +37,10 @@ function normalized(settings: Settings) {
     speed_test_url:
       settings.speed_test_url ||
       "https://speed.cloudflare.com/__down?bytes=10000000",
-    updates: settings.updates ?? {
-      automatic: true,
-      download_automatically: true,
+    updates: {
+      automatic: settings.updates?.automatic ?? true,
+      download_automatically: settings.updates?.download_automatically ?? true,
+      install_on_exit: settings.updates?.install_on_exit ?? false,
     },
     advanced: {
       ...defaultAdvanced,

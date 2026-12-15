@@ -1,7 +1,7 @@
 import { useJournal } from "./journal";
 import { ToggleSwitch } from "./ToggleSwitch";
 import { SettingLabel } from "./SettingHint";
-import { useEffect, useState } from "react";
+import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import { Download, RefreshCw, CheckCircle2 } from "lucide-react";
 import { call, errorText, type Library } from "./api";
 
@@ -26,21 +26,14 @@ const labels: Record<string, string> = {
   up_to_date: "Установлена актуальная версия",
   error: "Не удалось обновить приложение",
 };
-export function Updates({
-  library,
-  accept,
-  task,
-  busy,
-  embedded = false,
-  onPreferencesChange,
-}: {
-  onPreferencesChange?: (preferences: Library["settings"]["updates"]) => void;
-  library: Library;
-  accept: (v: Library) => void;
-  task: (action: () => Promise<void>) => Promise<void>;
-  busy: boolean;
-  embedded?: boolean;
-}) {
+const UpdateStatus = createContext<{
+  view: UpdateView | null;
+  setView: (view: UpdateView) => void;
+  dirty: boolean;
+} | null>(null);
+
+// Both the title bar and Settings read one local status. Only Rust contacts GitHub.
+export function UpdateProvider({ children, dirty }: { children: ReactNode; dirty: boolean }) {
   const journal = useJournal();
   const [view, setView] = useState<UpdateView | null>(null);
   useEffect(() => {
@@ -56,15 +49,61 @@ export function Updates({
           if (active) journal.watch("update_status", "Статус обновлений: " + errorText(e));
         });
     void refresh();
-    const timer = setInterval(() => void refresh(), 1000);
+    const timer = setInterval(() => void refresh(), view?.state === "downloading" ? 1000 : 5000);
     return () => {
       active = false;
       clearInterval(timer);
     };
-  }, []);
+  }, [journal, view?.state === "downloading"]);
   useEffect(() => {
     if (view) journal.watch("updates", view.error ? "Обновление: " + errorText(view.error) : null);
   }, [journal, view]);
+  return <UpdateStatus.Provider value={{ view, setView, dirty }}>{children}</UpdateStatus.Provider>;
+}
+
+type ActionProps = {
+  task: (action: () => Promise<void>) => Promise<void>;
+  busy: boolean;
+};
+export function UpdateAction({ task, busy, compact = false }: ActionProps & { compact?: boolean }) {
+  const { view, setView, dirty } = useContext(UpdateStatus)!;
+  if (!view || !["available", "downloading", "ready"].includes(view.state)) return null;
+  if (compact && android) return null;
+  const ready = view.state === "ready";
+  const downloading = view.state === "downloading";
+  if (downloading && !compact) return null;
+  const action = downloading ? "Загрузка обновления" : ready
+    ? (compact ? "Обновить и перезапустить" : "Установить обновление")
+    : (compact ? "Скачать обновление" : "Загрузить");
+  const title = ready && dirty ? "Сначала сохраните или отмените изменения настроек"
+    : action + (view.version ? " " + view.version : "");
+  const Icon = downloading || ready ? RefreshCw : Download;
+  return (
+    <button type="button" className={compact ? "title-update" : "button primary"}
+      aria-label={action} title={title} disabled={busy || downloading || (ready && dirty)}
+      onClick={() => void task(async () => {
+        if (ready) {
+          await call("install_update");
+          setView(await call<UpdateView>("update_status"));
+        } else {
+          setView(await call<UpdateView>("download_update"));
+        }
+      })}>
+      <Icon aria-hidden="true" size={compact ? 13 : 14} className={downloading ? "spin" : ""} />
+      <span>{action}{downloading && view.total > 0 ? " " + Math.floor(100 * view.downloaded / view.total) + "%" : ""}</span>
+    </button>
+  );
+}
+
+export function Updates({
+  library, accept, task, busy, embedded = false, onPreferencesChange,
+}: ActionProps & {
+  onPreferencesChange?: (preferences: Library["settings"]["updates"]) => void;
+  library: Library;
+  accept: (v: Library) => void;
+  embedded?: boolean;
+}) {
+  const { view, setView, dirty } = useContext(UpdateStatus)!;
   const preferences = library.settings.updates ?? {
     automatic: true,
     download_automatically: true,
@@ -126,35 +165,12 @@ export function Updates({
               />
               Проверить
             </button>
-            {view?.state === "available" && (
-              <button
-                className="button primary"
-                disabled={working}
-                onClick={() =>
-                  void task(async () =>
-                    setView(await call<UpdateView>("download_update")),
-                  )
-                }
-              >
-                <Download size={14} />
-                Загрузить
-              </button>
-            )}
-            {view?.state === "ready" && (
-              <button
-                className="button primary"
-                disabled={working}
-                onClick={() =>
-                  void task(async () => {
-                    await call("install_update");
-                  })
-                }
-              >
-                Установить обновление
-              </button>
-            )}
+            <UpdateAction busy={busy} task={task} />
           </div>
         </div>
+        {view?.state === "ready" && dirty && (
+          <small>Перед установкой сохраните или отмените изменения настроек.</small>
+        )}
         {view?.state === "downloading" && (
           <>
             <progress
@@ -195,6 +211,19 @@ export function Updates({
             onChange={(e) => save("download_automatically", e.target.checked)}
           />
         </label>
+        {!android && (
+          <label className="setting-row">
+            <SettingLabel hint="При закрытии SBP App установит уже загруженную и проверенную версию. Приложение останется закрытым.">
+              Устанавливать при выходе
+            </SettingLabel>
+            <ToggleSwitch
+              aria-label="Устанавливать при выходе"
+              checked={preferences.install_on_exit ?? false}
+              disabled={busy}
+              onChange={(e) => save("install_on_exit", e.target.checked)}
+            />
+          </label>
+        )}
       </div>
     </section>
   );

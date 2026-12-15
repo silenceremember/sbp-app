@@ -103,6 +103,26 @@ pub struct LibraryView {
 }
 
 impl Library {
+    // Only a new Windows store gets this default. Older backups and previously
+    // saved manual proxy preferences must not start changing Windows settings.
+    fn fresh() -> Self {
+        let mut library = Self::default();
+        library.settings.system_proxy = cfg!(windows);
+        library
+    }
+
+    fn select_imported(&mut self, start: usize) {
+        let now = crate::subscription::now();
+        if self.selected.as_ref().is_some_and(|id| {
+            self.profiles.iter().any(|p| &p.id == id && self.profile_available(p, now))
+        }) {
+            return;
+        }
+        if let Some(first) = self.profiles[start..].iter().find(|p| self.profile_available(p, now)) {
+            self.selected = Some(first.id.clone());
+        }
+    }
+
     /// A selection names exactly one profile. Only an explicitly selected
     /// policy or chain can include other profiles in its own configuration.
     pub fn connection_profile(&self, id: &str) -> Result<Profile, &'static str> {
@@ -159,14 +179,14 @@ impl Library {
         if other_count + profiles.len() > 4096 {
             return Err("too_many_profiles");
         }
-        let first_import = self.profiles.is_empty() && self.subscriptions.is_empty();
+        let new_subscription = !self.subscriptions.iter().any(|s| s.id == saved.id);
         self.profiles
             .retain(|p| p.source.as_deref() != Some(&saved.id));
         self.profiles.extend(profiles);
         self.subscriptions.retain(|s| s.id != saved.id);
         self.subscriptions.push(saved);
-        if first_import && self.selected.is_none() {
-            self.selected = self.profiles.first().map(|p| p.id.clone());
+        if new_subscription {
+            self.select_imported(other_count);
         } else if self
             .selected
             .as_ref()
@@ -242,10 +262,9 @@ impl Library {
                 .any(|existing| existing.original == p.original && existing.group == p.group)
         });
         let count = incoming.len();
+        let start = self.profiles.len();
         self.profiles.extend(incoming);
-        if self.selected.is_none() {
-            self.selected = self.profiles.first().map(|p| p.id.clone());
-        }
+        self.select_imported(start);
         Ok(count)
     }
 
@@ -278,7 +297,7 @@ impl Store {
                 let plain = Zeroizing::new(protector.unprotect(&bytes)?);
                 serde_json::from_slice(&plain).map_err(|_| "settings_invalid_content")?
             }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Library::default(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Library::fresh(),
             Err(_) => return Err("settings_read_failed"),
         };
         let store = Self {
@@ -328,6 +347,39 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fresh_windows_store_uses_system_proxy_but_existing_choices_survive() {
+        let library = Library::fresh();
+        assert_eq!(library.settings.system_proxy, cfg!(windows));
+        assert_eq!(library.settings.proxy_port, 10808);
+        assert_eq!(library.settings.connection_mode, "proxy");
+        for saved in [r#"{}"#, r#"{"system_proxy":false}"#] {
+            assert!(!serde_json::from_str::<Settings>(saved).unwrap().system_proxy);
+        }
+    }
+
+    #[test]
+    fn first_import_selects_a_supported_profile_and_respects_later_choices() {
+        let mut lib = Library::fresh();
+        let saved: crate::subscription::SavedSubscription = serde_json::from_value(serde_json::json!({
+            "id":"a","url":"https://example.test/","certificate_sha256":"","refreshed_at":1,"retry_at":61,
+            "manifest":{"schema":"linker.subscription.v1","name":"Example","active":true,
+                "revision":1,"refresh_after_seconds":60,"devices":[],"expires_at":"2099-01-01T00:00:00Z"}
+        })).unwrap();
+        let mut first = profiles::import_link("trojan://one@example.test:443").unwrap();
+        first.source = Some("a".into());
+        first.protocol = "bypass-retired".into();
+        let mut second = profiles::import_link("trojan://two@example.test:443").unwrap();
+        second.source = Some("a".into());
+        lib.replace_subscription(saved, vec![first, second.clone()]).unwrap();
+        assert_eq!(lib.selected.as_ref(), Some(&second.id));
+        lib.import("trojan://three@example.test:443", "").unwrap();
+        assert_eq!(lib.selected.as_ref(), Some(&second.id));
+        lib.subscriptions[0].manifest.active = false;
+        lib.import("trojan://four@example.test:443", "").unwrap();
+        assert_eq!(lib.selected.as_ref(), Some(&lib.profiles.last().unwrap().id));
+    }
 
     #[test]
     fn manual_connection_pins_one_profile_even_after_restoring_old_settings() {

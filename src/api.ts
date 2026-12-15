@@ -97,7 +97,7 @@ export const defaultAdvanced: AdvancedSettings = {
 };
 export type Settings = {
   advanced?: AdvancedSettings;
-  updates: { automatic: boolean; download_automatically: boolean };
+  updates: { automatic: boolean; download_automatically: boolean; install_on_exit?: boolean };
   connection_mode: "proxy" | "vpn";
   proxy_port: number;
   system_proxy?: boolean;
@@ -170,6 +170,7 @@ export async function call<T>(
 }
 
 const errors: Record<string, string> = {
+  invalid_import_link: "В ссылке нет корректного адреса подписки. Вставьте исходную ссылку HTTPS.",
   probe_fallback: "Проверка HTTPS на втором сайте через тот же профиль",
   proxy_busy: "Достигнут лимит одновременных запросов к прокси",
   proxy_upstream_failed: "Локальному прокси не удалось передать запрос движку",
@@ -292,6 +293,8 @@ const errors: Record<string, string> = {
     "Список обновлений устарел. Повторите проверку позже.",
   update_target_unavailable:
     "Обновление для этого устройства пока не опубликовано.",
+  update_install_failed:
+    "Установить обновление не удалось. Проверьте обновления и повторите установку.",
   update_download_failed:
     "Не удалось загрузить обновление. Повторите загрузку.",
   android_update_install_permission_required:

@@ -9,6 +9,8 @@ mod profile_actions;
 mod profile_editor;
 mod protection;
 mod qr;
+#[cfg(windows)]
+mod subscription_links;
 mod subscriptions;
 #[cfg(windows)]
 mod taskbar;
@@ -222,7 +224,7 @@ async fn initialize(app: tauri::AppHandle) -> Result<LibraryView, String> {
             *guard = Some(store);
         }
         #[cfg(windows)]
-        updates::acknowledge_startup();
+        updates::acknowledge_startup(&app.state::<updates::Updater>());
         let store = guard.as_ref().ok_or("settings_loading")?;
         let _ = desktop::hotkeys(&app, &store.library.settings.advanced);
         Ok::<_, String>(store.library.view())
@@ -400,14 +402,19 @@ pub fn run() {
         context
     };
     let builder = tauri::Builder::default();
+    #[cfg(windows)]
+    let builder = builder.manage(subscription_links::PendingLinks::at_launch());
     #[cfg(desktop)]
     let builder = builder
         .plugin(desktop::plugin())
         .plugin(tauri_plugin_dialog::init());
     #[cfg(desktop)]
-    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _| {
+        #[cfg(windows)]
+        subscription_links::receive(app, &_args);
         if let Some(window) = app.get_webview_window("main") {
             let _ = window.show();
+            let _ = window.unminimize();
             let _ = window.set_focus();
         }
     }));
@@ -464,6 +471,34 @@ pub fn run() {
             tauri::async_runtime::spawn(taskbar::maintain(app.handle().clone()));
             Ok(())
         })
+        .on_window_event(|window, event| {
+            // Handle both the caption button and Alt+F4. Never intercept an
+            // ordinary close unless installation on exit was explicitly saved.
+            #[cfg(windows)]
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if window.label() != "main" || !window.state::<AppState>().store.lock().ok()
+                    .and_then(|store| store.as_ref().map(|s| s.library.settings.updates.install_on_exit))
+                    .unwrap_or(false)
+                {
+                    return;
+                }
+                static CLOSING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+                api.prevent_close();
+                if CLOSING.swap(true, std::sync::atomic::Ordering::AcqRel) {
+                    return;
+                }
+                let window = window.clone();
+                tauri::async_runtime::spawn(async move {
+                    let app = window.app_handle().clone();
+                    let scheduled = updates::install_update(
+                        app.clone(), app.state::<updates::Updater>(), Some(true),
+                    ).await;
+                    if !matches!(scheduled, Ok(true)) && window.destroy().is_err() {
+                        CLOSING.store(false, std::sync::atomic::Ordering::Release);
+                    }
+                });
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             profile_actions::profile_action,
             profile_actions::profile_cleanup_candidates,
@@ -512,6 +547,8 @@ pub fn run() {
             updates::check_update,
             updates::download_update,
             updates::install_update,
+            #[cfg(windows)]
+            subscription_links::take_subscription_link,
             subscriptions::add_subscription,
             subscriptions::probe_subscription_certificate,
             subscriptions::refresh_subscription,

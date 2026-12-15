@@ -1,4 +1,5 @@
 import { ToggleSwitch } from "./ToggleSwitch";
+import { subscriptionTarget } from "./subscriptionLink";
 import { useDialogFocus } from "./useDialogFocus";
 import { SettingLabel } from "./SettingHint";
 import { ServerDisclosure } from "./ServerChevron";
@@ -29,6 +30,12 @@ export function useSubscriptionTrust(
 
   const submit = async (url: string, pin: string) => {
     if (!url || running.current) return;
+    try {
+      url = subscriptionTarget(url);
+    } catch (failure) {
+      setError(errorText(failure));
+      return;
+    }
     running.current = true;
     setImporting(true);
     setError("");

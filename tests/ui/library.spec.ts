@@ -65,6 +65,7 @@ test.beforeEach(async ({ page }) => {
     const connections: string[] = [];
     const connectionSettings: any[] = [];
     let clipboard = "";
+    let updateState = "idle";
     Object.defineProperty(window, "__sbpTest", {
       value: {
         connections,
@@ -157,10 +158,17 @@ test.beforeEach(async ({ page }) => {
             };
             return;
           }
-          if (command === "update_status")
+          if (command === "take_subscription_link") return null;
+          if (command === "check_update") updateState = "available";
+          if (command === "download_update") updateState = "ready";
+          if (command === "install_update") {
+            updateState = "up_to_date";
+            return true;
+          }
+          if (["check_update", "update_status", "download_update"].includes(command))
             return {
-              state: "idle",
-              version: null,
+              state: updateState,
+              version: updateState === "idle" ? null : "0.9.0",
               notes: "",
               downloaded: 0,
               total: 0,
@@ -236,6 +244,34 @@ test.beforeEach(async ({ page }) => {
   await expect(page.locator('[data-protocol-id="one"]')).toBeVisible({
     timeout: 30000,
   });
+});
+
+test("update actions persist outside settings, guard edits and keep the window controls reachable", async ({ page }) => {
+  const action = page.getByRole("button", { name: "Обновить и перезапустить", exact: true });
+  await expect(action).toHaveCount(0);
+  await page.getByRole("button", { name: "Настройки", exact: true }).click();
+  await page.locator(".settings-tabs").getByRole("button", { name: "Обновления", exact: true }).click();
+  const onExit = page.getByRole("switch", { name: "Устанавливать при выходе" });
+  await expect(onExit).not.toBeChecked();
+  await page.getByRole("button", { name: "Проверить", exact: true }).click();
+  await page.getByRole("button", { name: "Скачать обновление", exact: true }).click();
+  await expect(action).toBeEnabled();
+  await onExit.click();
+  await expect(action).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Установить обновление" })).toBeDisabled();
+  await page.getByRole("button", { name: "Сохранить настройки" }).click();
+  await expect(action).toBeEnabled();
+  expect(await page.evaluate(() => (window as any).__sbpTest.view().settings.updates.install_on_exit)).toBe(true);
+  await page.getByRole("button", { name: "Профили", exact: true }).click();
+  for (const width of [1220, 861, 710, 620, 420, 360]) {
+    await page.setViewportSize({ width, height: 720 });
+    await expect(action).toBeVisible();
+    const gap = await page.evaluate(() => document.querySelector(".settings-floating-actions")!.getBoundingClientRect().left -
+      document.querySelector(".title-update")!.getBoundingClientRect().right);
+    expect(gap, "overlap at " + width).toBeGreaterThanOrEqual(0);
+  }
+  await action.click();
+  await expect(action).toHaveCount(0);
 });
 
 test("an invalid new backup clears the previous restore target", async ({ page }) => {

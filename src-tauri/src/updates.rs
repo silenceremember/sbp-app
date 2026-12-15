@@ -49,13 +49,22 @@ pub struct Updater {
 }
 impl Updater {
     pub fn new(directory: PathBuf) -> Self {
+        let mut view = View {
+            state: "idle".into(),
+            ..Default::default()
+        };
+        #[cfg(windows)]
+        if std::fs::read(directory.join("update-result.json"))
+            .is_ok_and(|bytes| bytes == br#"{"success":false}"#)
+        {
+            view.state = "error".into();
+            view.error = Some("update_install_failed".into());
+            let _ = std::fs::remove_file(directory.join("update-result.json"));
+        }
         Self {
             directory,
             operation: Mutex::new(()),
-            view: RwLock::new(View {
-                state: "idle".into(),
-                ..Default::default()
-            }),
+            view: RwLock::new(view),
             candidate: Mutex::new(None),
         }
     }
@@ -241,9 +250,23 @@ async fn check(state: &AppState, updater: &Updater) -> Result<(), String> {
                 })
                 .map_err(|_| "update_storage_failed")?,
             )?;
+            // Rechecking the same signed release must not discard a ready
+            // installation or trigger another full download on every launch.
+            let ready = newer
+                && std::fs::read(updater.directory.join("release.signed.json"))
+                    .is_ok_and(|cached| cached == bytes)
+                && verify_file(&package_path(updater, &artifact), &artifact).is_ok();
             let mut view = updater.view.write().await;
             *view = View {
-                state: if newer { "available" } else { "up_to_date" }.into(),
+                state: if ready {
+                    "ready"
+                } else if newer {
+                    "available"
+                } else {
+                    "up_to_date"
+                }
+                .into(),
+                downloaded: if ready { artifact.size } else { 0 },
                 version: Some(release.version.clone()),
                 notes: release.notes.clone(),
                 total: artifact.size,
@@ -312,22 +335,30 @@ async fn download(updater: &Updater) -> Result<(), String> {
     file.as_file()
         .sync_all()
         .map_err(|_| "update_storage_failed")?;
-    let name = if candidate.artifact.kind == "apk" {
-        "verified.apk"
-    } else {
-        "verified.package"
-    };
-    file.persist(updater.directory.join(name))
+    file.persist(package_path(updater, &candidate.artifact))
         .map_err(|_| "update_storage_failed")?;
     updater.save("release.signed.json", &candidate.envelope)?;
     updater.view.write().await.state = "ready".into();
     Ok(())
+}
+fn package_path(updater: &Updater, artifact: &Artifact) -> PathBuf {
+    updater.directory.join(if artifact.kind == "apk" {
+        "verified.apk"
+    } else {
+        "verified.package"
+    })
 }
 fn verify_file(path: &Path, artifact: &Artifact) -> Result<(), String> {
     let mut file = std::fs::File::open(path).map_err(|_| "update_download_required")?;
     if file.metadata().map_err(|_| "update_storage_failed")?.len() != artifact.size {
         return Err("update_hash_mismatch".into());
     }
+    if file_hash(&mut file)? != artifact.sha256.to_lowercase() {
+        return Err("update_hash_mismatch".into());
+    }
+    Ok(())
+}
+fn file_hash(file: &mut std::fs::File) -> Result<String, String> {
     let mut hash = Sha256::new();
     let mut buf = [0; 65536];
     loop {
@@ -337,10 +368,7 @@ fn verify_file(path: &Path, artifact: &Artifact) -> Result<(), String> {
         }
         hash.update(&buf[..n]);
     }
-    if format!("{:x}", hash.finalize()) != artifact.sha256.to_lowercase() {
-        return Err("update_hash_mismatch".into());
-    }
-    Ok(())
+    Ok(format!("{:x}", hash.finalize()))
 }
 async fn record(updater: &Updater, result: Result<(), String>) -> Result<View, String> {
     if let Err(error) = result {
@@ -374,8 +402,36 @@ pub async fn download_update(updater: State<'_, Updater>) -> Result<View, String
 pub async fn install_update(
     app: tauri::AppHandle,
     updater: State<'_, Updater>,
-) -> Result<(), String> {
-    let _operation = updater.operation.lock().await;
+    on_exit: Option<bool>,
+) -> Result<bool, String> {
+    let on_exit = on_exit.unwrap_or(false);
+    // Closing must never wait for a network request. Only an explicit saved
+    // preference authorizes background installation of an already ready file.
+    let _operation = if on_exit {
+        if !cfg!(windows) {
+            return Ok(false);
+        }
+        let Ok(operation) = updater.operation.try_lock() else {
+            return Ok(false);
+        };
+        let enabled = app
+            .state::<AppState>()
+            .store
+            .lock()
+            .ok()
+            .and_then(|store| {
+                store
+                    .as_ref()
+                    .map(|s| s.library.settings.updates.install_on_exit)
+            })
+            .unwrap_or(false);
+        if !enabled || updater.view.read().await.state != "ready" {
+            return Ok(false);
+        }
+        operation
+    } else {
+        updater.operation.lock().await
+    };
     let bytes = std::fs::read(updater.directory.join("release.signed.json"))
         .map_err(|_| "update_download_required")?;
     let release = updates::verify(&bytes, updater.highest(), subscription::now())?;
@@ -386,12 +442,7 @@ pub async fn install_update(
         .artifacts
         .get(&target())
         .ok_or("update_target_unavailable")?;
-    let name = if artifact.kind == "apk" {
-        "verified.apk"
-    } else {
-        "verified.package"
-    };
-    let path = updater.directory.join(name);
+    let path = package_path(&updater, artifact);
     verify_file(&path, artifact)?;
     #[cfg(target_os = "android")]
     {
@@ -402,7 +453,8 @@ pub async fn install_update(
                 .install_update(&path)
         })
         .await
-        .map_err(|_| "update_install_failed")?;
+        .map_err(|_| "update_install_failed")?
+        .map(|()| true);
     }
     #[cfg(windows)]
     {
@@ -428,19 +480,55 @@ pub async fn install_update(
             .arg(release.sequence.to_string())
             .arg("--parent")
             .arg(std::process::id().to_string());
+        if on_exit {
+            command.arg("--no-restart");
+        }
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x08000000);
         command.spawn().map_err(|_| "update_install_failed")?;
         super::disconnect(app.state(), app.clone()).await?;
         app.exit(0);
-        return Ok(());
+        return Ok(true);
     }
     #[allow(unreachable_code)]
     Err("update_platform_unsupported".into())
 }
 
 #[cfg(windows)]
-pub fn acknowledge_startup() {
+fn acknowledge_deferred(updater: &Updater, executable: &Path, version: &str) {
+    #[derive(Deserialize)]
+    struct Pending {
+        pending_version: String,
+        launcher_sha256: String,
+    }
+    let Some(pending) = std::fs::read(updater.directory.join("update-result.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Pending>(&bytes).ok())
+    else {
+        return;
+    };
+    if pending.pending_version != version {
+        return;
+    }
+    if !pending.launcher_sha256.is_empty() {
+        // Different portable folders share one app cache. Never discard the
+        // recovery copy on launch of a different version or binary.
+        let hash = std::fs::File::open(executable)
+            .ok()
+            .and_then(|mut file| file_hash(&mut file).ok());
+        if hash.as_deref() != Some(pending.launcher_sha256.as_str()) {
+            return;
+        }
+        let _ = std::fs::remove_file(updater.directory.join("previous-portable.exe"));
+    }
+    let _ = updater.save("update-result.json", br#"{"success":true}"#);
+}
+
+#[cfg(windows)]
+pub fn acknowledge_startup(updater: &Updater) {
+    if let Ok(exe) = super::portable::executable() {
+        acknowledge_deferred(updater, &exe, env!("CARGO_PKG_VERSION"));
+    }
     // A helper acknowledgement may only be created in its staging directory
     // beside this executable, never at an arbitrary environment-provided path.
     let _ = (|| -> std::io::Result<()> {
@@ -527,6 +615,59 @@ pub async fn maintain(app: tauri::AppHandle) {
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deferred_install_is_confirmed_only_by_the_installed_version() {
+        let temp = tempfile::tempdir().unwrap();
+        let updater = Updater::new(temp.path().to_owned());
+        let launcher = temp.path().join("sbp-app.exe");
+        let result = temp.path().join("update-result.json");
+        let backup = temp.path().join("previous-portable.exe");
+        std::fs::write(&launcher, b"different").unwrap();
+        std::fs::write(&backup, b"old").unwrap();
+        let pending = serde_json::json!({
+            "pending_version":"1.0.0",
+            "launcher_sha256":format!("{:x}", Sha256::digest(b"new"))
+        });
+        std::fs::write(&result, pending.to_string()).unwrap();
+        acknowledge_deferred(&updater, &launcher, "1.0.0");
+        assert!(backup.exists());
+        std::fs::write(&launcher, b"new").unwrap();
+        acknowledge_deferred(&updater, &launcher, "0.9.9");
+        assert!(backup.exists());
+        acknowledge_deferred(&updater, &launcher, "1.0.0");
+        assert!(!backup.exists());
+        assert_eq!(std::fs::read(&result).unwrap(), br#"{"success":true}"#);
+
+        std::fs::write(
+            &result,
+            br#"{"pending_version":"1.0.0","launcher_sha256":""}"#,
+        )
+        .unwrap();
+        acknowledge_deferred(&updater, &launcher, "1.0.0");
+        assert_eq!(std::fs::read(&result).unwrap(), br#"{"success":true}"#);
+    }
+
+    #[test]
+    fn failed_install_is_reported_once_on_next_start() {
+        let temp = tempfile::tempdir().unwrap();
+        let result = temp.path().join("update-result.json");
+        std::fs::write(&result, br#"{"success":false}"#).unwrap();
+        let updater = Updater::new(temp.path().to_owned());
+        assert_eq!(
+            updater.view.try_read().unwrap().error.as_deref(),
+            Some("update_install_failed")
+        );
+        assert!(!result.exists());
+        assert!(
+            Updater::new(temp.path().to_owned())
+                .view
+                .try_read()
+                .unwrap()
+                .error
+                .is_none()
+        );
+    }
 
     #[test]
     #[ignore = "Downloads both Windows packages from the live public update channel"]

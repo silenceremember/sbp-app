@@ -227,7 +227,33 @@ func extractPortable(archive, stage, executable string, standalone bool) ([]stri
 	return []string{name}, nil
 }
 
-func portable(packagePath, executable string) error {
+// A deferred installation is acknowledged only after the user starts the
+// updated application. Keep the receipt and backup outside the portable folder.
+func pendingStartup(packagePath, version, launcherSHA string) error {
+	data, err := json.Marshal(map[string]string{
+		"pending_version": version, "launcher_sha256": launcherSHA,
+	})
+	if err != nil {
+		return err
+	}
+	dir := filepath.Dir(packagePath)
+	file, err := os.CreateTemp(dir, ".pending-")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(file.Name())
+	_, err = file.Write(data)
+	closeErr := file.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	return os.Rename(file.Name(), filepath.Join(dir, "update-result.json"))
+}
+
+func portable(packagePath, executable, version string, restart bool) error {
 	root := filepath.Dir(executable)
 	_, markerErr := os.Lstat(filepath.Join(root, "portable.flag"))
 	standalone := os.IsNotExist(markerErr)
@@ -288,6 +314,28 @@ func portable(packagePath, executable string) error {
 		}
 		applied = append(applied, name)
 	}
+	if !restart {
+		// Do not start the new or previous application when the user chose Exit.
+		// Verify the replacement on disk and retain the previous launcher until
+		// the new version has opened the user's settings on a later launch.
+		name := filepath.Base(executable)
+		staged, _, err := digest(filepath.Join(stage, name))
+		installed, _, readErr := digest(executable)
+		if err != nil || readErr != nil || installed != staged {
+			rollback()
+			return errors.New("portable verification failed")
+		}
+		if err = copyFile(filepath.Join(backup, name), filepath.Join(filepath.Dir(packagePath), "previous-portable.exe")); err != nil {
+			rollback()
+			return err
+		}
+		if err = pendingStartup(packagePath, version, installed); err != nil {
+			rollback()
+			return err
+		}
+		_ = os.RemoveAll(backup)
+		return nil
+	}
 	// Keep the previous binaries until the new application's own startup acknowledgement arrives.
 	ack := filepath.Join(stage, "started.ok")
 	command := exec.Command(executable)
@@ -344,6 +392,7 @@ func run() error {
 	target := flag.String("target", "", "")
 	parent := flag.Int("parent", 0, "")
 	sequence := flag.Uint64("sequence", 0, "")
+	noRestart := flag.Bool("no-restart", false, "Install on exit without reopening the application")
 	flag.Parse()
 	if *parent <= 0 || !filepath.IsAbs(*executable) {
 		return errors.New("invalid invocation")
@@ -376,15 +425,21 @@ func run() error {
 	}
 	switch a.Kind {
 	case "portable-zip":
-		return portable(*packagePath, original)
+		return portable(*packagePath, original, release.Version, !*noRestart)
 	case "nsis":
 		installer := filepath.Join(filepath.Dir(*packagePath), "verified-installer.exe")
 		if err = copyFile(*packagePath, installer); err != nil {
 			return err
 		}
-		// Tauri's /UPDATE preserves the user's shortcut choices. Restart once below.
+		if hash, size, err = digest(installer); err != nil || size != a.Size || !strings.EqualFold(hash, a.SHA256) {
+			return errors.New("installer copy mismatch")
+		}
+		// Tauri's /UPDATE preserves the user's shortcut choices.
 		if err = exec.Command(installer, "/S", "/UPDATE").Run(); err != nil {
 			return err
+		}
+		if *noRestart {
+			return pendingStartup(*packagePath, release.Version, "")
 		}
 		return exec.Command(original).Start()
 	default:

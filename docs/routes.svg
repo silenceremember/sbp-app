@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 680" fill="none">
+  <defs>
+    <pattern id="grid" width="30" height="30" patternUnits="userSpaceOnUse">
+      <circle cx="15" cy="15" r="1" fill="#75816e"/>
+    </pattern>
+    <radialGradient id="fade">
+      <stop stop-color="#fff"/>
+      <stop offset="1" stop-color="#fff" stop-opacity="0"/>
+    </radialGradient>
+    <mask id="vignette"><ellipse cx="600" cy="340" rx="600" ry="420" fill="url(#fade)"/></mask>
+    <g id="node" fill="#161816" stroke="#f3a34b">
+      <circle r="13" stroke-opacity=".25"/>
+      <circle r="6"/>
+      <circle r="2" fill="#f3a34b"/>
+    </g>
+  </defs>
+  <g mask="url(#vignette)">
+    <path d="M0 0h1200v680H0z" fill="url(#grid)" opacity=".8"/>
+    <g stroke="#82927a" stroke-width="1.2">
+      <ellipse cx="505" cy="340" rx="441" ry="265" transform="rotate(13 505 340)"/>
+      <ellipse cx="495" cy="327" rx="415" ry="234" transform="rotate(-8 495 327)"/>
+      <ellipse cx="490" cy="360" rx="390" ry="280" stroke-dasharray="4 7"/>
+    </g>
+    <g stroke="#f3a34b" stroke-width="1.6">
+      <path d="M0 470C98 340 110 155 319 115S825 119 955 237S1122 360 1200 390"/>
+      <path d="M47 658Q488 561 656 553T913 390Q995 147 1199 91"/>
+    </g>
+  </g>
+  <use href="#node" x="319" y="115"/>
+  <use href="#node" x="656" y="553"/>
+  <use href="#node" x="913" y="390"/>
+</svg>

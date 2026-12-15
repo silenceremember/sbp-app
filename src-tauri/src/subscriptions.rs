@@ -195,7 +195,7 @@ fn normalize_pin(value: &str) -> Result<String, &'static str> {
     Ok(hex.to_ascii_lowercase())
 }
 
-fn subscription_input<'a, 's>(
+pub(super) fn subscription_input<'a, 's>(
     input: &'a str,
     confirmed: &str,
     subscriptions: &'s [SavedSubscription],

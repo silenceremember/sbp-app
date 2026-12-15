@@ -10,10 +10,163 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 )
+
+// Use this test binary in an isolated folder as a fake app, installer and
+// updater. Production signing keys and the user's installation are never used.
+func TestMain(m *testing.M) {
+	if key := os.Getenv("SBP_TEST_UPDATE_KEY"); key != "" {
+		switch filepath.Base(os.Args[0]) {
+		case "verified-installer.exe":
+			if strings.Join(os.Args[1:], " ") != "/S /UPDATE" {
+				os.Exit(2)
+			}
+			if os.WriteFile("installed.ok", []byte("installed"), 0600) != nil {
+				os.Exit(3)
+			}
+			os.Exit(0)
+		case "sbp-app.exe":
+			_ = os.WriteFile("started.app", []byte("started"), 0600)
+			if ack := os.Getenv("SBP_UPDATE_ACK"); ack != "" {
+				_ = os.WriteFile(ack, []byte("ready"), 0600)
+			}
+			os.Exit(0)
+		default:
+			trustedKey = key
+			main()
+			os.Exit(0)
+		}
+	}
+	os.Exit(m.Run())
+}
+
+func TestInstallOnExitAndRestart(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows updater subprocesses")
+	}
+	pub, secret, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next, err := os.ReadFile(os.Args[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []string{"portable-zip", "nsis"} {
+		for _, noRestart := range []bool{false, true} {
+			t.Run(kind+"/exit="+strconv.FormatBool(noRestart), func(t *testing.T) {
+				must := func(err error) {
+					t.Helper()
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+				dir := t.TempDir()
+				app := filepath.Join(dir, "client", "sbp-app.exe")
+				must(os.Mkdir(filepath.Dir(app), 0700))
+				pkg := filepath.Join(dir, "verified.package")
+				target := "windows-x86_64"
+				config := filepath.Join(filepath.Dir(app), "sbp-app.json")
+				if kind == "portable-zip" {
+					target += "-portable"
+					must(os.WriteFile(app, []byte("previous"), 0600))
+					must(os.WriteFile(config, []byte("my settings"), 0600))
+					file, err := os.Create(pkg)
+					must(err)
+					z := zip.NewWriter(file)
+					entry, err := z.CreateHeader(&zip.FileHeader{Name: "sbp-app.exe", Method: zip.Store})
+					must(err)
+					_, err = entry.Write(next)
+					must(err)
+					must(z.Close())
+					must(file.Close())
+				} else {
+					must(os.WriteFile(app, next, 0600))
+					must(os.WriteFile(pkg, next, 0600))
+				}
+				hash, size, err := digest(pkg)
+				must(err)
+				r := release{
+					Schema: "sbp.app.release.v1", Version: "1.0.0", Channel: "stable",
+					Sequence: 4, Expires: time.Now().Add(time.Hour).Unix(),
+					Artifacts: map[string]artifact{
+						target: {Filename: "verified.package", Size: size, SHA256: hash, Kind: kind},
+					},
+				}
+				payload, err := json.Marshal(r)
+				must(err)
+				e, err := json.Marshal(envelope{
+					KeyID: "sbp-app-2026", Payload: base64.StdEncoding.EncodeToString(payload),
+					Signature: base64.StdEncoding.EncodeToString(ed25519.Sign(secret, payload)),
+				})
+				must(err)
+				manifest := filepath.Join(dir, "release.signed.json")
+				must(os.WriteFile(manifest, e, 0600))
+				parent := exec.Command(os.Args[0], "-test.run=^$")
+				must(parent.Run())
+				cmd := exec.Command(os.Args[0], "--manifest", manifest, "--package", pkg,
+					"--executable", app, "--parent", strconv.Itoa(parent.Process.Pid),
+					"--target", target, "--sequence", "4", "--no-restart="+strconv.FormatBool(noRestart))
+				cmd.Dir = dir
+				cmd.Env = append(os.Environ(), "SBP_TEST_UPDATE_KEY="+base64.StdEncoding.EncodeToString(pub))
+				out, err := cmd.CombinedOutput()
+				if err != nil {
+					t.Fatalf("helper failed: %v %s", err, out)
+				}
+				if kind == "portable-zip" {
+					settings, err := os.ReadFile(config)
+					must(err)
+					files, err := os.ReadDir(filepath.Dir(app))
+					must(err)
+					if len(files) != 2 || string(settings) != "my settings" {
+						t.Fatal("portable files changed")
+					}
+					if noRestart {
+						previous, err := os.ReadFile(filepath.Join(dir, "previous-portable.exe"))
+						must(err)
+						if string(previous) != "previous" {
+							t.Fatal("missing recovery launcher")
+						}
+					}
+				} else {
+					_, err = os.Stat(filepath.Join(dir, "installed.ok"))
+					must(err)
+				}
+				_, err = os.Stat(filepath.Join(dir, "started.app"))
+				if noRestart {
+					if !os.IsNotExist(err) {
+						t.Fatal("application restarted on exit")
+					}
+					result, err := os.ReadFile(filepath.Join(dir, "update-result.json"))
+					must(err)
+					var pending map[string]string
+					must(json.Unmarshal(result, &pending))
+					if pending["pending_version"] != r.Version {
+						t.Fatal("missing startup receipt")
+					}
+					if kind == "portable-zip" {
+						current, _, err := digest(app)
+						must(err)
+						if pending["launcher_sha256"] != current {
+							t.Fatal("incorrect installed launcher digest")
+						}
+					}
+				} else {
+					// The installed app is started asynchronously after NSIS exits.
+					for deadline := time.Now().Add(3 * time.Second); os.IsNotExist(err) && time.Now().Before(deadline); {
+						time.Sleep(20 * time.Millisecond)
+						_, err = os.Stat(filepath.Join(dir, "started.app"))
+					}
+					must(err)
+				}
+			})
+		}
+	}
+}
 
 func TestParentAlreadyExited(t *testing.T) {
 	if runtime.GOOS != "windows" {

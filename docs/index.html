@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#161816">
+    <meta name="description" content="Скачать SBP App для Windows x64. Установщик, portable-версия и короткая инструкция по подключению.">
+    <meta name="referrer" content="no-referrer">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src https://raw.githubusercontent.com; base-uri 'none'; form-action 'none'">
+    <title>SBP App | Скачать VPN-клиент для Windows</title>
+    <link rel="icon" href="sbp-icon.svg" type="image/svg+xml">
+    <link rel="stylesheet" href="site.css">
+    <script defer src="import.js"></script>
+    <script defer src="release.js"></script>
+  </head>
+  <body>
+    <header>
+      <div class="wrap bar">
+        <div class="brand"><img src="sbp-icon.svg" alt="" width="34" height="34">SBP App</div>
+        <nav aria-label="Ссылки">
+          <a href="#start">Как подключиться</a>
+          <a href="https://github.com/silenceremember/sbp-app">
+            GitHub
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 18 18 6M6 6h12v12"/></svg>
+          </a>
+        </nav>
+      </div>
+    </header>
+    <main>
+      <section id="share-tool" hidden aria-labelledby="share-title">
+        <div class="wrap share">
+          <h2 id="share-title">Ссылка для Telegram</h2>
+          <p>Вставьте HTTPS-ссылку на подписку устройства. Отправьте результат только владельцу устройства. Любой, у кого есть ссылка, получит доступ к подписке.</p>
+          <div class="share-controls">
+            <input id="source" type="password" maxlength="8192" autocomplete="off" autocapitalize="off" spellcheck="false"
+              data-lpignore="true" data-1p-ignore data-bwignore
+              placeholder="HTTPS-ссылка на подписку" aria-label="HTTPS-ссылка на подписку" aria-describedby="share-result">
+            <button type="button" class="button primary" id="copy" disabled>Скопировать ссылку для Telegram</button>
+          </div>
+          <p id="share-result" role="status">Ссылка создаётся в браузере. Страница не отправляет её на сервер.</p>
+        </div>
+      </section>
+      <section id="subscription" hidden aria-labelledby="origin">
+        <div class="wrap import">
+          <div>
+            <h2 id="origin" dir="ltr"></h2>
+            <p id="instructions">Откройте ссылку и подтвердите добавление подписки в приложении. Если оно ещё не установлено, скачайте установщик ниже.</p>
+            <p>В Portable скопируйте личную ссылку из чата и нажмите <kbd>Ctrl</kbd>&nbsp;+&nbsp;<kbd>V</kbd> в «Профилях».</p>
+          </div>
+          <button type="button" class="button primary" id="open" hidden>Открыть в SBP App</button>
+        </div>
+      </section>
+      <section class="intro" aria-labelledby="heading">
+        <div class="wrap hero">
+          <div class="copy">
+            <h1 id="heading">VPN-клиент<br>для Windows</h1>
+            <p>Подписки и личные профили в одном окне. Подключайте VPN для всего устройства или включайте системный прокси.</p>
+            <div class="downloads">
+              <a class="button primary" id="setup" href="https://github.com/silenceremember/sbp-app/releases/download/v0.3.0-beta.7/SBP-App-0.3.0-beta.7-windows-x64-setup.exe">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4"/></svg>
+                Скачать установщик
+              </a>
+              <a class="button" id="portable" href="https://github.com/silenceremember/sbp-app/releases/download/v0.3.0-beta.7/SBP-App-0.3.0-beta.7-windows-x64-portable.zip">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h18v5H3zM5 9v11h14V9M10 13h4"/></svg>
+                Portable ZIP
+              </a>
+            </div>
+            <div class="meta">Windows x64 <a id="version" href="https://github.com/silenceremember/sbp-app/releases/tag/v0.3.0-beta.7">0.3.0-beta.7</a></div>
+          </div>
+          <div class="preview">
+            <a href="sbp-app.png" aria-label="Увеличить снимок интерфейса SBP App">
+              <img src="sbp-app.png" alt="В окне профилей SBP App выбраны сервер в Софии и протокол XHTTP" width="1960" height="970">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5m6 0h5v5M4 15v5h5m6 0h5v-5"/></svg>
+            </a>
+          </div>
+        </div>
+      </section>
+      <section id="start" class="wrap start" aria-labelledby="guide">
+        <h2 id="guide">Первое подключение</h2>
+        <ol>
+          <li>
+            <h3>Откройте SBP App</h3>
+            <p>Запустите установщик. Если скачали Portable, распакуйте архив в отдельную папку и откройте <code>sbp-app.exe</code>.</p>
+          </li>
+          <li>
+            <h3>Добавьте подписку</h3>
+            <p>Скопируйте личную ссылку от провайдера и нажмите <kbd>Ctrl</kbd>&nbsp;+&nbsp;<kbd>V</kbd> в «Профилях». Подтвердите добавление. Для отдельного файла выберите «Импортировать профиль».</p>
+          </li>
+          <li>
+            <h3>Нажмите «Подключить»</h3>
+            <p>При первом запуске выбран системный прокси. Для всех приложений выберите «VPN устройства» и разрешите Windows создать сетевой интерфейс.</p>
+          </li>
+        </ol>
+      </section>
+      <section class="wrap help" aria-label="Помощь">
+        <details>
+          <summary>Чем Portable отличается от установщика?</summary>
+          <p>Установщик регистрирует ссылки <code>sbp://</code> в Windows. В установленной версии Windows защищает данные подключений в вашей учётной записи. В Portable вставляйте обычную HTTPS-ссылку. Данные хранятся без шифрования в файле <code>sbp-app.json</code> рядом с программой. Не отправляйте этот файл другим людям.</p>
+        </details>
+        <details>
+          <summary>Где взять подписку?</summary>
+          <p>Попросите у своего VPN-провайдера ссылку для этого устройства или конфигурацию сервера. SBP App не выдаёт доступ к серверам. Если появится запрос на доверие к панели, сверьте её адрес с провайдером.</p>
+        </details>
+        <details>
+          <summary>Как обновить приложение?</summary>
+          <p>Обе версии загружают обновления в фоне. Когда появится кнопка «Обновить и перезапустить», нажмите её. В разделе «Настройки» → «Обновления» можно включить установку при выходе. VPN-подписка для этого не нужна.</p>
+        </details>
+      </section>
+    </main>
+    <footer class="wrap">
+      <a href="https://github.com/silenceremember/sbp-app/releases">Все версии</a>
+      <a href="https://github.com/silenceremember/sbp-app/issues">Сообщить об ошибке</a>
+    </footer>
+  </body>
+</html>

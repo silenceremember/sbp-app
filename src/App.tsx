@@ -21,6 +21,9 @@ import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { ProfileActions, type ContextTarget } from "./ProfileActions";
 import { type TestKind, type TestResults } from "./api";
 import { SubscriptionAdd, useSubscriptionTrust } from "./Subscriptions";
+import { useSubscriptionLink } from "./useSubscriptionLink";
+import { subscriptionTarget } from "./subscriptionLink";
+import { UpdateAction, UpdateProvider } from "./Updates";
 import { WindowBar, ConnectionLog, useDemoTaskbar } from "./WindowChrome";
 import { ConnectionRows, ServerProtocols } from "./ConnectionRows";
 import { connectionSections, matchingProtocol, profileGroup, protocolLabels } from "./connections";
@@ -162,7 +165,7 @@ function AppWindow() {
   const [testResults, setTestResults] = useState<TestResults>({});
   const [modal, setModal] = useState<"import" | "delete" | null>(null);
   const [importText, setImportText] = useState("");
-  const importingSubscription = /^https?:\/\/[^\s]+$/i.test(importText.trim());
+  const importingSubscription = /^(?:https?|sbp):\/\/[^\s]+$/i.test(importText.trim());
   const [importGroup, setImportGroup] = useState("Без группы");
   const [editor, setEditor] = useState<ProfileDraft | null>(null);
   const [settings, setSettings] = useState<Settings | null>(null);
@@ -185,6 +188,12 @@ function AppWindow() {
     if (!busy) setModal(null);
   });
   const fileInput = useRef<HTMLInputElement>(null);
+  useSubscriptionLink(!!library, busy || !!subscriptionDialog || !!editor || !!modal || !!subscriptionImport.trustDialog,
+    (url) => {
+      setPage("profiles");
+      setContext(null);
+      setSubscriptionDialog({ url });
+    });
   useEffect(() => {
     try {
       const mode = localStorage.getItem("sbp.last-automatic-mode");
@@ -549,8 +558,12 @@ function AppWindow() {
       setEditor(await call<ProfileDraft>("get_profile", { id: profile.id }));
     });
   const reviewImport = (text: string) => {
-    if (/^https?:\/\/[^\s]+$/i.test(text.trim())) {
-      setSubscriptionDialog({ url: text.trim() });
+    if (/^(?:https?|sbp):\/\/[^\s]+$/i.test(text.trim())) {
+      try {
+        setSubscriptionDialog({ url: subscriptionTarget(text) });
+      } catch (error) {
+        journal.error(error);
+      }
       return;
     }
     subscriptionImport.clearError();
@@ -576,6 +589,7 @@ function AppWindow() {
   };
 
   return (
+    <UpdateProvider dirty={dirtySettings}>
     <div className="app">
       <WindowBar
         navigation={
@@ -599,6 +613,7 @@ function AppWindow() {
               <Settings2 size={18} />
               <span>Настройки</span>
             </button>
+            <UpdateAction compact busy={busy || !library || connecting} task={task} />
           </nav>
         }
         onError={journal.error}
@@ -1357,5 +1372,6 @@ function AppWindow() {
       )}
       {subscriptionImport.trustDialog}
     </div>
+    </UpdateProvider>
   );
 }

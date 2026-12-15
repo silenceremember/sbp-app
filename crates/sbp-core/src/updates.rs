@@ -36,12 +36,14 @@ pub struct Release {
 pub struct Preferences {
     pub automatic: bool,
     pub download_automatically: bool,
+    pub install_on_exit: bool,
 }
 impl Default for Preferences {
     fn default() -> Self {
         Self {
             automatic: true,
             download_automatically: true,
+            install_on_exit: false,
         }
     }
 }
@@ -143,6 +145,22 @@ pub fn is_newer(candidate: &str, installed: &str) -> Result<bool, &'static str> 
 mod tests {
     use super::*;
     use ring::signature::{Ed25519KeyPair, KeyPair};
+
+    #[test]
+    fn installing_on_exit_requires_an_explicit_opt_in() {
+        let mut preferences: Preferences =
+            serde_json::from_str(r#"{"automatic":false,"download_automatically":true}"#).unwrap();
+        assert!(!preferences.automatic);
+        assert!(!preferences.install_on_exit);
+        preferences.install_on_exit = true;
+        let saved = serde_json::to_vec(&preferences).unwrap();
+        assert!(
+            serde_json::from_slice::<Preferences>(&saved)
+                .unwrap()
+                .install_on_exit
+        );
+    }
+
     #[test]
     fn signed_updates_reject_tampering_rollback_expiry_and_traversal() {
         let pair = Ed25519KeyPair::from_seed_unchecked(&[17; 32]).unwrap();
