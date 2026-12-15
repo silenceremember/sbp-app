@@ -197,7 +197,7 @@ fn normalize_pin(value: &str) -> Result<String, &'static str> {
 
 fn subscription_input<'a, 's>(
     input: &'a str,
-    manual: &str,
+    confirmed: &str,
     subscriptions: &'s [SavedSubscription],
 ) -> Result<(&'a str, String, Option<&'s SavedSubscription>), &'static str> {
     let input = input.trim();
@@ -209,9 +209,24 @@ fn subscription_input<'a, 's>(
         Ok(source) => source,
         Err(error) if fragment.is_some() => return Err(error),
         Err(_) => {
-            // External subscriptions keep their own validation and trust settings.
+            // External subscriptions use ordinary HTTPS or a provider-supplied
+            // pin for this exact URL. Never share panel pins or probe them.
             let existing = subscriptions.iter().find(|s| s.url == url);
-            return Ok((url, manual.to_owned(), existing));
+            let previous = existing
+                .map(|s| s.certificate_sha256.trim())
+                .filter(|pin| !pin.is_empty())
+                .map(normalize_pin)
+                .transpose()?;
+            let pin = if confirmed.trim().is_empty() {
+                previous.unwrap_or_default()
+            } else {
+                let pin = normalize_pin(confirmed.trim())?;
+                if previous.is_some_and(|known| known != pin) {
+                    return Err("subscription_certificate_mismatch");
+                }
+                pin
+            };
+            return Ok((url, pin, existing));
         }
     };
     let linked = fragment
@@ -222,9 +237,9 @@ fn subscription_input<'a, 's>(
             )
         })
         .transpose()?;
-    let manual = manual.trim();
-    let explicit = (!manual.is_empty())
-        .then(|| normalize_pin(manual))
+    let confirmed = confirmed.trim();
+    let explicit = (!confirmed.is_empty())
+        .then(|| normalize_pin(confirmed))
         .transpose()?;
     let origin = source.manifest_url().origin();
     let mut existing = None;
@@ -256,19 +271,63 @@ fn subscription_input<'a, 's>(
         .filter(|pin| !pin.is_empty())
         .map(normalize_pin)
         .transpose()?;
-    if let Some(pin) = &linked {
-        if explicit.as_ref().is_some_and(|p| p != pin)
-            || previous.as_ref().is_some_and(|p| p != pin)
-        {
-            return Err("subscription_certificate_mismatch");
-        }
+    // Re-check the saved pin under the operation lock on confirmation, even
+    // if trust changed in the interval while the dialog was open.
+    let known = previous.or(shared.filter(|_| !ambiguous));
+    if linked
+        .as_ref()
+        .zip(explicit.as_ref())
+        .is_some_and(|(a, b)| a != b)
+        || known
+            .as_ref()
+            .zip(linked.as_ref().or(explicit.as_ref()))
+            .is_some_and(|(a, b)| a != b)
+    {
+        return Err("subscription_certificate_mismatch");
     }
-    let pin = explicit
-        .or(linked)
-        .or(previous)
-        .or(shared.filter(|_| !ambiguous))
-        .unwrap_or_default();
+    let pin = known.or(linked).or(explicit).unwrap_or_default();
     Ok((url, pin, existing))
+}
+
+fn probe_source(
+    input: &str,
+    subscriptions: &[SavedSubscription],
+) -> Result<SubscriptionSource, &'static str> {
+    let source = SubscriptionSource::parse(input.trim())?;
+    let origin = source.manifest_url().origin();
+    if subscriptions.iter().any(|saved| {
+        !saved.certificate_sha256.is_empty()
+            && SubscriptionSource::parse(&saved.url)
+                .is_ok_and(|other| other.manifest_url().origin() == origin)
+    }) {
+        return Err("subscription_certificate_mismatch");
+    }
+    Ok(source)
+}
+
+#[derive(serde::Serialize)]
+pub struct PanelCertificate {
+    origin: String,
+    pin: String,
+}
+
+#[tauri::command]
+pub async fn probe_subscription_certificate(
+    url: String,
+    state: State<'_, AppState>,
+) -> Result<PanelCertificate, String> {
+    let source = {
+        let guard = state.store.lock().map_err(|_| "state_unavailable")?;
+        let saved = &guard
+            .as_ref()
+            .ok_or("settings_loading")?
+            .library
+            .subscriptions;
+        probe_source(&url, saved)?
+    };
+    let origin = source.manifest_url().origin().ascii_serialization();
+    let pin = sbp_runtime::subscriptions::probe_panel_certificate(&source).await?;
+    Ok(PanelCertificate { origin, pin })
 }
 
 #[tauri::command]
@@ -557,6 +616,64 @@ mod tests {
         }
         let external = format!("https://example.test/list#sha256={pin}");
         assert!(subscription_input(&external, "", &saved).is_err());
+    }
+
+    #[test]
+    fn probe_is_only_for_an_unpinned_panel_and_approval_cannot_override_trust() {
+        let pin = "12".repeat(32);
+        let other = "34".repeat(32);
+        let url = saved_sbp("example.test:7443", "a", "").url;
+        let source = probe_source(&url, &[]).unwrap();
+        assert_eq!(
+            source.manifest_url().origin().ascii_serialization(),
+            "https://example.test:7443"
+        );
+        assert_eq!(subscription_input(&url, &pin, &[]).unwrap().1, pin);
+        for invalid in [
+            format!("{url}#sha256={pin}"),
+            format!("{url}#sha256=invalid"),
+            format!("{url}?token=private"),
+            url.replace("https://", "http://"),
+            "https://example.test/other".into(),
+        ] {
+            assert!(probe_source(&invalid, &[]).is_err());
+        }
+        let external_url = "https://example.test/other";
+        assert_eq!(subscription_input(external_url, &pin, &[]).unwrap().1, pin);
+        let mut external = saved_sbp("example.test", "a", &other);
+        external.url = external_url.into();
+        let saved = [external];
+        assert_eq!(
+            subscription_input(external_url, "", &saved).unwrap().1,
+            other
+        );
+        assert_eq!(
+            subscription_input(external_url, &pin, &saved).err(),
+            Some("subscription_certificate_mismatch")
+        );
+        assert!(
+            subscription_input("https://example.test/other2", "", &saved)
+                .unwrap()
+                .1
+                .is_empty()
+        );
+        for token in ["a", "b"] {
+            let saved = [saved_sbp("example.test:7443", token, &other)];
+            assert_eq!(
+                probe_source(&url, &saved).err(),
+                Some("subscription_certificate_mismatch")
+            );
+            assert_eq!(
+                subscription_input(&url, &pin, &saved).err(),
+                Some("subscription_certificate_mismatch")
+            );
+            assert_eq!(
+                subscription_input(&format!("{url}#sha256={pin}"), "", &saved).err(),
+                Some("subscription_certificate_mismatch")
+            );
+            assert_eq!(subscription_input(&url, "", &saved).unwrap().1, other);
+        }
+        assert!(probe_source(&url, &[saved_sbp("example.test", "a", &other)]).is_ok());
     }
 
     #[test]

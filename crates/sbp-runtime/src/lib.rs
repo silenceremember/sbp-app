@@ -5,6 +5,10 @@ pub use profile_tests::TestResult;
 mod proxy;
 mod routing;
 pub mod subscriptions;
+mod traffic;
+#[cfg(test)]
+mod traffic_live;
+pub use traffic::TrafficEvent;
 #[cfg(windows)]
 mod system_proxy;
 #[cfg(windows)]
@@ -97,7 +101,7 @@ struct Session {
     worker: Option<JoinHandle<()>>,
     listener: JoinHandle<()>,
     lan_listener: Option<JoinHandle<()>>,
-    endpoint: watch::Sender<Option<Endpoint>>,
+    endpoint: watch::Sender<Option<proxy::Backend>>,
     #[cfg(windows)]
     vpn: Option<Arc<windows_tun::Control>>,
     #[cfg(not(windows))]
@@ -163,6 +167,7 @@ impl Drop for Session {
 }
 
 pub struct Runtime {
+    traffic: traffic::Journal,
     monitor: Arc<RwLock<Option<connections::Controller>>>,
     root: RwLock<PathBuf>,
     operation: Arc<Mutex<Option<Session>>>,
@@ -278,6 +283,7 @@ fn session_targets(
 impl Runtime {
     pub fn new(engine_directory: PathBuf) -> Self {
         Self {
+            traffic: traffic::Journal::default(),
             monitor: Arc::new(RwLock::new(None)),
             root: RwLock::new(engine_directory),
             operation: Arc::new(Mutex::new(None)),
@@ -316,6 +322,12 @@ impl Runtime {
     pub fn clear_statistics(&self) {
         self.counters.sent.store(0, Ordering::Relaxed);
         self.counters.received.store(0, Ordering::Relaxed);
+    }
+    pub fn traffic_events(&self, after: u64) -> Vec<TrafficEvent> {
+        self.traffic.events(after)
+    }
+    pub fn clear_traffic_events(&self) {
+        self.traffic.clear();
     }
     pub async fn connections(&self) -> Result<Vec<connections::Connection>, &'static str> {
         let c = self.monitor.read().await.clone();
@@ -521,7 +533,7 @@ impl Runtime {
         let reserved_proxy =
             reserve_proxy(&mut settings, previous_port, previous_lan, lan_port).await?;
         if requested_port != settings.proxy_port {
-            Details::connection(&settings).warn("proxy_port_changed");
+            Details::port_changed(&settings, requested_port).warn("proxy_port_changed");
         }
         let mut inherited_vpn = None;
         let mut inherited_monitor = None;
@@ -617,6 +629,8 @@ impl Runtime {
                 .await?;
             target_sessions.push(runtime);
         }
+        let traffic = (routing::needed(&settings) && settings.advanced.network.log_level != "none")
+            .then(|| self.traffic.clone());
         let lan_listener = lan_listener.map(|listener| {
             tokio::spawn(proxy::serve(
                 listener,
@@ -627,6 +641,7 @@ impl Runtime {
                     password: settings.advanced.network.lan_password.clone(),
                 }),
                 false,
+                traffic.clone(),
             ))
         });
         let listener = tokio::spawn(proxy::serve(
@@ -635,6 +650,7 @@ impl Runtime {
             self.counters.clone(),
             None,
             vpn.is_some() || bootstrap.is_some(),
+            traffic,
         ));
         *self.status.write().await = Status {
             session_active: true,
@@ -714,6 +730,7 @@ impl Runtime {
 
 struct EngineSession {
     controller: Option<connections::Controller>,
+    registry: Option<traffic::Registry>,
     #[cfg(windows)]
     _job: windows_job::Job,
     child: Child,
@@ -790,7 +807,7 @@ struct ConnectionWorker {
     #[cfg(windows)]
     proxy_failure: tokio::sync::mpsc::Sender<&'static str>,
     operation: std::sync::Weak<Mutex<Option<Session>>>,
-    endpoint: watch::Sender<Option<Endpoint>>,
+    endpoint: watch::Sender<Option<proxy::Backend>>,
     status: Arc<RwLock<Status>>,
     monitor: Arc<RwLock<Option<connections::Controller>>>,
 }
@@ -1029,7 +1046,10 @@ async fn connection_loop(
                         // Only the private authenticated endpoint is used to
                         // probe. Let applications in once HTTPS actually works,
                         // so queued DNS cannot saturate a room during startup.
-                        endpoint.send_replace(Some(engine.endpoint.clone()));
+                        endpoint.send_replace(Some(proxy::Backend {
+                            endpoint: engine.endpoint.clone(),
+                            registry: engine.registry.clone(),
+                        }));
                         // Leave Windows on its existing proxy while the first
                         // usable transport is still being selected.
                         #[cfg(windows)]
@@ -1517,8 +1537,20 @@ async fn start_leaf(
         return Err("engine_not_installed");
     }
     let mut config = engine_config(profile, settings, &endpoint)?;
+    let mut router = None;
     if let Some(c) = &controller {
         config["experimental"] = c.config();
+        // Only our generated proxy router emits local route decisions to a
+        // private pipe. Transport engines retain their configured verbosity.
+        if settings.advanced.network.log_level != "none" {
+            // Rejected routes have no outbound, just a debug-level match.
+            let rejects = config["route"]["rules"]
+                .as_array()
+                .is_some_and(|rules| rules.iter().any(|rule| rule["action"] == "reject"));
+            let debug = rejects || settings.advanced.network.log_level == "debug";
+            config["log"] = json!({"level":if debug {"debug"} else {"info"},"timestamp":false,"output":"stderr"});
+            router = Some(traffic::Router::new(c.labels.clone(), profile.id.clone()));
+        }
     }
     if let Some(upstream) = upstream {
         if profile.protocol == "custom" {
@@ -1576,6 +1608,9 @@ async fn start_leaf(
         }
         Engine::SingBox => {
             command.args(["run", "-c", "stdin"]);
+            if router.is_some() {
+                command.arg("--disable-color");
+            }
         }
         _ => {}
     }
@@ -1603,7 +1638,12 @@ async fn start_leaf(
         child.stdin.take();
     }
     let stderr = child.stderr.take().ok_or("engine_stdout_failed")?;
-    let stderr_reader = tokio::spawn(diagnostics::read_errors(stderr, filename.to_owned()));
+    let registry = router.as_ref().map(|r| r.registry.clone());
+    let stderr_reader = tokio::spawn(diagnostics::read_engine_errors(
+        stderr,
+        filename.to_owned(),
+        router,
+    ));
     let stdout = child.stdout.take().ok_or("engine_stdout_failed")?;
     let metrics = Arc::new(RwLock::new(std::collections::BTreeMap::new()));
     let output_metrics = metrics.clone();
@@ -1652,6 +1692,7 @@ async fn start_leaf(
     });
     Ok(EngineSession {
         controller,
+        registry,
         #[cfg(windows)]
         _job: job,
         children: Vec::new(),

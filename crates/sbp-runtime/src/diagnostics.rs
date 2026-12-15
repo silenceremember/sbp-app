@@ -110,6 +110,8 @@ pub struct Details {
     #[serde(skip_serializing_if = "Option::is_none")]
     port: Option<u16>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    requested_port: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     mode: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     elapsed_ms: Option<u64>,
@@ -128,6 +130,12 @@ impl Details {
                 "proxy"
             }),
             ..Default::default()
+        }
+    }
+    pub(crate) fn port_changed(settings: &sbp_core::storage::Settings, requested_port: u16) -> Self {
+        Self {
+            requested_port: Some(requested_port),
+            ..Self::connection(settings)
         }
     }
     pub(crate) fn engine(profile: &sbp_core::profiles::Profile) -> Self {
@@ -307,7 +315,25 @@ pub fn events(after: u64) -> Vec<EngineEvent> {
         .cloned()
         .collect()
 }
-pub async fn read_errors<R: tokio::io::AsyncRead + Unpin>(mut stream: R, engine: String) {
+pub async fn read_errors<R: tokio::io::AsyncRead + Unpin>(stream: R, engine: String) {
+    read_engine_errors(stream, engine, None).await
+}
+pub(super) async fn read_engine_errors<R: tokio::io::AsyncRead + Unpin>(
+    mut stream: R,
+    engine: String,
+    mut router: Option<crate::traffic::Router>,
+) {
+    let mut process = |line: &[u8]| {
+        let line = String::from_utf8_lossy(line);
+        if let Some(router) = &mut router {
+            let line = line.trim_end_matches('\r');
+            router.observe(line);
+            if line.starts_with("INFO[") || line.starts_with("DEBUG[") {
+                return;
+            }
+        }
+        record(&engine, &line);
+    };
     let mut chunk = [0; 4096];
     let mut line = Vec::new();
     loop {
@@ -319,7 +345,7 @@ pub async fn read_errors<R: tokio::io::AsyncRead + Unpin>(mut stream: R, engine:
         }
         for b in &chunk[..size] {
             if *b == b'\n' {
-                record(&engine, &String::from_utf8_lossy(&line));
+                process(&line);
                 line.clear();
             } else if line.len() < 8192 {
                 line.push(*b);
@@ -327,7 +353,7 @@ pub async fn read_errors<R: tokio::io::AsyncRead + Unpin>(mut stream: R, engine:
         }
     }
     if !line.is_empty() {
-        record(&engine, &String::from_utf8_lossy(&line));
+        process(&line);
     }
 }
 

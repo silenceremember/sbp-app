@@ -20,7 +20,7 @@ import { useProfileSelection } from "./useProfileSelection";
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { ProfileActions, type ContextTarget } from "./ProfileActions";
 import { type TestKind, type TestResults } from "./api";
-import { SubscriptionAdd } from "./Subscriptions";
+import { SubscriptionAdd, useSubscriptionTrust } from "./Subscriptions";
 import { WindowBar, ConnectionLog, useDemoTaskbar } from "./WindowChrome";
 import { ConnectionRows, ServerProtocols } from "./ConnectionRows";
 import { connectionSections, matchingProtocol, profileGroup, protocolLabels } from "./connections";
@@ -86,9 +86,7 @@ export function App() {
 function AppWindow() {
   const journal = useJournal();
   const [library, setLibrary] = useState<Library | null>(null);
-  const [subscriptionDialog, setSubscriptionDialog] = useState<
-    "sbp" | "external" | null
-  >(null);
+  const [subscriptionDialog, setSubscriptionDialog] = useState<{ url: string } | null>(null);
   const [page, setPage] = useState<Page>("profiles");
   const [query, setQuery] = useState("");
   const [collapsed, setCollapsed] = useState<Set<string>>(() => {
@@ -164,8 +162,7 @@ function AppWindow() {
   const [testResults, setTestResults] = useState<TestResults>({});
   const [modal, setModal] = useState<"import" | "delete" | null>(null);
   const [importText, setImportText] = useState("");
-  const [importPin, setImportPin] = useState("");
-  const importingSubscription = /^https:\/\/[^\s]+$/.test(importText.trim());
+  const importingSubscription = /^https?:\/\/[^\s]+$/i.test(importText.trim());
   const [importGroup, setImportGroup] = useState("Без группы");
   const [editor, setEditor] = useState<ProfileDraft | null>(null);
   const [settings, setSettings] = useState<Settings | null>(null);
@@ -179,7 +176,14 @@ function AppWindow() {
   const [runtime, setRuntime] = useState<Runtime>(offline);
   const [busy, setBusy] = useState(false);
   const [startupFailed, setStartupFailed] = useState(false);
-  const dialogRef = useDialogFocus(!!modal, () => { if (!busy) setModal(null); });
+  const subscriptionImport = useSubscriptionTrust(task, (value) => {
+    accept(value);
+    setImportText("");
+    setModal(null);
+  });
+  const dialogRef = useDialogFocus(!!modal && !subscriptionImport.trustDialog, () => {
+    if (!busy) setModal(null);
+  });
   const fileInput = useRef<HTMLInputElement>(null);
   useEffect(() => {
     try {
@@ -545,22 +549,26 @@ function AppWindow() {
       setEditor(await call<ProfileDraft>("get_profile", { id: profile.id }));
     });
   const reviewImport = (text: string) => {
+    if (/^https?:\/\/[^\s]+$/i.test(text.trim())) {
+      setSubscriptionDialog({ url: text.trim() });
+      return;
+    }
+    subscriptionImport.clearError();
     setImportText(text);
     setImportGroup("Без группы");
     setModal("import");
   };
   const onImport = (event: FormEvent) => {
     event.preventDefault();
+    if (importingSubscription) {
+      void subscriptionImport.addSubscription(importText);
+      return;
+    }
     void task(async () => {
-      const value = importingSubscription
-        ? await call<Library>("add_subscription", {
-            url: importText.trim(),
-            pin: importPin,
-          })
-        : await call<Library>("import_profiles", {
-            text: importText,
-            group: importGroup,
-          });
+      const value = await call<Library>("import_profiles", {
+        text: importText,
+        group: importGroup,
+      });
       accept(value);
       setImportText("");
       setModal(null);
@@ -661,7 +669,7 @@ function AppWindow() {
                     />
                   </div>
                   <ConfigurationMenu
-                    onSubscription={setSubscriptionDialog}
+                    onSubscription={() => setSubscriptionDialog({ url: "" })}
                     disabled={
                       busy || !!modal || !!editor || !!subscriptionDialog
                     }
@@ -675,7 +683,7 @@ function AppWindow() {
                     library={library}
                     visible={visibleProfiles}
                     selected={highlighted || selected}
-                    addSubscription={setSubscriptionDialog}
+                    addSubscription={() => setSubscriptionDialog({ url: "" })}
                     importProfiles={reviewImport}
                     checked={checked}
                     setChecked={setChecked}
@@ -823,7 +831,22 @@ function AppWindow() {
                       </tr>
                     </thead>
                     <tbody>
-                      <ConnectionRows
+                      {!library.profiles.length && !library.subscriptions.length && !query ? (
+                        <tr>
+                          <td colSpan={9}>
+                            <div className="start-profiles">
+                              <button className="button primary" disabled={busy}
+                                onClick={() => setSubscriptionDialog({ url: "" })}>
+                                <Plus size={14} /> Добавить подписку
+                              </button>
+                              <button className="button" disabled={busy}
+                                onClick={() => reviewImport("")}>
+                                <FileUp size={14} /> Импортировать профиль
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      ) : <ConnectionRows
                         sections={sections}
                         collapsed={collapsed}
                         toggle={toggleSection}
@@ -960,7 +983,7 @@ function AppWindow() {
                             </td>
                           </tr>
                         )}
-                      />
+                      />}
                     </tbody>
                   </table>
                   {profiles.length === 0 && !!query && (
@@ -1004,6 +1027,7 @@ function AppWindow() {
           </>
         )}
         <ConnectionLog
+          labels={labels}
           library={library}
           onSaved={accept}
           runtime={runtime}
@@ -1108,7 +1132,7 @@ function AppWindow() {
               <small className="connection-endpoints" title="HTTP и SOCKS5. LAN использует отдельный порт с логином и паролем.">
                 {connectionMode(settings) === "manual" && <span>Локальный прокси</span>}
                 {settings?.advanced?.routing_mode === "direct" && <span>Трафик напрямую</span>}
-                <span>127.0.0.1:{runtime.port ?? settings?.proxy_port}</span>
+                <span>127.0.0.1:{runtime.port ?? library.settings.proxy_port}</span>
                 <span>{runtime.lan_port ? `LAN :${runtime.lan_port}` : "LAN выкл."}</span>
               </small>
             </div>
@@ -1162,7 +1186,7 @@ function AppWindow() {
       </main>
       {subscriptionDialog && (
         <SubscriptionAdd
-          kind={subscriptionDialog}
+          initialUrl={subscriptionDialog.url}
           close={() => setSubscriptionDialog(null)}
           accept={accept}
           task={task}
@@ -1186,6 +1210,7 @@ function AppWindow() {
       {modal && (
         <div
           className="modal-backdrop"
+          style={subscriptionImport.trustDialog ? { display: "none" } : undefined}
           onClick={(e) => {
             if (e.target === e.currentTarget && !busy) setModal(null);
           }}
@@ -1232,21 +1257,19 @@ function AppWindow() {
                     autoFocus
                     rows={9}
                     value={importText}
-                    onChange={(e) => setImportText(e.target.value)}
+                    onChange={(e) => {
+                      subscriptionImport.clearError();
+                      setImportText(e.target.value);
+                    }}
                     placeholder="vless://…&#10;vmess://…&#10;&#10;или конфигурация [Interface] / JSON / Clash YAML"
                     required
                     spellCheck={false}
                   />
                 </label>
-                {importingSubscription && (
-                  <label>
-                    SHA-256 сертификата (если самоподписанный)
-                    <input
-                      autoComplete="off"
-                      value={importPin}
-                      onChange={(e) => setImportPin(e.target.value)}
-                    />
-                  </label>
+                {importingSubscription && subscriptionImport.error && (
+                  <small role="alert" style={{ color: "var(--danger)" }}>
+                    {subscriptionImport.error}
+                  </small>
                 )}
                 <input
                   hidden
@@ -1282,7 +1305,7 @@ function AppWindow() {
                     ) : (
                       <Plus size={16} />
                     )}
-                    Импортировать
+                    {importingSubscription ? "Добавить подписку" : "Импортировать"}
                   </button>
                 </div>
               </form>
@@ -1332,6 +1355,7 @@ function AppWindow() {
           </section>
         </div>
       )}
+      {subscriptionImport.trustDialog}
     </div>
   );
 }

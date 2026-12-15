@@ -5,6 +5,9 @@ import { useEffect, useState } from "react";
 import { Download, RefreshCw, CheckCircle2 } from "lucide-react";
 import { call, errorText, type Library } from "./api";
 
+import { version as installedVersion } from "../package.json";
+
+const android = /Android/i.test(navigator.userAgent);
 type UpdateView = {
   state: string;
   version: string | null;
@@ -94,7 +97,12 @@ export function Updates({
               {view?.state === "up_to_date" ? <CheckCircle2 size={16} /> : null}{" "}
               {labels[view?.state ?? "idle"]}
             </strong>
-            {view?.version && <small>Версия {view.version}</small>}
+            <small>
+              SBP App {installedVersion}
+              {view?.version && ["available", "downloading", "ready"].includes(view.state)
+                ? " → " + view.version
+                : ""}
+            </small>
             {!!view?.last_checked && (
               <small className="update-checked">
                 Последняя проверка:{" "}
@@ -160,13 +168,13 @@ export function Updates({
             </small>
           </>
         )}
-        {view?.notes && view.state !== "idle" && (
+        {view?.notes && ["available", "downloading", "ready"].includes(view.state) && (
           <p className="update-notes">{view.notes}</p>
         )}
       </div>
       <div className="settings-section update-preferences">
         <label className="setting-row">
-          <SettingLabel hint="На Windows приложение проверяет GitHub каждые 6 часов. На Android обновления приходят с сервера подписки SBP.">
+          <SettingLabel hint={android ? "Проверка обновлений на сервере подписки каждые 6 часов." : "Проверка на GitHub каждые 6 часов. Подписка не нужна."}>
             Проверять автоматически
           </SettingLabel>
           <ToggleSwitch
@@ -177,7 +185,7 @@ export function Updates({
           />
         </label>
         <label className="setting-row">
-          <SettingLabel hint="На Android загрузка выполняется только в сети без ограничений трафика. Установка потребует подтверждения системы.">
+          <SettingLabel hint={android ? "Загрузка в сети без ограничений трафика. Установку нужно подтвердить." : "Загрузка и проверка идут в фоне. Вы выбираете, когда установить обновление."}>
             Загружать автоматически
           </SettingLabel>
           <ToggleSwitch

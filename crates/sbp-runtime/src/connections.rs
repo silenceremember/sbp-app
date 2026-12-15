@@ -78,6 +78,13 @@ impl Controller {
                     .flatten()
                     .filter_map(Value::as_str)
                     .find_map(|tag| self.labels.get(tag));
+                let action = label.map(|l| l.action.as_str()).or_else(|| {
+                    v["chains"].as_array()?.iter().find_map(|tag| match tag.as_str()? {
+                        "tunnel" | "proxy" => Some("proxy"),
+                        "transport" | "direct" => Some("direct"),
+                        _ => None,
+                    })
+                });
                 let string = |key: &str| {
                     m[key]
                         .as_str()
@@ -102,7 +109,7 @@ impl Controller {
                         .map(|l| l.name.clone())
                         .unwrap_or_else(|| v["rule"].as_str().unwrap_or("По умолчанию").into()),
                     rule_id: label.map(|l| l.id.clone()).unwrap_or_default(),
-                    action: label.map(|l| l.action.clone()).unwrap_or_default(),
+                    action: action.unwrap_or_default().into(),
                     target: label.map(|l| l.target.clone()).unwrap_or_default(),
                 }
             })

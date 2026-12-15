@@ -67,6 +67,14 @@ pub fn build(
     rules.extend(compiled.rules.clone());
     let mut outbounds = vec![outputs["proxy"].clone(), outputs["direct"].clone()];
     outbounds.extend(compiled.outbounds.clone());
+    // sing-box may perform a DNS lookup under the original connection's ID.
+    // Give DNS its own tags even when its transport and port (e.g. HTTPS)
+    // happen to be identical to those of the application's request.
+    for action in ["proxy", "direct"] {
+        let mut dns_outbound = outputs[action].clone();
+        dns_outbound["tag"] = json!(format!("sbp-dns-{action}"));
+        outbounds.push(dns_outbound);
+    }
     let final_tag = if settings.advanced.routing_mode == "direct"
         || (settings.advanced.routing_mode == "rules"
             && settings.advanced.default_route == "direct")
@@ -82,7 +90,7 @@ pub fn build(
     } else {
         vec![]
     };
-    let config = json!({"outbounds":outbounds,"dns":sbp_core::network::dns(settings,"proxy","direct")?, "route":{"rules":rules,"final":final_tag,"rule_set":rule_sets,"default_domain_resolver":"selected-dns"}});
+    let config = json!({"outbounds":outbounds,"dns":sbp_core::network::dns(settings,"sbp-dns-proxy","sbp-dns-direct")?, "route":{"rules":rules,"final":final_tag,"rule_set":rule_sets,"default_domain_resolver":"selected-dns"}});
     let mut p = parent.clone();
     p.protocol = "custom".into();
     p.engine = Engine::SingBox;

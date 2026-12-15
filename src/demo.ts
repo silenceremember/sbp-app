@@ -518,6 +518,10 @@ export class DemoBackend {
       case "disconnect":
         this.runtime = disconnected();
         return;
+      case "check_proxy_port": {
+        const active_port = this.runtime.session_active ? this.runtime.port : null;
+        return { status: active_port === args?.port ? "owned" : "free", active_port, auto_select: true };
+      }
       case "runtime_status": {
         if (
           ["connecting", "switching"].includes(this.runtime.state) &&

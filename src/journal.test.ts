@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { ConnectionJournal, type EngineEvent } from "./journal";
+import { ConnectionJournal, type EngineEvent, type TrafficEvent } from "./journal";
 
 const failed: EngineEvent = {
   id: 1,
@@ -90,4 +90,54 @@ describe("connection journal", () => {
     journal.clear();
     expect(listener).toHaveBeenCalledTimes(1);
   });
+});
+
+describe("traffic journal", () => {
+  const request: TrafficEvent = {
+    seq: 1, at_ms: 1735689600000, protocol: "CONNECT", host: "chat.example", port: 443,
+    route: "proxy", rule: "По умолчанию", target: "test-id", state: "connected", reason: "",
+  };
+  it("distinguishes confirmed, direct, blocked and failed routes in copied text", () => {
+    const journal = new ConnectionJournal();
+    journal.traffic([
+      request,
+      { ...request, route: "direct", state: "routed", rule: "Работа" },
+      { ...request, route: "block", state: "failed" },
+      { ...request, route: "unknown", state: "failed", reason: "Сбой TLS" },
+    ], new Map([["test-id", "Франкфурт"]]));
+    const [proxy, direct, block, unknown] = journal.snapshot();
+    expect(proxy.text).toMatch(/Через сервер.*Франкфурт.*chat\.example:443.*Получен ответ/);
+    expect(direct.text).toMatch(/Напрямую.*Работа.*Маршрут назначен/);
+    expect(direct.text).not.toContain("Франкфурт");
+    expect(block.level).toBe("warn");
+    expect(block.text).not.toContain("Получен ответ");
+    expect(unknown.level).toBe("error");
+    expect(unknown.text).toContain("Сбой TLS");
+  });
+
+  it("limits the in-memory history and never displays paths, secrets or raw target IDs", () => {
+    const journal = new ConnectionJournal();
+    journal.traffic(Array.from({ length: 550 }, () => ({
+      ...request, host: "user:pass@server.invalid/s/token", rule: "https://example.invalid/s/fixture",
+    })), new Map());
+    expect(journal.snapshot()).toHaveLength(500);
+    expect(JSON.stringify(journal.snapshot())).not.toMatch(/pass@|fixture|test-id|token/);
+    journal.clear();
+    expect(journal.snapshot()).toHaveLength(0);
+  });
+});
+
+it("places delayed diagnostics after their probe and reports both ports", () => {
+  const journal = new ConnectionJournal();
+  journal.status("failed", null, "Ошибка", failed.code);
+  journal.events([
+    { ...failed, id: 1, code: "proxy_port_changed", level: "warn", requested_port: 10808, port: 39873 },
+    { ...failed, id: 2, code: "probe_started", level: "info" },
+    { ...failed, id: 3 },
+  ]);
+  const rows = journal.snapshot();
+  expect(rows).toHaveLength(3);
+  expect(rows[0].text).toMatch(/10808.*127\.0\.0\.1:39873/);
+  expect(rows[1].level).toBe("info");
+  expect(rows[2].level).toBe("error");
 });

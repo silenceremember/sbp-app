@@ -6,8 +6,66 @@ export type Entry = {
   id: number;
   time: string;
   text: string;
+  route?: TrafficEvent["route"];
+  traffic?: ReturnType<typeof trafficDetails>;
   level: Level;
 };
+export type TrafficEvent = {
+  seq: number;
+  at_ms: number;
+  protocol: string;
+  host: string;
+  port: number;
+  route: "proxy" | "direct" | "profile" | "block" | "unknown";
+  rule: string;
+  target: string;
+  state: "opening" | "connected" | "closed" | "failed" | "routed";
+  reason: string;
+};
+
+const routeLabels = {
+  proxy: "Через сервер",
+  profile: "Через сервер",
+  direct: "Напрямую",
+  block: "Заблокировано",
+  unknown: "Маршрут неизвестен",
+};
+const trafficStates = {
+  connected: "Получен ответ",
+  closed: "Закрыто до ответа",
+  failed: "Сбой",
+  routed: "Маршрут назначен",
+  opening: "Подключение",
+};
+
+function trafficDetails(event: TrafficEvent, profiles: ReadonlyMap<string, string>) {
+  const { host, port, protocol, route, state, rule, target, reason } = event;
+  const address = /^[a-z0-9._-]{1,253}$/i.test(host)
+    ? host
+    : /^[\da-f:]+$/i.test(host) && host.includes(":") ? "[" + host + "]" : "Адрес скрыт";
+  const via = route === "profile" || route === "proxy";
+  const name = via && target && profiles.get(target);
+  const label = routeLabels[route];
+  const server = name ? logText(name).slice(0, 180) : "";
+  const policy = rule && rule !== "По умолчанию" ? logText(rule).slice(0, 160) : "";
+  const endpoint = address + (port ? ":" + port : "");
+  const transport = logText(protocol).slice(0, 20);
+  const outcome = route === "block" ? "Запрещено правилом" : logText(reason || trafficStates[state]);
+  return { label, server, policy, endpoint, transport, outcome, state };
+}
+
+function trafficText(details: ReturnType<typeof trafficDetails>) {
+  const { label, endpoint, transport, server, policy, outcome } = details;
+  return [
+    label,
+    server && "(" + server + ")",
+    endpoint,
+    transport,
+    policy && "Правило «" + policy + "»",
+    outcome,
+  ].filter(Boolean).join("  ");
+}
+
 export type EngineEvent = {
   id: number;
   time: number;
@@ -16,6 +74,7 @@ export type EngineEvent = {
   code: string;
   protocol?: string;
   port?: number;
+  requested_port?: number;
   elapsed_ms?: number;
   http_status?: number;
   mode?: string;
@@ -43,7 +102,13 @@ function logText(text: string) {
 
 export function engineText(event: EngineEvent) {
   const { engine, protocol, port, elapsed_ms, http_status, mode, code } = event;
-  const source = [engine === "runtime" ? "SBP" : engine, protocol]
+  if (code === "proxy_port_changed" && event.requested_port && port) {
+    return "Порт " + event.requested_port + " недоступен. SBP использует 127.0.0.1:" + port +
+      ". Для приложений с ручной настройкой выберите системный прокси.";
+  }
+  if (code === "system_proxy_activated" && port) return "Системный прокси включён на 127.0.0.1:" + port;
+  if (code === "listener_ready" && port) return "Локальный прокси готов на 127.0.0.1:" + port;
+  const source = [engine === "runtime" ? "" : engine, protocol]
     .filter(Boolean)
     .join(" / ");
   const details = [
@@ -158,13 +223,31 @@ export class ConnectionJournal {
       at - previous.at < 2500
     ) {
       const index = entries.findIndex((item) => item.id === previous.id);
-      if (source === "engine" && index >= 0)
-        entries[index] = { ...entry, id: previous.id };
+      if (source === "engine" && index >= 0) {
+        // A status poll can finish before the engine batch. Keep the error
+        // after that batch's start/probe records, with a monotonic row id.
+        entries.splice(index, 1);
+        entries.push(entry);
+      }
       this.diagnostic = undefined;
       return;
     }
     this.diagnostic = { code, at, source, id: entry.id };
     entries.push(entry);
+  }
+
+  traffic(events: TrafficEvent[], profiles: ReadonlyMap<string, string>) {
+    if (!events.length) return;
+    const entries = events.map((event) => {
+      const level = event.route === "block" ? "warn" : event.state === "failed" ? "error" : "info";
+      const traffic = trafficDetails(event, profiles);
+      return {
+        ...this.entry(trafficText(traffic), level, event.at_ms),
+        route: event.route,
+        traffic,
+      };
+    });
+    this.publish([...this.entries, ...entries]);
   }
 
   events(events: EngineEvent[]) {

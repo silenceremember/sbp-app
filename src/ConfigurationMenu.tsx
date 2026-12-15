@@ -16,7 +16,7 @@ export function ConfigurationMenu({
   onError,
   onSubscription,
 }: {
-  onSubscription: (kind: "sbp" | "external") => void;
+  onSubscription: () => void;
   disabled: boolean;
   onCreate: (p: string) => void;
   onImport: (s: string) => void;
@@ -107,16 +107,7 @@ export function ConfigurationMenu({
           <button
             onClick={() => {
               if (menu.current) menu.current.open = false;
-              onSubscription("sbp");
-            }}
-          >
-            <Link2 size={15} />
-            Добавить SBP
-          </button>
-          <button
-            onClick={() => {
-              if (menu.current) menu.current.open = false;
-              onSubscription("external");
+              onSubscription();
             }}
           >
             <Link2 size={15} />

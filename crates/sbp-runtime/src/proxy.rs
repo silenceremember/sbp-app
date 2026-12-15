@@ -1,3 +1,4 @@
+use crate::traffic::{Journal, Registry, Trace};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use std::{
     io,
@@ -26,6 +27,12 @@ pub struct Endpoint {
     pub password: String,
 }
 
+#[derive(Clone)]
+pub(super) struct Backend {
+    pub endpoint: Endpoint,
+    pub registry: Option<Registry>,
+}
+
 #[derive(Default)]
 pub struct Counters {
     pub sent: AtomicU64,
@@ -34,10 +41,11 @@ pub struct Counters {
 
 pub async fn serve(
     listener: TcpListener,
-    endpoint: watch::Receiver<Option<Endpoint>>,
+    endpoint: watch::Receiver<Option<Backend>>,
     counters: Arc<Counters>,
     credentials: Option<Credentials>,
     from_tun: bool,
+    traffic: Option<Journal>,
 ) {
     let limit = Arc::new(Semaphore::new(256));
     loop {
@@ -53,12 +61,14 @@ pub async fn serve(
         }
         let Ok(permit) = limit.clone().try_acquire_owned() else {
             crate::diagnostics::Details::default().warn("proxy_busy");
+            Trace::new(traffic.clone()).fail("Достигнут лимит соединений прокси");
             drop(stream);
             continue;
         };
         let mut endpoint = endpoint.clone();
         let counters = counters.clone();
         let credentials = credentials.clone();
+        let trace = Trace::new(traffic.clone());
         tokio::spawn(async move {
             let _permit = permit;
             // Recheck at task start in case of a simultaneous reconnect.
@@ -72,13 +82,16 @@ pub async fn serve(
                 .await
                 {
                     Ok(Ok(value)) => value.clone(),
-                    _ => return,
+                    _ => {
+                        trace.fail("Прокси не дождался готовности движка");
+                        return;
+                    }
                 }
             };
             if let Some(target) = target {
                 tokio::select! {
-                    _ = handle(stream, target, counters, credentials) => {},
-                    _ = endpoint.changed() => {},
+                    result = handle(stream, target, counters, credentials, &trace) => trace.finish(result).await,
+                    _ = endpoint.changed() => trace.interrupted(),
                 }
             }
         });
@@ -94,7 +107,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let (tx, rx) = watch::channel(None);
-        let server = tokio::spawn(serve(listener, rx, Default::default(), None, true));
+        let server = tokio::spawn(serve(listener, rx, Default::default(), None, true, None));
         let probe = || async {
             let mut stream = TcpStream::connect(addr).await.unwrap();
             let _ = stream.write_all(&[5, 1, 0]).await;
@@ -106,10 +119,13 @@ mod tests {
             .expect("TUN DNS blocked on the unready endpoint")
         };
         assert!(probe().await.is_err());
-        tx.send_replace(Some(Endpoint {
-            port: 1,
-            username: String::new(),
-            password: String::new(),
+        tx.send_replace(Some(Backend {
+            registry: None,
+            endpoint: Endpoint {
+                port: 1,
+                username: String::new(),
+                password: String::new(),
+            },
         }));
         assert_eq!(probe().await.unwrap(), [5, 0]);
         tx.send_replace(None);
@@ -120,48 +136,80 @@ mod tests {
 
 async fn handle(
     mut client: TcpStream,
-    endpoint: Endpoint,
+    endpoint: Backend,
     counters: Arc<Counters>,
     credentials: Option<Credentials>,
+    trace: &Trace,
 ) -> io::Result<()> {
     let connection = tokio::time::timeout(
         Duration::from_secs(20),
-        handshake(&mut client, &endpoint, credentials.as_ref()),
+        handshake(&mut client, &endpoint, credentials.as_ref(), trace),
     )
     .await
     .map_err(|e| {
         crate::diagnostics::Details::default().warn("proxy_handshake_timeout");
         e
     })??;
-    let mut upstream = match connection {
-        Upstream::Tcp(stream) => stream,
-        Upstream::Udp {
-            control,
-            relay,
-            socket,
-            client_port,
-        } => return udp_relay(client, control, socket, relay, client_port, counters).await,
+    let relay = async move {
+        let mut upstream = match connection {
+            Upstream::Tcp(stream) => stream,
+            Upstream::Udp {
+                control,
+                relay,
+                socket,
+                client_port,
+            } => {
+                return udp_relay(client, control, socket, relay, client_port, counters, trace)
+                    .await;
+            }
+        };
+        let (mut cr, mut cw) = client.split();
+        let (mut ur, mut uw) = upstream.split();
+        let send = counted_copy(&mut cr, &mut uw, &counters.sent, trace, false);
+        let receive = counted_copy(&mut ur, &mut cw, &counters.received, trace, true);
+        tokio::try_join!(send, receive).map(|_| ())
     };
-    let (mut cr, mut cw) = client.split();
-    let (mut ur, mut uw) = upstream.split();
-    let send = counted_copy(&mut cr, &mut uw, &counters.sent);
-    let receive = counted_copy(&mut ur, &mut cw, &counters.received);
-    tokio::try_join!(send, receive)?;
-    Ok(())
+    tokio::pin!(relay);
+    tokio::select! {
+        result = &mut relay => result,
+        _ = tokio::time::sleep(Duration::from_secs(2)) => {
+            trace.report();
+            relay.await
+        }
+    }
 }
 
 async fn counted_copy<R: tokio::io::AsyncRead + Unpin, W: tokio::io::AsyncWrite + Unpin>(
     read: &mut R,
     write: &mut W,
     counter: &AtomicU64,
+    trace: &Trace,
+    mut first_reply: bool,
 ) -> io::Result<()> {
+    let download = first_reply;
     let mut buffer = [0u8; 16384];
     loop {
-        let len = read.read(&mut buffer).await?;
+        let len = read.read(&mut buffer).await.inspect_err(|_| {
+            trace.fail(if download {
+                "Обрыв при чтении от движка"
+            } else {
+                "Приложение прервало передачу"
+            });
+        })?;
         if len == 0 {
             return write.shutdown().await;
         }
-        write.write_all(&buffer[..len]).await?;
+        write.write_all(&buffer[..len]).await.inspect_err(|_| {
+            trace.fail(if download {
+                "Не удалось передать ответ приложению"
+            } else {
+                "Не удалось передать данные движку"
+            });
+        })?;
+        if first_reply {
+            trace.answered();
+            first_reply = false;
+        }
         counter.fetch_add(len as u64, Ordering::Relaxed);
     }
 }
@@ -178,11 +226,13 @@ enum Upstream {
 
 async fn handshake(
     client: &mut TcpStream,
-    endpoint: &Endpoint,
+    endpoint: &Backend,
     credentials: Option<&Credentials>,
+    trace: &Trace,
 ) -> io::Result<Upstream> {
     let first = client.read_u8().await?;
     if first == 5 {
+        trace.protocol("SOCKS5");
         let count = client.read_u8().await? as usize;
         let mut methods = vec![0; count];
         client.read_exact(&mut methods).await?;
@@ -206,7 +256,7 @@ async fn handshake(
                 && password == credentials.password.as_bytes();
             client.write_all(&[1, if accepted { 0 } else { 1 }]).await?;
             if !accepted {
-                return Err(invalid());
+                return Err(io::ErrorKind::PermissionDenied.into());
             }
         }
         let mut header = [0; 4];
@@ -217,7 +267,9 @@ async fn handshake(
         }
         let destination = read_address(client, header[3]).await?;
         if header[1] == 3 {
-            let (control, bound) = upstream_command(endpoint, &[1, 0, 0, 0, 0, 0, 0], 3).await?;
+            trace.protocol("UDP");
+            let (control, bound) =
+                upstream_command(endpoint, &[1, 0, 0, 0, 0, 0, 0], 3, trace).await?;
             let relay = socket_address(&bound)?;
             if !relay.ip().is_loopback() && !relay.ip().is_unspecified() {
                 return Err(invalid());
@@ -239,7 +291,7 @@ async fn handshake(
                 client_port: u16::from_be_bytes([destination[n - 2], destination[n - 1]]),
             });
         }
-        let remote = upstream(endpoint, &destination).await;
+        let remote = upstream(endpoint, &destination, trace).await;
         client
             .write_all(&[
                 5,
@@ -256,6 +308,7 @@ async fn handshake(
             .await?;
         remote.map(Upstream::Tcp)
     } else {
+        trace.protocol("HTTP");
         let mut bytes = vec![first];
         while !bytes.ends_with(b"\r\n\r\n") {
             if bytes.len() >= 32768 {
@@ -283,7 +336,7 @@ async fn handshake(
                     });
             if !accepted {
                 client.write_all(b"HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"SBP App\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await?;
-                return Err(invalid());
+                return Err(io::ErrorKind::PermissionDenied.into());
             }
         }
         let mut lines = text.split("\r\n");
@@ -296,6 +349,9 @@ async fn handshake(
             return Err(invalid());
         }
         let connect = request[0] == "CONNECT";
+        if connect {
+            trace.protocol("CONNECT");
+        }
         let url = url::Url::parse(&if connect {
             format!("http://{}/", request[1])
         } else {
@@ -308,7 +364,7 @@ async fn handshake(
         let host = url.host_str().ok_or_else(invalid)?.trim_matches(['[', ']']);
         let port = url.port_or_known_default().ok_or_else(invalid)?;
         let destination = domain_address(host, port)?;
-        let mut remote = match upstream(endpoint, &destination).await {
+        let mut remote = match upstream(endpoint, &destination, trace).await {
             Ok(v) => v,
             Err(e) => {
                 client
@@ -394,19 +450,26 @@ async fn read_address(stream: &mut TcpStream, kind: u8) -> io::Result<Vec<u8>> {
     Ok(address)
 }
 
-async fn upstream(endpoint: &Endpoint, destination: &[u8]) -> io::Result<TcpStream> {
-    upstream_command(endpoint, destination, 1)
+async fn upstream(endpoint: &Backend, destination: &[u8], trace: &Trace) -> io::Result<TcpStream> {
+    trace.destination(destination);
+    upstream_command(endpoint, destination, 1, trace)
         .await
         .map(|(stream, _)| stream)
 }
 
 async fn upstream_command(
-    endpoint: &Endpoint,
+    endpoint: &Backend,
     destination: &[u8],
     command: u8,
+    trace: &Trace,
 ) -> io::Result<(TcpStream, Vec<u8>)> {
     let result = async {
-        let mut remote = open_authenticated(endpoint).await?;
+        let mut remote = open_authenticated(&endpoint.endpoint).await?;
+        if let Some(registry) = &endpoint.registry
+            && let Ok(local) = remote.local_addr()
+        {
+            registry.register(local.port(), trace);
+        }
         let mut request = vec![5, command, 0];
         request.extend(destination);
         remote.write_all(&request).await?;
@@ -450,7 +513,7 @@ pub(super) async fn open_authenticated(endpoint: &Endpoint) -> io::Result<TcpStr
     Ok(remote)
 }
 
-fn socket_address(address: &[u8]) -> io::Result<std::net::SocketAddr> {
+pub(super) fn socket_address(address: &[u8]) -> io::Result<std::net::SocketAddr> {
     let ip = match address.first() {
         Some(1) if address.len() == 7 => std::net::IpAddr::V4(std::net::Ipv4Addr::new(
             address[1], address[2], address[3], address[4],
@@ -487,11 +550,13 @@ async fn udp_relay(
     relay: std::net::SocketAddr,
     client_port: u16,
     counters: Arc<Counters>,
+    trace: &Trace,
 ) -> io::Result<()> {
     let remote = UdpSocket::bind("127.0.0.1:0").await?;
     remote.connect(relay).await?;
     let peer = client.peer_addr()?.ip();
     let mut client_address = None;
+    let mut first_reply = true;
     let mut incoming = vec![0; 65536];
     let mut outgoing = vec![0; 65536];
     let mut control_byte = [0];
@@ -502,6 +567,11 @@ async fn udp_relay(
                 let (length, source) = received?;
                 if source.ip() != peer || (client_port != 0 && source.port() != client_port) || client_address.is_some_and(|old| old != source) { continue; }
                 let Some(offset) = udp_payload(&outgoing[..length]) else { continue };
+                // UDP ASSOCIATE names the client's socket, not the destination.
+                // The router chooses one outbound using the first datagram.
+                if client_address.is_none() {
+                    trace.destination(&outgoing[3..offset]);
+                }
                 client_address = Some(source);
                 remote.send(&outgoing[..length]).await?;
                 counters.sent.fetch_add((length - offset) as u64, Ordering::Relaxed);
@@ -510,11 +580,15 @@ async fn udp_relay(
                 let length = received?;
                 if let (Some(address), Some(offset)) = (client_address, udp_payload(&incoming[..length])) {
                     socket.send_to(&incoming[..length], address).await?;
+                    if first_reply {
+                        trace.answered();
+                        first_reply = false;
+                    }
                     counters.received.fetch_add((length - offset) as u64, Ordering::Relaxed);
                 }
             },
-            _ = control.read(&mut control_byte) => return Ok(()),
-            _ = client.read(&mut client_byte) => return Ok(()),
+            result = control.read(&mut control_byte) => return result.map(|_| ()),
+            result = client.read(&mut client_byte) => return result.map(|_| ()),
             _ = tokio::time::sleep(Duration::from_secs(120)) => return Ok(()),
         }
     }

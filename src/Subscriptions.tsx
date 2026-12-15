@@ -4,160 +4,259 @@ import { SettingLabel } from "./SettingHint";
 import { ServerDisclosure } from "./ServerChevron";
 import { useRef, useState } from "react";
 import { Plus, X, Check, RefreshCw } from "lucide-react";
-import { call, type Library, type Subscription } from "./api";
+import { call, errorText, type Library, type Subscription } from "./api";
+
+type Task = (work: () => Promise<void>) => Promise<void>;
+type PanelCertificate = { origin: string; pin: string };
+
+export function useSubscriptionTrust(
+  task: Task,
+  onSuccess: (library: Library) => void,
+) {
+  const [challenge, setChallenge] = useState<{
+    origin: string;
+    url: string;
+    pin: string | null;
+  } | null>(null);
+  const [providerPin, setProviderPin] = useState("");
+  const [importing, setImporting] = useState(false);
+  const [error, setError] = useState("");
+  const running = useRef(false);
+  const cancel = () => {
+    if (!running.current) setChallenge(null);
+  };
+  const dialogRef = useDialogFocus(!!challenge, cancel);
+
+  const submit = async (url: string, pin: string) => {
+    if (!url || running.current) return;
+    running.current = true;
+    setImporting(true);
+    setError("");
+    try {
+      await task(async () => {
+        try {
+          let library: Library;
+          try {
+            library = await call<Library>("add_subscription", { url, pin });
+          } catch (failure) {
+            const code =
+              failure instanceof Error ? failure.message : String(failure);
+            if (pin || code !== "subscription_certificate_required")
+              throw failure;
+            const address = new URL(url);
+            if (!address.pathname.endsWith("/manifest.json")) {
+              // No network probe or panel trust for external subscriptions.
+              setProviderPin("");
+              setChallenge({ origin: address.origin, url, pin: null });
+              return;
+            }
+            if (url.includes("#")) throw failure;
+            // Keep the exact URL paired with the certificate, even if an import
+            // field is changed while the request is in flight.
+            const panel = await call<PanelCertificate>(
+              "probe_subscription_certificate",
+              { url },
+            );
+            setChallenge({ ...panel, url });
+            return;
+          }
+          setChallenge(null);
+          onSuccess(library);
+        } catch (failure) {
+          setChallenge(null);
+          setError(errorText(failure));
+          throw failure;
+        }
+      });
+    } finally {
+      running.current = false;
+      setImporting(false);
+    }
+  };
+
+  const external = challenge?.pin === null;
+  const heading = external ? "Сертификат подписки" : "Доверять этой панели?";
+  const trustDialog = challenge && (
+    <div className="modal-backdrop">
+      <section
+        ref={dialogRef}
+        className="modal subscription-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-label={heading}
+      >
+        <h2>{heading}</h2>
+        <strong dir="ltr" style={{ overflowWrap: "anywhere" }}>
+          {challenge.origin}
+        </strong>
+        {external ? (
+          <>
+            <p className="editor-note" style={{ marginTop: 8 }}>
+              Не удалось проверить сертификат. Если поставщик подписки передал
+              вам его отпечаток, вставьте его сюда.
+            </p>
+            <input
+              aria-label="Отпечаток сертификата"
+              placeholder="SHA-256"
+              autoComplete="off"
+              spellCheck={false}
+              value={providerPin}
+              readOnly={importing}
+              onChange={(e) => setProviderPin(e.target.value)}
+              style={{ width: "100%" }}
+            />
+          </>
+        ) : (
+          <p className="editor-note" style={{ marginTop: 8 }}>
+            Не удалось подтвердить, кому принадлежит сервер. Продолжайте, только
+            если вы получили ссылку из надёжного источника и узнаёте адрес
+            панели.
+          </p>
+        )}
+        <div className="modal-actions" style={{ marginTop: 0 }}>
+          <button
+            type="button"
+            className="button"
+            autoFocus
+            disabled={importing}
+            onClick={cancel}
+          >
+            Отмена
+          </button>
+          <button
+            type="button"
+            className="button primary"
+            disabled={importing || (external && !providerPin.trim())}
+            aria-busy={importing}
+            onClick={() =>
+              void submit(challenge.url, challenge.pin ?? providerPin.trim())
+            }
+          >
+            {importing && (
+              <RefreshCw className="spin" size={14} aria-hidden="true" />
+            )}
+            {importing
+              ? "Добавляем…"
+              : external
+                ? "Проверить и добавить"
+                : "Доверять и добавить"}
+          </button>
+        </div>
+      </section>
+    </div>
+  );
+
+  return {
+    addSubscription: (url: string) =>
+      challenge ? Promise.resolve() : submit(url.trim(), ""),
+    trustDialog,
+    importing,
+    error,
+    clearError: () => setError(""),
+  };
+}
+
 export function SubscriptionAdd({
+  initialUrl,
   accept,
   task,
   busy,
-  kind,
   close,
 }: {
-  kind: "sbp" | "external";
+  initialUrl?: string;
   close: () => void;
   accept: (l: Library) => void;
-  task: (work: () => Promise<void>) => Promise<void>;
+  task: Task;
   busy: boolean;
 }) {
-  const [url, setUrl] = useState(""),
-    [pin, setPin] = useState("");
-  const [importing, setImporting] = useState(false);
-  const [certificateError, setCertificateError] = useState("");
-  const certificate = useRef<HTMLDetailsElement>(null);
-  const pending = busy || importing;
-  const dialogRef = useDialogFocus(true, () => { if (!pending) close(); });
+  const [url, setUrl] = useState(initialUrl ?? "");
+  const { addSubscription, trustDialog, importing, error, clearError } =
+    useSubscriptionTrust(task, (library) => {
+      accept(library);
+      close();
+    });
+  const pending = busy || importing || !!trustDialog;
+  const dialogRef = useDialogFocus(!trustDialog, () => {
+    if (!pending) close();
+  });
+  const title = "Добавить подписку";
   return (
-    <div
-      className="modal-backdrop"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget && !pending) close();
-      }}
-    >
-      <section
-        ref={dialogRef}
-        className="modal subscription-dialog ui-compact-form"
-        role="dialog"
-        aria-modal="true"
-        aria-label={kind === "sbp" ? "Добавить SBP" : "Добавить подписку"}
+    <>
+      <div
+        className="modal-backdrop"
+        style={trustDialog ? { display: "none" } : undefined}
+        onMouseDown={(e) => {
+          if (e.target === e.currentTarget && !pending) close();
+        }}
       >
-        <form
-          className="subscription-add-form"
-          aria-label="Добавить подписку SBP"
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (pending || !url.trim()) return;
-            void task(async () => {
-              setImporting(true);
-              setCertificateError("");
-              try {
-                accept(await call<Library>("add_subscription", { url, pin }));
-                setUrl("");
-                setPin("");
-                close();
-              } catch (error) {
-                const code = error instanceof Error ? error.message : String(error);
-                if (
-                  code === "subscription_certificate_required" ||
-                  code === "subscription_certificate_mismatch" ||
-                  code === "invalid_certificate_pin"
-                ) {
-                  setCertificateError(
-                    code === "subscription_certificate_mismatch"
-                      ? "Отпечаток не совпадает. Сверьте SHA-256 с администратором."
-                      : code === "invalid_certificate_pin"
-                        ? "Для SHA-256 нужны 64 шестнадцатеричных символа."
-                        : "Не удалось проверить сертификат. Укажите SHA-256, полученный у администратора.",
-                  );
-                  if (certificate.current) {
-                    certificate.current.open = true;
-                    certificate.current.querySelector("input")?.focus();
-                  }
-                }
-                throw error;
-              } finally {
-                setImporting(false);
-              }
-            });
-          }}
+        <section
+          ref={dialogRef}
+          className="modal subscription-dialog ui-compact-form"
+          role="dialog"
+          aria-modal="true"
+          aria-label={title}
         >
-          <div className="subscription-add-heading">
-            <strong>
-              {kind === "sbp" ? "Добавить SBP" : "Добавить подписку"}
-            </strong>
-            <button
-              type="button"
-              className="icon-button"
-              aria-label="Закрыть добавление SBP"
-              disabled={pending}
-              style={importing ? { cursor: "progress" } : undefined}
-              onClick={close}
-            >
-              <X size={15} />
-            </button>
-          </div>
-          <input
-            autoFocus
-            type="url"
-            aria-label="Ссылка подписки"
-            placeholder={
-              kind === "sbp"
-                ? "https://server/s/…/manifest.json"
-                : "https://server/subscription"
-            }
-            required
-            autoComplete="off"
-            value={url}
-            readOnly={importing}
-            onChange={(e) => {
-              setUrl(e.target.value);
-              setCertificateError("");
+          <form
+            className="subscription-add-form"
+            aria-label={title}
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!pending) void addSubscription(url);
             }}
-          />
-          {kind === "external" && (
-            <small className="muted">
-              V2Ray / Base64, Clash / Clash Meta, Xray и sing-box JSON.
-            </small>
-          )}
-          <details ref={certificate}>
-            <ServerDisclosure>Сертификат сервера</ServerDisclosure>
-            <input
-              aria-label="Отпечаток сертификата"
-              aria-describedby="subscription-certificate-help"
-              aria-invalid={!!certificateError}
-              placeholder="SHA-256 для самоподписанного сертификата"
-              value={pin}
-              readOnly={importing}
-              onChange={(e) => {
-                setPin(e.target.value);
-                setCertificateError("");
-              }}
-              autoComplete="off"
-            />
-            <small
-              id="subscription-certificate-help"
-              className="muted"
-              role={certificateError ? "alert" : undefined}
-              style={{ display: "block", marginTop: 6, color: certificateError ? "var(--danger)" : undefined }}
-            >
-              {certificateError ||
-                "Если ссылка уже содержит #sha256= и 64 символа отпечатка, оставьте поле пустым."}
-            </small>
-          </details>
-          <button
-            className="button primary"
-            disabled={pending || !url.trim()}
-            aria-busy={importing}
-            style={importing ? { cursor: "progress" } : undefined}
           >
-            {importing ? (
-              <RefreshCw className="spin" size={14} aria-hidden="true" />
-            ) : (
-              <Plus size={14} aria-hidden="true" />
+            <div className="subscription-add-heading">
+              <strong>{title}</strong>
+              <button
+                type="button"
+                className="icon-button"
+                aria-label="Закрыть добавление подписки"
+                disabled={pending}
+                onClick={close}
+              >
+                <X size={15} />
+              </button>
+            </div>
+            <input
+              autoFocus
+              type="url"
+              aria-label="Ссылка подписки"
+              placeholder="Вставьте ссылку на подписку"
+              required
+              autoComplete="off"
+              spellCheck={false}
+              value={url}
+              readOnly={pending}
+              onChange={(e) => {
+                setUrl(e.target.value);
+                clearError();
+              }}
+            />
+            <small className="muted">
+              SBP, V2Ray / Base64, Clash / Clash Meta, Xray и sing-box JSON.
+            </small>
+            {error && (
+              <small role="alert" style={{ color: "var(--danger)" }}>
+                {error}
+              </small>
             )}
-            {importing ? "Загружаем подписку…" : "Добавить подписку"}
-          </button>
-        </form>
-      </section>
-    </div>
+            <button
+              className="button primary"
+              disabled={pending || !url.trim()}
+              aria-busy={importing}
+              style={importing ? { cursor: "progress" } : undefined}
+            >
+              {importing ? (
+                <RefreshCw className="spin" size={14} aria-hidden="true" />
+              ) : (
+                <Plus size={14} aria-hidden="true" />
+              )}
+              {importing ? "Загружаем подписку…" : "Добавить подписку"}
+            </button>
+          </form>
+        </section>
+      </div>
+      {trustDialog}
+    </>
   );
 }
 export function SubscriptionOptions({
@@ -192,7 +291,9 @@ export function SubscriptionOptions({
           />
         </label>
         <label>
-          <SettingLabel hint="Если указать 0, используется интервал с сервера.">Интервал обновления, с</SettingLabel>
+          <SettingLabel hint="Если указать 0, используется интервал с сервера.">
+            Интервал обновления, с
+          </SettingLabel>
           <input
             type="number"
             min={0}

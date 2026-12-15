@@ -1,5 +1,5 @@
-import { useJournal } from "./journal";
-import { useEffect, useState } from "react";
+import { useJournal, type TrafficEvent } from "./journal";
+import { useEffect, useRef, useState } from "react";
 import { Plus, X } from "lucide-react";
 import {
   call,
@@ -17,8 +17,10 @@ export function Connections({
   runtime,
   library,
   onSaved,
+  profileNames,
   active = true,
 }: {
+  profileNames: { current: Map<string, string> };
   active?: boolean;
   runtime: Runtime;
   library?: Library | null;
@@ -28,8 +30,14 @@ export function Connections({
   const [rows, setRows] = useState<ActiveConnection[]>([]),
     [query, setQuery] = useState(""),
     [draft, setDraft] = useState<RouteRule | null>(null);
+  // Windows TUN has its own controller, outside the local proxy observer.
+  // Keep only new active IDs from the latest snapshot. Never store full process paths.
+  const seen = useRef(new Set<string>());
+  const trackTun = runtime.session_active && runtime.mode === "vpn" &&
+    runtime.state === "connected" && library?.settings.advanced?.network?.log_level !== "none";
   useEffect(() => {
-    if (!active) return;
+    if (!trackTun) seen.current.clear();
+    if (!active && !trackTun) return;
     let stopped = false;
     let timer: ReturnType<typeof setTimeout>;
     async function poll() {
@@ -38,7 +46,24 @@ export function Connections({
           ? []
           : await call<ActiveConnection[]>("active_connections");
         if (!stopped) {
-          setRows(next);
+          if (active) setRows(next);
+          if (trackTun) {
+            const now = Date.now();
+            const events: TrafficEvent[] = [];
+            for (const row of next) {
+              if (!row.id || seen.current.has(row.id)) continue;
+              const route = row.action === "proxy" || row.action === "direct" ||
+                row.action === "profile" || row.action === "block" ? row.action : "unknown";
+              events.push({
+                seq: 0, at_ms: now, protocol: row.network.toUpperCase(),
+                host: row.host || row.ip, port: row.port, route, rule: row.rule,
+                target: route === "proxy" ? runtime.profile_id || "" : row.target,
+                state: row.download > 0 ? "connected" : "routed", reason: "",
+              });
+            }
+            seen.current = new Set(next.map((row) => row.id));
+            journal.traffic(events, profileNames.current);
+          }
           journal.watch("connections", null);
         }
       } catch (e) {
@@ -52,7 +77,7 @@ export function Connections({
       stopped = true;
       clearTimeout(timer);
     };
-  }, [runtime.session_active, active]);
+  }, [runtime.session_active, active, trackTun, runtime.profile_id, journal]);
   function createException(r: ActiveConnection) {
     const rule = newRule();
     rule.name = r.host || r.process.split(/[\\/]/).pop() || r.ip;

@@ -502,7 +502,10 @@ pub fn run() {
             connect_profile,
             disconnect,
             check_udp,
+            diagnostics::check_proxy_port,
             diagnostics::engine_events,
+            diagnostics::traffic_events,
+            diagnostics::clear_traffic_events,
             diagnostics::connection_diagnostics,
             diagnostics::export_diagnostics,
             updates::update_status,
@@ -510,6 +513,7 @@ pub fn run() {
             updates::download_update,
             updates::install_update,
             subscriptions::add_subscription,
+            subscriptions::probe_subscription_certificate,
             subscriptions::refresh_subscription,
             subscriptions::update_subscription_preferences,
             subscriptions::remove_subscription

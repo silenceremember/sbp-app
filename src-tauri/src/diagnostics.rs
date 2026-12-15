@@ -3,9 +3,60 @@ use tauri::State;
 static LAST_REPORT: std::sync::Mutex<Option<sbp_runtime::diagnostics::Report>> =
     std::sync::Mutex::new(None);
 
+#[derive(serde::Serialize)]
+pub struct ProxyPortCheck {
+    status: &'static str,
+    active_port: Option<u16>,
+    auto_select: bool,
+}
+
+#[tauri::command]
+pub async fn check_proxy_port(
+    port: u16,
+    state: State<'_, AppState>,
+) -> Result<ProxyPortCheck, String> {
+    use std::{io::ErrorKind, net::Ipv4Addr};
+
+    if port < 1024 {
+        return Err("invalid_proxy_port".into());
+    }
+    // Serialize the short bind with connect/disconnect so this check cannot
+    // claim a port while the runtime is starting its own listener.
+    let _operation = state.connection.lock().await;
+    let runtime = state.runtime.status().await;
+    let active_port = runtime.port.filter(|_| runtime.session_active);
+    let status = if active_port == Some(port) {
+        "owned"
+    } else if runtime.session_active && runtime.lan_port == Some(port) {
+        "lan"
+    } else {
+        // Match sbp_runtime::reserve_proxy. SOCKS UDP relays use ephemeral ports.
+        // No connection is made and a successful bind is released immediately.
+        match tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await {
+            Ok(_) => "free",
+            Err(e) if e.kind() == ErrorKind::AddrInUse => "busy",
+            Err(e) if e.kind() == ErrorKind::PermissionDenied => "restricted",
+            Err(_) => "unknown",
+        }
+    };
+    Ok(ProxyPortCheck {
+        status,
+        active_port,
+        auto_select: cfg!(windows),
+    })
+}
+
 #[tauri::command]
 pub fn engine_events(after: u64) -> Vec<sbp_runtime::diagnostics::EngineEvent> {
     sbp_runtime::diagnostics::events(after)
+}
+#[tauri::command]
+pub fn traffic_events(after: u64, state: State<'_, AppState>) -> Vec<sbp_runtime::TrafficEvent> {
+    state.runtime.traffic_events(after)
+}
+#[tauri::command]
+pub fn clear_traffic_events(state: State<'_, AppState>) {
+    state.runtime.clear_traffic_events();
 }
 #[tauri::command]
 pub async fn connection_diagnostics(

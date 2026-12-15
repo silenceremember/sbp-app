@@ -1,3 +1,4 @@
+import { ProxyPortField } from "./ProxyPortField";
 import { ToggleSwitch } from "./ToggleSwitch";
 import { connectionMode } from "./connectionModes";
 import { SettingHint, SettingLabel } from "./SettingHint";
@@ -170,22 +171,11 @@ export function SettingsPanel({
                   onChange={event => onManualProxyChange(event.target.checked)}
                 />
               </label>
-              <label className="setting-row">
-                <SettingLabel hint="Локальный HTTP и SOCKS5-прокси слушает адрес 127.0.0.1.">
-                  Порт SOCKS5 / HTTP
-                </SettingLabel>
-                <input
-                  aria-label="Порт локального прокси"
-                  type="number"
-                  min={1024}
-                  max={65535}
-                  required
-                  value={draft.proxy_port}
-                  onChange={(e) =>
-                    set({ ...draft, proxy_port: Number(e.target.value) })
-                  }
-                />
-              </label>
+              <ProxyPortField
+                value={draft.proxy_port}
+                mode={connectionMode(draft)}
+                onChange={(proxy_port) => set({ ...draft, proxy_port })}
+              />
               <label className="setting-row">
                 <SettingLabel>Тема</SettingLabel>
                 <ServerSelect

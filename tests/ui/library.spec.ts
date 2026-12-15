@@ -123,7 +123,9 @@ test.beforeEach(async ({ page }) => {
             clipboard = args.text;
             return;
           }
-          if (command === "engine_events") return [];
+          if (command === "engine_events" || command === "traffic_events") return [];
+          if (command === "clear_traffic_events") return;
+          if (command === "check_proxy_port") return { status: "free", active_port: null, auto_select: true };
           if (command === "inspect_backup") {
             const copy = JSON.parse(args.text);
             return { profiles: copy.profiles.length, subscriptions: copy.subscriptions.length };
@@ -344,7 +346,7 @@ test("engine warnings carry details and obey filters, copying and clearing", asy
   await expect(logs).toContainText("127.0.0.1:10808");
   await expect(logs).toContainText("HTTP 503, 52 мс");
   await page.getByRole("combobox", { name: "Уровень логов", exact: true }).click();
-  await page.getByRole("option", { name: "WARN", exact: true }).click();
+  await page.getByRole("option", { name: "Предупреждения", exact: true }).click();
   await expect(logs.locator(".warn")).toHaveCount(1);
   await page.getByRole("button", { name: "Скопировать логи", exact: true }).click();
   const copied = await page.evaluate(() => (window as any).__sbpTest.clipboard());
@@ -404,7 +406,7 @@ test("overflowing settings tabs have navigation without changing the active page
 
 test("dialogs contain keyboard focus and Escape closes a popup before its editor", async ({page}) => {
   const add=page.locator(".configuration-menu summary");
-  for(const name of ["VLESS","Добавить SBP","Ссылки / файл"]) {
+  for(const name of ["VLESS","Добавить подписку","Ссылки / файл"]) {
     await add.click();
     await page.locator(".configuration-options").getByRole("button",{name,exact:name!=="Ссылки / файл"}).click();
     const dialog=page.getByRole("dialog");
@@ -694,12 +696,7 @@ test("subscription actions live in Add and bottom logs stay available", async ({
   await expect(page.getByRole("log")).toContainText("Sofia · основной");
   await expect(page.locator(".window-bar")).not.toContainText("SBP");
   await page.locator(".configuration-menu summary").click();
-  await page.getByRole("button", { name: "Добавить SBP", exact: true }).click();
-  await expect(
-    page.getByRole("dialog", { name: "Добавить SBP" }),
-  ).toBeVisible();
-  await page.getByRole("button", { name: "Закрыть добавление SBP" }).click();
-  await page.locator(".configuration-menu summary").click();
+  await expect(page.getByRole("button", { name: "Добавить SBP", exact: true })).toHaveCount(0);
   await page
     .getByRole("button", { name: "Добавить подписку", exact: true })
     .click();
@@ -908,7 +905,7 @@ test("row clicks highlight, row double-click opens its editor, and protocol doub
   await expect(blank).toBeVisible();
   await blank.click({ button: "right" });
   await expect(
-    page.getByRole("menuitem", { name: "Добавить SBP", exact: true }),
+    page.getByRole("menuitem", { name: "Добавить подписку", exact: true }),
   ).toBeVisible();
   await expect(
     page.getByRole("menuitem", { name: "Изменить", exact: true }),
@@ -1021,7 +1018,7 @@ test("logs filter by text and severity without discarding history", async ({
   await page
     .getByRole("combobox", { name: "Уровень логов", exact: true })
     .click();
-  await page.getByRole("option", { name: "ERROR", exact: true }).click();
+  await page.getByRole("option", { name: "Ошибки", exact: true }).click();
   await expect(logs).toContainText("Нет событий по фильтру");
   const separator = page.getByRole("separator", { name: "Высота логов" });
   for (let i = 0; i < 8; i++) await separator.press("ArrowDown");
@@ -1050,7 +1047,7 @@ test("logs filter by text and severity without discarding history", async ({
   await page
     .getByRole("combobox", { name: "Уровень логов", exact: true })
     .click();
-  await page.getByRole("option", { name: "Все уровни", exact: true }).click();
+  await page.getByRole("option", { name: "Все события", exact: true }).click();
   await search.fill("");
   await expect(logs).toContainText("Отключено");
   await expect(logs).toContainText("Sofia");
@@ -2351,7 +2348,7 @@ test("hover preserves typography and shared select supports keyboard", async ({
   const mainFont = await connect.evaluate(element => getComputedStyle(element).fontSize);
   await expect(theme).toHaveCSS("font-size", mainFont);
   await expect(port).toHaveCSS("font-size", mainFont);
-  await expect(port.locator("..").locator(".setting-label")).toHaveCSS("font-size", mainFont);
+  await expect(port.locator("xpath=ancestor::label[1]").locator(".setting-label")).toHaveCSS("font-size", mainFont);
   expect((await theme.boundingBox())!.height).toBe((await connect.boundingBox())!.height);
   expect((await port.boundingBox())!.height).toBe((await connect.boundingBox())!.height);
   await theme.click();
@@ -2564,4 +2561,114 @@ test("draft follows both pages, previews without saving and cancels the real con
       () => (window as any).__sbpTest.view().settings.proxy_port,
     ),
   ).toBe(12080);
+});
+
+test("route filters fit at the minimum window width and show only matching connections", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 580 });
+  await page.evaluate(() => {
+    const tauri = (window as any).__TAURI_INTERNALS__;
+    const invoke = tauri.invoke;
+    let cleared = false;
+    tauri.invoke = async (command: string, args: any) => {
+      if (command === "clear_traffic_events") { cleared = true; return; }
+      if (command !== "traffic_events") return invoke(command, args);
+      const event = { at_ms: Date.now(), port: 443, protocol: "CONNECT", state: "connected", reason: "", target: "", rule: "" };
+      return cleared ? [] : [
+        { ...event, seq: 1, route: "proxy", host: "cloud.example" },
+        { ...event, seq: 2, route: "direct", host: "local.example" },
+        { ...event, seq: 3, route: "direct", host: "local.example" },
+      ];
+    };
+  });
+  await page.getByRole("button", { name: "Подключить", exact: true }).click();
+  const logs = page.getByRole("log");
+  await expect(logs).toContainText("cloud.example:443");
+  await expect(logs).toContainText("local.example:443");
+  await expect(logs.locator("summary")).toHaveCount(2);
+  await logs.getByText("×2").click();
+  await expect(logs.locator("details[open]").getByText("CONNECT", {exact: true})).toBeVisible();
+  await logs.getByText("×2").click();
+  const select = page.getByRole("combobox", { name: "Уровень логов", exact: true });
+  for (const width of [360, 390, 520, 530, 680, 1220]) {
+    await page.setViewportSize({ width, height: 580 });
+    const bounds = (await select.boundingBox())!;
+    expect(bounds.width).toBeGreaterThanOrEqual(100);
+    expect(bounds.x + bounds.width).toBeLessThanOrEqual(width);
+  }
+  await select.click();
+  await page.getByRole("option", { name: "Через сервер", exact: true }).click();
+  await expect(logs).not.toContainText("local.example:443");
+  await expect(logs).toContainText("cloud.example:443");
+  await page.getByRole("button", { name: "Очистить логи" }).click();
+  await expect(logs).not.toContainText("cloud.example:443");
+});
+
+test("an occupied preferred port is detected without changing it or dirtying settings", async ({ page }) => {
+  await page.evaluate(() => {
+    const tauri = (window as any).__TAURI_INTERNALS__;
+    const invoke = tauri.invoke;
+    tauri.invoke = async (command: string, args: any) =>
+      command === "check_proxy_port"
+        ? { status: args.port === 10808 ? "busy" : "free", active_port: 41234, auto_select: true }
+        : invoke(command, args);
+  });
+  await page.getByRole("button", { name: "Настройки", exact: true }).click();
+  const field = page.getByRole("spinbutton", { name: "Порт локального прокси" });
+  await expect(field).toHaveValue("10808");
+  await expect(page.locator(".proxy-port-status")).toContainText("Порт занят");
+  await expect(page.locator(".proxy-port-status")).toContainText("41234");
+  await expect(page.getByRole("button", { name: "Сохранить настройки", exact: true })).toBeDisabled();
+  await field.fill("20200");
+  await expect(page.locator(".proxy-port-status")).toContainText("Порт свободен");
+  await expect(page.getByRole("button", { name: "Сохранить настройки", exact: true })).toBeEnabled();
+});
+
+test("SBP link uses one subscription form without a manual fingerprint and requires explicit first trust", async ({ page }) => {
+  await page.evaluate(() => {
+    const tauri = (window as any).__TAURI_INTERNALS__;
+    const invoke = tauri.invoke;
+    tauri.invoke = async (command: string, args: any) => {
+      if (command === "probe_subscription_certificate")
+        return { origin: "https://panel.example", pin: "a".repeat(64) };
+      if (command === "add_subscription") {
+        if (args.pin !== "a".repeat(64)) throw "subscription_certificate_required";
+        return invoke("library");
+      }
+      return invoke(command, args);
+    };
+  });
+  await page.locator(".configuration-menu summary").click();
+  await page.getByRole("button", { name: "Добавить подписку", exact: true }).click();
+  const url = "https://panel.example/linker/s/" + "q".repeat(43) + "/manifest.json";
+  const dialog = page.getByRole("dialog");
+  await dialog.getByLabel("Ссылка подписки").fill(url);
+  await expect(dialog).not.toContainText("SHA");
+  await dialog.getByRole("button", { name: "Добавить подписку", exact: true }).click();
+  await expect(dialog).toContainText("https://panel.example");
+  await expect(dialog).not.toContainText("q".repeat(43));
+  await page.keyboard.press("Escape");
+  await expect(dialog.getByLabel("Ссылка подписки")).toHaveValue(url);
+  await dialog.getByRole("button", { name: "Добавить подписку", exact: true }).click();
+  await dialog.getByRole("button", { name: "Доверять и добавить" }).click();
+  await expect(dialog).toHaveCount(0);
+});
+
+test("a fast connection shows engine startup before the final status", async ({ page }) => {
+  await page.evaluate(() => {
+    const tauri = (window as any).__TAURI_INTERNALS__;
+    const invoke = tauri.invoke;
+    let connected = false;
+    tauri.invoke = async (command: string, args: any) => {
+      if (command === "connect_profile") connected = true;
+      if (connected && command === "engine_events")
+        return [{ id: 1, code: "engine_starting", time: Math.floor(Date.now()/1000), engine: "Xray", level: "info" }];
+      return invoke(command, args);
+    };
+  });
+  await page.getByRole("button", { name: "Подключить", exact: true }).click();
+  const logs = page.getByRole("log");
+  await expect(logs).toContainText("Подключено: Sofia");
+  const content = await logs.innerText();
+  expect(content.indexOf("Запуск движка")).toBeGreaterThan(-1);
+  expect(content.indexOf("Запуск движка")).toBeLessThan(content.indexOf("Подключено: Sofia"));
 });

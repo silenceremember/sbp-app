@@ -1,9 +1,11 @@
-import { useJournal, type EngineEvent, type Entry } from "./journal";
+import { JournalRows } from "./JournalRows";
+import { useJournal, type EngineEvent, type TrafficEvent, type Entry } from "./journal";
 import { ToggleSwitch } from "./ToggleSwitch";
 import { ServerSelect } from "./ServerSelect";
 import { Connections } from "./ActiveConnections";
 import { TrafficBackdrop, useTrafficHistory } from "./TrafficBackdrop";
 import {
+  useCallback,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -163,6 +165,7 @@ function fitLogHeight(value: number, maximum: number) {
   return Math.max(logExpandedMinimum, Math.min(value, maximum));
 }
 export function ConnectionLog({
+  labels,
   runtime,
   profiles,
   library,
@@ -172,6 +175,7 @@ export function ConnectionLog({
   onSaved?: (lib: Library) => void;
   runtime: Runtime;
   profiles: Profile[];
+  labels: ReadonlyMap<string, string>;
 }) {
   const [pane, setPane] = useState("logs");
   const dock = useRef<HTMLElement>(null);
@@ -182,6 +186,7 @@ export function ConnectionLog({
   const entries = useSyncExternalStore(journal.subscribe, journal.snapshot);
   const append = journal.append;
   const [follow, setFollow] = useState(true);
+  const pauseFollow = useCallback(() => setFollow(false), []);
   const [height, setHeight] = useState(155);
   const [query, setQuery] = useState("");
   const [checking, setChecking] = useState(false);
@@ -192,7 +197,18 @@ export function ConnectionLog({
     return () => clearTimeout(timer);
   }, [copied]);
   const lastEngineEvent = useRef(0);
-  const [level, setLevel] = useState<"all" | Entry["level"]>("all");
+  const lastTrafficEvent = useRef(0);
+  const clearing = useRef(false);
+  const reset = useRef(0);
+  const profileNames = useRef(new Map<string, string>());
+  useEffect(() => {
+    profileNames.current = new Map(profiles.map((profile) => [
+      profile.id, profile.server_label ? profile.server_label + " / " + (labels.get(profile.id) ?? profile.protocol.toUpperCase()) : profile.name,
+    ]));
+  }, [profiles, labels]);
+  const [level, setLevel] = useState<
+    "all" | "traffic" | "proxy" | "direct" | "block" | "service" | Entry["level"]
+  >("all");
   const gesture = useRef<{ y: number; height: number } | null>(null);
   const boundedHeight = (value: number) => fitLogHeight(value, maximum);
   function begin(e: PointerEvent<HTMLElement>) {
@@ -265,24 +281,29 @@ export function ConnectionLog({
   }, []);
   const list = useRef<HTMLDivElement>(null),
     last = useRef("");
+  // The engine queue and the status poll are independent. Drain the queue
+  // before reporting a final state, even for a sub-second connection.
+  const readEngine = useCallback(async () => {
+    if (demoEnabled) return;
+    const generation = reset.current;
+    try {
+      const events = await call<EngineEvent[]>("engine_events", { after: lastEngineEvent.current });
+      journal.watch("engine_events", null);
+      const fresh = events.filter((event) => event.id > lastEngineEvent.current);
+      if (fresh.length) {
+        lastEngineEvent.current = fresh[fresh.length - 1].id;
+        if (generation === reset.current) journal.events(fresh);
+      }
+    } catch (e) {
+      journal.watch("engine_events", "Журнал движка: " + errorText(e));
+    }
+  }, [journal]);
   useEffect(() => {
     if (demoEnabled) return;
     let disposed = false;
     let timer: ReturnType<typeof setTimeout>;
     async function poll() {
-      try {
-        const after = lastEngineEvent.current;
-        const events = await call<EngineEvent[]>("engine_events", { after });
-        if (disposed) return;
-        journal.watch("engine_events", null);
-        const fresh = events.filter((event) => event.id > after);
-        if (fresh.length) {
-          lastEngineEvent.current = fresh[fresh.length - 1].id;
-          journal.events(fresh);
-        }
-      } catch (e) {
-        if (!disposed) journal.watch("engine_events", "Журнал движка: " + errorText(e));
-      }
+      await readEngine();
       if (!disposed) timer = setTimeout(poll, 750);
     }
     void poll();
@@ -290,7 +311,49 @@ export function ConnectionLog({
       disposed = true;
       clearTimeout(timer);
     };
-  }, []);
+  }, [readEngine]);
+  useEffect(() => {
+    if (demoEnabled) return;
+    let disposed = false;
+    let timer: ReturnType<typeof setTimeout>;
+    async function poll() {
+      const generation = reset.current;
+      try {
+        if (clearing.current) return;
+        const after = lastTrafficEvent.current;
+        const events = await call<TrafficEvent[]>("traffic_events", { after });
+        if (disposed || generation !== reset.current) return;
+        journal.watch("traffic_events", null);
+        const fresh = events.filter((event) => event.seq > after);
+        if (fresh.length) {
+          lastTrafficEvent.current = fresh[fresh.length - 1].seq;
+          journal.traffic(fresh, profileNames.current);
+        }
+      } catch (e) {
+        if (!disposed) journal.watch("traffic_events", "Журнал маршрутов: " + errorText(e));
+      } finally {
+        if (!disposed && runtime.session_active) timer = setTimeout(poll, 750);
+      }
+    }
+    void poll();
+    return () => {
+      disposed = true;
+      clearTimeout(timer);
+    };
+  }, [journal, runtime.session_active]);
+  async function clearLogs() {
+    if (clearing.current) return;
+    clearing.current = true;
+    reset.current++;
+    journal.clear();
+    try {
+      if (!demoEnabled) await call("clear_traffic_events");
+    } catch (e) {
+      journal.error(e);
+    } finally {
+      clearing.current = false;
+    }
+  }
   async function diagnose() {
     setChecking(true);
     try {
@@ -327,13 +390,19 @@ export function ConnectionLog({
     };
     const profile = profiles.find((p) => p.id === runtime.profile_id);
     const status = state[runtime.state] || runtime.state;
-    const details = runtime.state === "connected"
-      ? runtime.mode === "vpn" ? "VPN устройства" : runtime.port ? "Прокси 127.0.0.1:" + runtime.port : "Прокси"
-      : "";
-    const message = [status, profile?.name, details, runtime.error && errorText(runtime.error)]
+    const details = runtime.state === "connected" && runtime.mode === "vpn" ? "VPN устройства" : "";
+    const message = [status, profile && (profileNames.current.get(profile.id) || profile.name), details, runtime.error && errorText(runtime.error)]
       .filter(Boolean).join(": ");
-    journal.status(runtime.state, runtime.profile_id, message, runtime.error);
-  }, [journal, runtime.state, runtime.profile_id, runtime.error, runtime.switches, runtime.mode, runtime.port, profiles]);
+    const generation = reset.current;
+    const publish = () => {
+      if (key !== last.current || generation !== reset.current) return;
+      journal.status(runtime.state, runtime.profile_id, message, runtime.error);
+      if (runtime.state === "connected" && library?.settings.advanced?.network?.log_level === "none")
+        journal.append("Запись адресов отключена. Измените уровень журнала в настройках движков.");
+    };
+    if (runtime.state === "connected" || runtime.error) void readEngine().then(publish);
+    else publish();
+  }, [journal, readEngine, runtime.state, runtime.profile_id, runtime.error, runtime.switches, runtime.mode, runtime.port, profiles]);
   useEffect(() => {
     const faults = new Map<string, string>();
     for (const target of runtime.route_targets ?? []) {
@@ -366,7 +435,10 @@ export function ConnectionLog({
   const needle = query.trim().toLocaleLowerCase();
   const visible = entries.filter(
     (entry) =>
-      (level === "all" || entry.level === level) &&
+      (level === "all" || entry.level === level || entry.route === level ||
+        (level === "proxy" && entry.route === "profile") ||
+        (level === "traffic" && !!entry.route) ||
+        (level === "service" && !entry.route)) &&
       `${entry.time} ${entry.level} ${entry.text}`
         .toLocaleLowerCase()
         .includes(needle),
@@ -438,6 +510,7 @@ export function ConnectionLog({
               type="search"
               aria-label="Фильтр логов"
               placeholder="Поиск в логах"
+              title="Адрес, сервер или правило. Запросы в обход SBP здесь не видны."
               value={query}
               onChange={(e) => setQuery(e.target.value)}
             />
@@ -446,10 +519,15 @@ export function ConnectionLog({
               value={level}
               onChange={(e) => setLevel(e.target.value as typeof level)}
             >
-              <option value="all">Все уровни</option>
-              <option value="info">INFO</option>
-              <option value="warn">WARN</option>
-              <option value="error">ERROR</option>
+              <option value="all">Все события</option>
+              <option value="traffic">Трафик</option>
+              <option value="proxy">Через сервер</option>
+              <option value="direct">Напрямую</option>
+              <option value="block">Блокировки</option>
+              <option value="service">Служебные</option>
+              <option value="info">Информация</option>
+              <option value="warn">Предупреждения</option>
+              <option value="error">Ошибки</option>
             </ServerSelect>
           </div>
           <label>
@@ -500,7 +578,7 @@ export function ConnectionLog({
           <button
             className="icon-button"
             aria-label="Очистить логи"
-            onClick={journal.clear}
+            onClick={() => void clearLogs()}
           >
             <Trash2 size={13} />
           </button>
@@ -510,6 +588,7 @@ export function ConnectionLog({
             <Connections
               runtime={runtime}
               library={library}
+              profileNames={profileNames}
               onSaved={onSaved}
               active={pane === "connections" && height !== logStripHeight}
             />
@@ -517,13 +596,7 @@ export function ConnectionLog({
           <div className="log-content" hidden={pane !== "logs"}>
             <TrafficBackdrop points={traffic} />
             <div className="log-lines" ref={list} role="log" aria-live="polite">
-              {visible.map((entry) => (
-                <div key={entry.id} className={entry.level}>
-                  <time>{entry.time}</time>
-                  <span>{entry.level.toUpperCase()}</span>
-                  <span>{entry.text}</span>
-                </div>
-              ))}
+              <JournalRows entries={visible} onInspect={pauseFollow} />
               {!visible.length && (
                 <span className="muted">
                   {entries.length

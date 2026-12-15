@@ -10,10 +10,13 @@ use sbp_core::{
 use sha2::{Digest, Sha256};
 use std::{sync::Arc, time::Duration};
 
-/// A user-supplied leaf certificate pin replaces CA trust, never TLS proof of possession.
+/// Both modes verify the server's handshake signature. Only Pinned may carry HTTP.
 #[derive(Debug)]
-struct PinnedCertificate([u8; 32]);
-impl ServerCertVerifier for PinnedCertificate {
+enum PanelCertificate {
+    Pinned([u8; 32]),
+    Probe,
+}
+impl ServerCertVerifier for PanelCertificate {
     fn verify_server_cert(
         &self,
         end: &CertificateDer<'_>,
@@ -22,8 +25,10 @@ impl ServerCertVerifier for PinnedCertificate {
         _: &[u8],
         _: UnixTime,
     ) -> Result<ServerCertVerified, rustls::Error> {
-        if Sha256::digest(end.as_ref()).as_slice() != self.0 {
-            return Err(rustls::Error::General("certificate_pin_mismatch".into()));
+        if let Self::Pinned(pin) = self {
+            if Sha256::digest(end.as_ref()).as_slice() != pin {
+                return Err(rustls::Error::General("certificate_pin_mismatch".into()));
+            }
         }
         Ok(ServerCertVerified::assertion())
     }
@@ -60,6 +65,51 @@ impl ServerCertVerifier for PinnedCertificate {
     }
 }
 
+fn panel_tls(mode: PanelCertificate) -> Result<rustls::ClientConfig, &'static str> {
+    Ok(rustls::ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .map_err(|_| "tls_configuration_failed")?
+    .dangerous()
+    .with_custom_certificate_verifier(Arc::new(mode))
+    .with_no_client_auth())
+}
+
+/// Complete a fresh TLS handshake without any application data. No HTTP client,
+/// redirects, resumption cache, client certificate, subscription path or token.
+pub async fn probe_panel_certificate(source: &SubscriptionSource) -> Result<String, &'static str> {
+    let url = source.manifest_url();
+    let host = match url.host().ok_or("invalid_subscription_url")? {
+        url::Host::Domain(domain) => domain.to_owned(),
+        url::Host::Ipv4(ip) => ip.to_string(),
+        url::Host::Ipv6(ip) => ip.to_string(),
+    };
+    let name = ServerName::try_from(host.clone()).map_err(|_| "invalid_subscription_url")?;
+    let port = url
+        .port_or_known_default()
+        .ok_or("invalid_subscription_url")?;
+    let connector = tokio_rustls::TlsConnector::from(Arc::new(panel_tls(PanelCertificate::Probe)?));
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let tcp = tokio::net::TcpStream::connect((host.as_str(), port))
+            .await
+            .map_err(|_| "subscription_network_failed")?;
+        let stream = connector
+            .connect(name, tcp)
+            .await
+            .map_err(|_| "subscription_network_failed")?;
+        let leaf = stream
+            .get_ref()
+            .1
+            .peer_certificates()
+            .and_then(|chain| chain.first())
+            .ok_or("subscription_network_failed")?;
+        Ok(format!("{:x}", Sha256::digest(leaf.as_ref())))
+    })
+    .await
+    .map_err(|_| "subscription_network_failed")?
+}
+
 pub fn client(pin: &str) -> Result<reqwest::Client, &'static str> {
     client_with_proxy(pin, None)
 }
@@ -88,14 +138,7 @@ pub fn client_with_proxy(
             *value = u8::from_str_radix(&pin[i * 2..i * 2 + 2], 16)
                 .map_err(|_| "invalid_certificate_pin")?;
         }
-        let tls = rustls::ClientConfig::builder_with_provider(Arc::new(
-            rustls::crypto::ring::default_provider(),
-        ))
-        .with_safe_default_protocol_versions()
-        .map_err(|_| "tls_configuration_failed")?
-        .dangerous()
-        .with_custom_certificate_verifier(Arc::new(PinnedCertificate(bytes)))
-        .with_no_client_auth();
+        let tls = panel_tls(PanelCertificate::Pinned(bytes))?;
         builder = builder.use_preconfigured_tls(tls);
     }
     builder.build().map_err(|_| "subscription_client_failed")
@@ -435,6 +478,135 @@ async fn refresh_external(
         },
         profiles,
     ))
+}
+
+#[cfg(test)]
+mod trust_tests {
+    use super::*;
+    use rustls::{
+        pki_types::PrivateKeyDer,
+        sign::{CertifiedKey, SingleCertAndKey},
+    };
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    fn panel(wrong_key: bool) -> (tokio_rustls::TlsAcceptor, String) {
+        let cert = rcgen::generate_simple_self_signed(vec!["127.0.0.1".into()]).unwrap();
+        let pin = format!("{:x}", Sha256::digest(cert.cert.der()));
+        let key = if wrong_key {
+            rcgen::KeyPair::generate().unwrap()
+        } else {
+            cert.signing_key
+        };
+        let der = PrivateKeyDer::Pkcs8(key.serialize_der().into());
+        let signer = rustls::crypto::ring::sign::any_supported_type(&der).unwrap();
+        // A custom resolver lets us test a server that presents someone else's
+        // certificate and therefore cannot produce a valid handshake signature.
+        let pair = CertifiedKey::new(vec![cert.cert.der().clone()], signer);
+        let config = rustls::ServerConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_cert_resolver(Arc::new(SingleCertAndKey::from(pair)));
+        (tokio_rustls::TlsAcceptor::from(Arc::new(config)), pin)
+    }
+
+    #[tokio::test]
+    async fn panel_probe_sends_no_http_and_only_the_confirmed_leaf_gets_the_token() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let token = "A".repeat(43);
+        let url = format!(
+            "https://{}/private/s/{token}/manifest.json",
+            listener.local_addr().unwrap()
+        );
+        let source = SubscriptionSource::parse(&url).unwrap();
+        let (acceptor, expected) = panel(false);
+        let server = tokio::spawn(async move {
+            // Normal CA validation fails before any application data.
+            assert!(
+                acceptor
+                    .accept(listener.accept().await.unwrap().0)
+                    .await
+                    .is_err()
+            );
+            let mut probe = acceptor
+                .accept(listener.accept().await.unwrap().0)
+                .await
+                .unwrap();
+            let mut request = Vec::new();
+            // The probe may drop TLS without a close_notify.
+            let _ = probe.read_to_end(&mut request).await;
+            assert!(request.is_empty());
+            // A changed leaf also fails before sending credentials.
+            assert!(
+                acceptor
+                    .accept(listener.accept().await.unwrap().0)
+                    .await
+                    .is_err()
+            );
+            let mut trusted = acceptor
+                .accept(listener.accept().await.unwrap().0)
+                .await
+                .unwrap();
+            while !request.ends_with(b"\r\n\r\n") {
+                assert!(request.len() < 8192);
+                request.push(trusted.read_u8().await.unwrap());
+            }
+            let request = String::from_utf8(request).unwrap().to_ascii_lowercase();
+            assert!(request.starts_with("get /private/client/v1/manifest "));
+            assert!(request.contains(&format!(
+                "authorization: bearer {}",
+                token.to_ascii_lowercase()
+            )));
+            trusted
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}")
+                .await
+                .unwrap();
+        });
+        let request = async |client: reqwest::Client| {
+            fetch(
+                &client,
+                source.manifest_url().clone(),
+                source.bearer_token(),
+            )
+            .await
+        };
+        assert_eq!(
+            request(client("").unwrap()).await.err(),
+            Some("subscription_certificate_required")
+        );
+        let pin = probe_panel_certificate(&source).await.unwrap();
+        assert_eq!(pin, expected);
+        assert_eq!(
+            request(client(&"00".repeat(32)).unwrap()).await.err(),
+            Some("subscription_certificate_mismatch")
+        );
+        assert_eq!(request(client(&pin).unwrap()).await.unwrap(), b"{}");
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn probe_rejects_a_server_without_the_private_key() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!(
+            "https://{}/s/{}/manifest.json",
+            listener.local_addr().unwrap(),
+            "B".repeat(43)
+        );
+        let source = SubscriptionSource::parse(&url).unwrap();
+        let (acceptor, _) = panel(true);
+        let server = tokio::spawn(async move {
+            assert!(
+                acceptor
+                    .accept(listener.accept().await.unwrap().0)
+                    .await
+                    .is_err()
+            );
+        });
+        assert!(probe_panel_certificate(&source).await.is_err());
+        server.await.unwrap();
+    }
 }
 
 #[cfg(test)]

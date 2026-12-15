@@ -25,7 +25,7 @@ export type ContextTarget = {
 };
 type Props = {
   library: Library;
-  addSubscription: (kind: "sbp" | "external") => void;
+  addSubscription: () => void;
   importProfiles: (text: string) => void;
   visible: Profile[];
   selected: string | null;
@@ -341,17 +341,7 @@ export function ProfileActions(p: Props) {
             disabled={disabled}
             onClick={() => {
               close();
-              p.addSubscription("sbp");
-            }}
-          >
-            Добавить SBP
-          </button>
-          <button
-            role="menuitem"
-            disabled={disabled}
-            onClick={() => {
-              close();
-              p.addSubscription("external");
+              p.addSubscription();
             }}
           >
             Добавить подписку
