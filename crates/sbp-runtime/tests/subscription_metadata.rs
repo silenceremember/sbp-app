@@ -171,3 +171,272 @@ async fn device_refresh_is_bounded_and_preserves_manifest_order_across_three_nod
     assert!((2..=4).contains(&observed.load(Ordering::SeqCst)));
     server.abort();
 }
+
+mod replicated {
+    use super::*;
+    use sbp_core::subscription::PanelMirror;
+    use sbp_runtime::subscriptions::refresh_replicated;
+    use serde_json::json;
+    use tokio::time::{Duration, timeout};
+
+    const MANIFEST: &str = "/private/client/v1/manifest";
+    const PROFILE: &str = "/private/client/v1/profile/1/1";
+
+    fn link(authority: &str) -> String {
+        format!(
+            "https://{authority}/private/s/{}/manifest.json",
+            "A".repeat(43)
+        )
+    }
+
+    fn manifest(revision: u64, devices: u64) -> String {
+        let devices: Vec<_> = (1..=devices)
+            .map(|id| {
+                json!({
+                    "binding_id":1, "device_id":id, "generation":1, "server":"test", "name":"Test",
+                    "method":"xray", "profile_path":format!("/private/client/v1/profile/1/{id}")
+                })
+            })
+            .collect();
+        json!({
+            "schema":"linker.subscription.v1", "active":true, "name":"Test", "revision":revision,
+            "expires_at":"9999-12-31T23:59:59Z", "refresh_after_seconds":300, "devices":devices
+        })
+        .to_string()
+    }
+
+    fn response(code: u16, body: &str) -> String {
+        format!(
+            "HTTP/1.1 {code} Test\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+    }
+
+    struct Panel {
+        endpoint: PanelMirror,
+        requests: Arc<Mutex<Vec<String>>>,
+        server: tokio::task::JoinHandle<()>,
+    }
+
+    impl Panel {
+        async fn new(handler: impl Fn(&str) -> String + Send + Sync + 'static) -> Self {
+            let requests = Arc::new(Mutex::new(Vec::new()));
+            let seen = requests.clone();
+            let (base, pin, server) = subscription_server(move |request| {
+                let path = request.split_whitespace().nth(1).unwrap();
+                seen.lock().unwrap().push(path.into());
+                assert!(request.contains(&format!("Bearer {}", "A".repeat(43))));
+                std::future::ready(handler(path))
+            })
+            .await;
+            Self {
+                endpoint: PanelMirror {
+                    authority: base.strip_prefix("https://").unwrap().into(),
+                    pin,
+                },
+                requests,
+                server,
+            }
+        }
+
+        fn paths(&self) -> Vec<String> {
+            self.requests.lock().unwrap().clone()
+        }
+
+        fn url(&self) -> String {
+            link(&self.endpoint.authority)
+        }
+    }
+
+    impl Drop for Panel {
+        fn drop(&mut self) {
+            self.server.abort();
+        }
+    }
+
+    #[tokio::test]
+    async fn stalled_tls_then_503_then_healthy_replica_preserves_primary_identity() {
+        let stalled = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = link(&stalled.local_addr().unwrap().to_string());
+        let pin = "00".repeat(32);
+        let busy = Panel::new(|_| response(503, "")).await;
+        let healthy = Panel::new(|_| response(200, &manifest(2, 0))).await;
+        let mirrors = [busy.endpoint.clone(), healthy.endpoint.clone()];
+        let (saved, _) = timeout(
+            Duration::from_secs(10),
+            refresh_replicated("id", &url, &pin, None, None, &mirrors),
+        )
+        .await
+        .expect("TLS connect timeout must be shorter than the HTTP timeout")
+        .unwrap();
+        assert_eq!(busy.paths(), [MANIFEST]);
+        assert_eq!(healthy.paths(), [MANIFEST]);
+        assert_eq!(saved.url, url);
+        assert_eq!(saved.certificate_sha256, pin);
+        assert_eq!(saved.mirrors, mirrors);
+        assert_eq!(saved.last_authority, healthy.endpoint.authority);
+    }
+
+    #[tokio::test]
+    async fn partial_download_restarts_on_one_replica_and_cannot_roll_back() {
+        let primary = Panel::new(|path| match path {
+            MANIFEST => response(200, &manifest(7, 1)),
+            _ => response(502, ""),
+        })
+        .await;
+        let good = Panel::new(|path| match path {
+            MANIFEST => response(200, &manifest(8, 1)),
+            PROFILE => response(
+                200,
+                r#"{"method":"xray","credential":"socks://192.0.2.1:1080#test"}"#,
+            ),
+            _ => response(404, ""),
+        })
+        .await;
+        let (saved, profiles) = refresh_replicated(
+            "id",
+            &primary.url(),
+            &primary.endpoint.pin,
+            None,
+            None,
+            &[good.endpoint.clone()],
+        )
+        .await
+        .unwrap();
+        assert_eq!(primary.paths(), [MANIFEST, PROFILE]);
+        assert_eq!(good.paths(), [MANIFEST, PROFILE]);
+        assert_eq!(saved.manifest.revision, 8);
+        assert_eq!(profiles.len(), 1);
+        assert_eq!(profiles[0].id, "id:1:1");
+        let stale = Panel::new(|_| response(200, &manifest(6, 1))).await;
+        let err = refresh_replicated(
+            "id",
+            &primary.url(),
+            &primary.endpoint.pin,
+            None,
+            None,
+            &[stale.endpoint.clone(), good.endpoint.clone()],
+        )
+        .await
+        .err();
+        assert_eq!(err, Some("subscription_revision_rollback"));
+        assert_eq!(stale.paths(), [MANIFEST]);
+        assert_eq!(good.paths(), [MANIFEST, PROFILE]);
+    }
+
+    #[tokio::test]
+    async fn refusal_redirect_invalid_manifest_or_expiry_never_tries_another_authority() {
+        let standby = Panel::new(|_| response(200, &manifest(1, 0))).await;
+        let mirrors = [standby.endpoint.clone()];
+        for (reply, expected) in [
+            (response(401, ""), "subscription_access_denied"),
+            (response(403, ""), "subscription_access_denied"),
+            (response(404, ""), "subscription_access_denied"),
+            (response(429, ""), "subscription_server_unavailable"),
+            (
+                format!(
+                    "HTTP/1.1 302 Found\r\nLocation: https://{}{MANIFEST}\r\nContent-Length: 0\r\n\r\n",
+                    standby.endpoint.authority
+                ),
+                "subscription_server_unavailable",
+            ),
+            (response(200, "{}"), "invalid_manifest"),
+        ] {
+            let primary = Panel::new(move |_| reply.clone()).await;
+            let result = refresh_replicated(
+                "id",
+                &primary.url(),
+                &primary.endpoint.pin,
+                None,
+                None,
+                &mirrors,
+            )
+            .await;
+            assert_eq!(result.err(), Some(expected));
+            assert_eq!(primary.paths(), [MANIFEST]);
+        }
+        let expired =
+            Panel::new(|_| response(200, &manifest(2, 1).replace("9999-", "2000-"))).await;
+        let (saved, profiles) = refresh_replicated(
+            "id",
+            &expired.url(),
+            &expired.endpoint.pin,
+            None,
+            None,
+            &mirrors,
+        )
+        .await
+        .unwrap();
+        assert!(profiles.is_empty());
+        assert_eq!(saved.last_authority, expired.endpoint.authority);
+        assert_eq!(expired.paths(), [MANIFEST]);
+        assert!(standby.paths().is_empty());
+    }
+
+    #[tokio::test]
+    async fn wrong_pins_stop_before_http_and_outages_have_a_distinct_error() {
+        let primary = Panel::new(|_| response(503, "")).await;
+        let busy = Panel::new(|_| response(500, "")).await;
+        let standby = Panel::new(|_| response(200, &manifest(1, 0))).await;
+        let mut mirrors = [busy.endpoint.clone(), standby.endpoint.clone()];
+        let url = primary.url();
+        let pin = &primary.endpoint.pin;
+        assert_eq!(
+            refresh_replicated("id", &url, "", None, None, &mirrors)
+                .await
+                .err(),
+            Some("invalid_certificate_pin")
+        );
+        assert_eq!(
+            refresh_replicated("id", &url, &"00".repeat(32), None, None, &mirrors)
+                .await
+                .err(),
+            Some("subscription_certificate_mismatch")
+        );
+        assert!(primary.paths().is_empty());
+        mirrors[0].pin = pin.clone();
+        assert_eq!(
+            refresh_replicated("id", &url, pin, None, None, &mirrors)
+                .await
+                .err(),
+            Some("subscription_certificate_mismatch")
+        );
+        assert!(busy.paths().is_empty());
+        assert!(standby.paths().is_empty());
+        assert_eq!(
+            refresh_replicated("id", &url, pin, None, None, &[busy.endpoint.clone()])
+                .await
+                .err(),
+            Some("subscription_mirrors_unavailable")
+        );
+        assert_eq!(
+            refresh_replicated("id", &url, pin, None, None, &[])
+                .await
+                .err(),
+            Some("subscription_server_unavailable")
+        );
+    }
+
+    #[tokio::test]
+    async fn profile_revocation_prevents_failover_even_if_other_profile_fails() {
+        let primary = Panel::new(|path| match path {
+            MANIFEST => response(200, &manifest(1, 2)),
+            PROFILE => response(503, ""),
+            _ => response(403, ""),
+        })
+        .await;
+        let standby = Panel::new(|_| response(200, &manifest(1, 0))).await;
+        let result = refresh_replicated(
+            "id",
+            &primary.url(),
+            &primary.endpoint.pin,
+            None,
+            None,
+            &[standby.endpoint.clone()],
+        )
+        .await;
+        assert_eq!(result.err(), Some("subscription_server_unavailable"));
+        assert_eq!(primary.paths().len(), 3);
+        assert!(standby.paths().is_empty());
+    }
+}

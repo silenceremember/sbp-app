@@ -22,7 +22,7 @@ import { ProfileActions, type ContextTarget } from "./ProfileActions";
 import { type TestKind, type TestResults } from "./api";
 import { SubscriptionAdd, useSubscriptionTrust } from "./Subscriptions";
 import { useSubscriptionLink } from "./useSubscriptionLink";
-import { subscriptionTarget } from "./subscriptionLink";
+import { subscriptionTarget, unwrapLink } from "./subscriptionLink";
 import { UpdateAction, UpdateProvider } from "./Updates";
 import { WindowBar, ConnectionLog, useDemoTaskbar } from "./WindowChrome";
 import { ConnectionRows, ServerProtocols } from "./ConnectionRows";
@@ -165,7 +165,7 @@ function AppWindow() {
   const [testResults, setTestResults] = useState<TestResults>({});
   const [modal, setModal] = useState<"import" | "delete" | null>(null);
   const [importText, setImportText] = useState("");
-  const importingSubscription = /^(?:https?|sbp):\/\/[^\s]+$/i.test(importText.trim());
+  const importingSubscription = /^(?:https?|sbp):\/\/[^\s]+$/i.test(unwrapLink(importText));
   const [importGroup, setImportGroup] = useState("Без группы");
   const [editor, setEditor] = useState<ProfileDraft | null>(null);
   const [settings, setSettings] = useState<Settings | null>(null);
@@ -181,6 +181,7 @@ function AppWindow() {
   const [startupFailed, setStartupFailed] = useState(false);
   const subscriptionImport = useSubscriptionTrust(task, (value) => {
     accept(value);
+    setSelected(value.selected);
     setImportText("");
     setModal(null);
   });
@@ -558,7 +559,7 @@ function AppWindow() {
       setEditor(await call<ProfileDraft>("get_profile", { id: profile.id }));
     });
   const reviewImport = (text: string) => {
-    if (/^(?:https?|sbp):\/\/[^\s]+$/i.test(text.trim())) {
+    if (/^(?:https?|sbp):\/\/[^\s]+$/i.test(unwrapLink(text))) {
       try {
         setSubscriptionDialog({ url: subscriptionTarget(text) });
       } catch (error) {
@@ -583,6 +584,7 @@ function AppWindow() {
         group: importGroup,
       });
       accept(value);
+      setSelected(value.selected);
       setImportText("");
       setModal(null);
     });
@@ -1203,7 +1205,11 @@ function AppWindow() {
         <SubscriptionAdd
           initialUrl={subscriptionDialog.url}
           close={() => setSubscriptionDialog(null)}
-          accept={accept}
+          accept={(value) => {
+            accept(value);
+            setSelected(value.selected);
+            setQuery("");
+          }}
           task={task}
           busy={busy}
         />

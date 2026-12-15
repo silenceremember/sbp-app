@@ -37,8 +37,91 @@ impl Usage {
     }
 }
 
+// A mirror can only replace the authority of the original SBP device link.
+// The path, device credential and HTTPS scheme must remain identical.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PanelMirror {
+    pub authority: String,
+    pub pin: String,
+}
+
+fn valid_pin(pin: &str) -> bool {
+    pin.len() == 64 && pin.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+impl PanelMirror {
+    pub fn url(&self, primary: &str) -> Result<String, &'static str> {
+        const BAD: &str = "invalid_subscription_mirror";
+        SubscriptionSource::parse(primary)?;
+        let parsed = Url::parse(primary).map_err(|_| BAD)?;
+        if self.authority.len() > 260
+            || !valid_pin(&self.pin)
+            || !self
+                .authority
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"-.:[]".contains(&c))
+        {
+            return Err(BAD);
+        }
+        let candidate = Url::parse(&format!("https://{}", self.authority)).map_err(|_| BAD)?;
+        let host = candidate.host_str().ok_or(BAD)?;
+        let port = candidate.port_or_known_default().ok_or(BAD)?;
+        if port == 0
+            || !format!("{host}:{port}").eq_ignore_ascii_case(&self.authority)
+            || candidate.origin() == parsed.origin()
+        {
+            return Err(BAD);
+        }
+        let url = format!("https://{}{}", self.authority, parsed.path());
+        SubscriptionSource::parse(&url)?;
+        Ok(url)
+    }
+}
+
+/// This fragment is local to the client. Never send the list to a server.
+pub fn split_mirrors(input: &str) -> Result<(&str, Vec<PanelMirror>), &'static str> {
+    const BAD: &str = "invalid_subscription_mirror";
+    let input = input.trim();
+    let Some((primary, fragment)) = input.split_once('#') else {
+        return Ok((input, vec![]));
+    };
+    if !fragment.contains("&mirror=") {
+        return Ok((input, vec![]));
+    }
+    if input.len() > 8192 {
+        return Err(BAD);
+    }
+    let mut parts = fragment.split("&mirror=");
+    let head = parts.next().ok_or(BAD)?;
+    if !valid_pin(head.strip_prefix("sha256=").ok_or(BAD)?) {
+        return Err(BAD);
+    }
+    let mut mirrors = Vec::new();
+    let mut seen = HashSet::new();
+    for pair in parts {
+        if mirrors.len() >= 7 {
+            return Err(BAD);
+        }
+        let (authority, pin) = pair.split_once(',').ok_or(BAD)?;
+        let mirror = PanelMirror {
+            authority: authority.to_ascii_lowercase(),
+            pin: pin.to_ascii_lowercase(),
+        };
+        mirror.url(primary)?;
+        if !seen.insert(mirror.authority.clone()) {
+            return Err(BAD);
+        }
+        mirrors.push(mirror);
+    }
+    Ok((&input[..primary.len() + 1 + head.len()], mirrors))
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct SavedSubscription {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mirrors: Vec<PanelMirror>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub last_authority: String,
     #[serde(default)]
     pub preferences: SubscriptionPreferences,
     pub id: String,
@@ -70,6 +153,9 @@ impl Default for SubscriptionPreferences {
 }
 #[derive(Serialize)]
 pub struct SubscriptionSummary {
+    pub mirror_count: usize,
+    pub last_authority: String,
+    pub using_mirror: bool,
     pub usage: Usage,
     pub routing: Vec<crate::advanced::RouteRule>,
     pub kind: String,
@@ -87,6 +173,12 @@ pub struct SubscriptionSummary {
 impl SavedSubscription {
     pub fn summary(&self) -> SubscriptionSummary {
         SubscriptionSummary {
+            mirror_count: self.mirrors.len(),
+            last_authority: self.last_authority.clone(),
+            using_mirror: self
+                .mirrors
+                .iter()
+                .any(|m| m.authority.eq_ignore_ascii_case(&self.last_authority)),
             usage: self.manifest.usage.clone(),
             routing: self.manifest.routing.clone(),
             kind: if self.manifest.schema == "sbp.external.v1" {
@@ -291,6 +383,52 @@ impl Manifest {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn mirror_links_preserve_the_device_and_never_relax_tls() {
+        let url = format!(
+            "https://one.test:9443/linker/s/{}/manifest.json",
+            "x".repeat(43)
+        );
+        let pin = "A".repeat(64);
+        let base = format!("{url}#sha256={pin}");
+        let link = format!("{base}&mirror=two.test:9443,{pin}&mirror=[::1]:443,{pin}");
+        let (original, mirrors) = split_mirrors(&link).unwrap();
+        assert_eq!(original, base);
+        assert_eq!(mirrors.len(), 2);
+        assert_eq!(mirrors[0].pin, pin.to_lowercase());
+        assert_eq!(
+            mirrors[0].url(&url).unwrap(),
+            url.replace("one.test", "two.test")
+        );
+        assert_eq!(
+            mirrors[1].url(&url).unwrap(),
+            url.replace("one.test:9443", "[::1]:443")
+        );
+        assert!(split_mirrors(&base).unwrap().1.is_empty());
+        assert!(
+            split_mirrors(&format!("{url}&mirror=x:443,{pin}"))
+                .unwrap()
+                .1
+                .is_empty()
+        );
+        assert!(split_mirrors(&format!("{url}#sha256=&mirror=two.test:443,{pin}")).is_err());
+        assert!(split_mirrors(&format!("{base}&mirror=two.test:443,")).is_err());
+        assert!(split_mirrors(&format!("{link}&mirror=TWO.TEST:9443,{pin}")).is_err());
+        for bad in [
+            "one.test:9443",
+            "http://bad.test:443",
+            "bad.test",
+            "bad.test:0",
+            "user@host:443",
+            "host:443/path",
+            "host:443#x",
+            "host:443?x",
+            "host:443&more=1",
+        ] {
+            assert!(split_mirrors(&format!("{base}&mirror={bad},{pin}")).is_err());
+        }
+    }
 
     #[test]
     fn retired_provider_does_not_block_other_profiles_in_a_subscription() {

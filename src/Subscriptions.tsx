@@ -1,5 +1,5 @@
 import { ToggleSwitch } from "./ToggleSwitch";
-import { subscriptionTarget } from "./subscriptionLink";
+import { subscriptionTarget, unwrapLink } from "./subscriptionLink";
 import { useDialogFocus } from "./useDialogFocus";
 import { SettingLabel } from "./SettingHint";
 import { ServerDisclosure } from "./ServerChevron";
@@ -187,6 +187,7 @@ export function SubscriptionAdd({
     if (!pending) close();
   });
   const title = "Добавить подписку";
+  const replicas = url.includes("/manifest.json#sha256=") ? (url.match(/&mirror=/g) ?? []).length : 0;
   return (
     <>
       <div
@@ -234,12 +235,13 @@ export function SubscriptionAdd({
               value={url}
               readOnly={pending}
               onChange={(e) => {
-                setUrl(e.target.value);
+                setUrl(unwrapLink(e.target.value));
                 clearError();
               }}
             />
             <small className="muted">
-              SBP, V2Ray / Base64, Clash / Clash Meta, Xray и sing-box JSON.
+              {replicas ? "Если основная панель недоступна, SBP проверит резервные адреса."
+                : "SBP, V2Ray / Base64, Clash / Clash Meta, Xray и sing-box JSON."}
             </small>
             {error && (
               <small role="alert" style={{ color: "var(--danger)" }}>
@@ -287,6 +289,12 @@ export function SubscriptionOptions({
   return (
     <details className="subscription-options" open={expanded || undefined}>
       <ServerDisclosure>Параметры подписки</ServerDisclosure>
+      {!!subscription.mirror_count && (
+        <div className="setting-row">
+          <span>{subscription.using_mirror ? "Резервная панель" : "Основная панель"}</span>
+          <span>{subscription.last_authority || subscription.server}</span>
+        </div>
+      )}
       <div className="editor-grid">
         <label>
           Название

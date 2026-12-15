@@ -2689,6 +2689,40 @@ test("SBP link uses one subscription form without a manual fingerprint and requi
   await expect(dialog).toHaveCount(0);
 });
 
+test("Discord subscription keeps both pins and reports the active panel without logging the link", async ({ page }) => {
+  const token = "z".repeat(43);
+  const link = "https://panel.example/linker/s/" + token + "/manifest.json#sha256=" +
+    "a".repeat(64) + "&mirror=backup.example:9443," + "b".repeat(64);
+  await page.evaluate((link) => {
+    const tauri = (window as any).__TAURI_INTERNALS__;
+    const invoke = tauri.invoke;
+    tauri.invoke = async (command: string, args: any) => {
+      if (command !== "add_subscription") return invoke(command, args);
+      if (args.url !== link || args.pin) throw "invalid_subscription_mirror";
+      (window as any).__sbpTest.subscription({
+        id: "replica", name: "Replicated", kind: "sbp", server: "panel.example",
+        active: true, error: null, refreshed_at: 1700000000, expires_at: "2030-01-01T00:00:00Z",
+        preferences: { name: "", refresh_seconds: 0, use_proxy: false, ignore_routing: false },
+        usage: {}, routing: [], mirror_count: 1, using_mirror: true, last_authority: "backup.example:9443",
+      });
+      return invoke("library");
+    };
+  }, link);
+  await page.locator(".configuration-menu summary").click();
+  await page.getByRole("button", { name: "Добавить подписку", exact: true }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByLabel("Ссылка подписки").fill("<" + link + ">");
+  await expect(dialog).toContainText("резервные адреса");
+  await dialog.getByRole("button", { name: "Добавить подписку", exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  const log = page.getByRole("log");
+  await expect(log).toContainText("Резервная панель backup.example:9443");
+  await expect(log).not.toContainText(token);
+  await expect(log).not.toContainText("sha256=");
+  await page.getByRole("button", { name: "Параметры Replicated", exact: true }).click();
+  await expect(page.locator(".subscription-options").getByText("backup.example:9443", {exact: true})).toBeVisible();
+});
+
 test("a fast connection shows engine startup before the final status", async ({ page }) => {
   await page.evaluate(() => {
     const tauri = (window as any).__TAURI_INTERNALS__;

@@ -1,7 +1,12 @@
+// Discord can copy the angle brackets that suppress a link preview.
+export function unwrapLink(input: string): string {
+  return input.trim().replace(/^<((?:https?|sbp):\/\/[^\s<>]+)>$/i, "$1");
+}
+
 // Shared links are also useful when pasted from a message into Portable.
 // Only unwrap our exact envelope and decode once, preserving signed URLs.
 export function subscriptionTarget(input: string): string {
-  const text = input.trim();
+  const text = unwrapLink(input);
   const wrapper = /^(?:sbp:\/\/import\/?\?|https:\/\/silenceremember\.github\.io\/sbp-app\/?#)url=/i;
   const wrapped = wrapper.exec(text);
   if (!wrapped) return text;

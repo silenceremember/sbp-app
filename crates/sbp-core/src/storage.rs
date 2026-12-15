@@ -462,6 +462,8 @@ mod tests {
             .unwrap();
         let personal = lib.profiles[0].clone();
         let saved = SavedSubscription {
+            mirrors: Vec::new(),
+            last_authority: String::new(),
             preferences: Default::default(),
             id: "subscription-a".into(),
             url: "https://example.com/".into(),

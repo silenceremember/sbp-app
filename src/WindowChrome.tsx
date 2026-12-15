@@ -413,11 +413,22 @@ export function ConnectionLog({
     }
     journal.sync("route:", faults);
   }, [journal, runtime.route_targets, profiles]);
+  const lastPanel = useRef(new Map<string, string>());
   useEffect(() => {
     const faults = new Map<string, string>();
+    const used = new Map<string, string>();
     for (const sub of library?.subscriptions ?? []) {
+      if (sub.mirror_count && sub.last_authority) {
+        const previous = lastPanel.current.get(sub.id);
+        used.set(sub.id, sub.last_authority);
+        if (previous !== sub.last_authority && (previous || sub.using_mirror)) {
+          const label = sub.using_mirror ? "Резервная панель" : "Основная панель";
+          journal.append(label + " " + sub.last_authority + " для подписки «" + sub.name + "»");
+        }
+      }
       if (sub.error) faults.set(sub.id, "Подписка " + sub.name + ": " + errorText(sub.error));
     }
+    lastPanel.current = used;
     journal.sync("subscription:", faults);
   }, [journal, library?.subscriptions]);
 

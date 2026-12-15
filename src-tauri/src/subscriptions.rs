@@ -2,7 +2,7 @@ use super::AppState;
 use sbp_core::{
     profiles::Profile,
     storage::{Library, LibraryView},
-    subscription::{self, SavedSubscription, SubscriptionSource},
+    subscription::{self, PanelMirror, SavedSubscription, SubscriptionSource},
 };
 use tauri::{Manager, State};
 
@@ -88,12 +88,16 @@ async fn session_uses(state: &AppState, ids: &[String]) -> bool {
 async fn update(
     app: &tauri::AppHandle,
     state: &AppState,
-    id: &str,
     url: &str,
     pin: &str,
+    mirrors: &[PanelMirror],
     old: Option<&SavedSubscription>,
     proxy_override: Option<bool>,
 ) -> Result<(), String> {
+    let id = old
+        .map(|s| s.id.clone())
+        .unwrap_or_else(subscription::new_id);
+    let id = id.as_str();
     let use_proxy = proxy_override.unwrap_or_else(|| old.is_some_and(|s| s.preferences.use_proxy));
     let proxy_port = if use_proxy {
         let status = state.runtime.status().await;
@@ -106,12 +110,13 @@ async fn update(
     };
     let result = tokio::time::timeout(
         std::time::Duration::from_secs(90),
-        sbp_runtime::subscriptions::refresh_with_proxy(
+        sbp_runtime::subscriptions::refresh_replicated(
             id,
             url,
             pin,
             old.map(|s| &s.manifest),
             proxy_port,
+            mirrors,
         ),
     )
     .await
@@ -125,6 +130,11 @@ async fn update(
             Ok((mut saved, mut profiles)) => {
                 if let Some(old) = old {
                     saved.preferences = old.preferences.clone();
+                    // Reimporting a legacy link only contacts its primary, but should
+                    // not remove the user's existing mirrors from future refreshes.
+                    if mirrors.is_empty() && old.url == url && old.certificate_sha256 == pin {
+                        saved.mirrors.clone_from(&old.mirrors);
+                    }
                 }
                 if saved.preferences.refresh_seconds > 0 {
                     saved.retry_at = subscription::now() + saved.preferences.refresh_seconds as i64;
@@ -195,12 +205,30 @@ fn normalize_pin(value: &str) -> Result<String, &'static str> {
     Ok(hex.to_ascii_lowercase())
 }
 
+fn panel_authority(source: &SubscriptionSource) -> String {
+    // SBP links are HTTPS with a validated host. Mirror authorities always
+    // include the port, even when the primary URL omits the default one.
+    let url = source.manifest_url();
+    format!(
+        "{}:{}",
+        url.host_str().unwrap_or_default(),
+        url.port().unwrap_or(443)
+    )
+}
+
+type SubscriptionInput<'a, 's> = (
+    &'a str,
+    String,
+    Option<&'s SavedSubscription>,
+    Vec<PanelMirror>,
+);
+
 pub(super) fn subscription_input<'a, 's>(
     input: &'a str,
     confirmed: &str,
     subscriptions: &'s [SavedSubscription],
-) -> Result<(&'a str, String, Option<&'s SavedSubscription>), &'static str> {
-    let input = input.trim();
+) -> Result<SubscriptionInput<'a, 's>, &'static str> {
+    let (input, mirrors) = subscription::split_mirrors(input)?;
     let (url, fragment) = match input.split_once('#') {
         Some((url, fragment)) => (url, Some(fragment)),
         None => (input, None),
@@ -226,7 +254,7 @@ pub(super) fn subscription_input<'a, 's>(
                 }
                 pin
             };
-            return Ok((url, pin, existing));
+            return Ok((url, pin, existing, mirrors));
         }
     };
     let linked = fragment
@@ -241,30 +269,59 @@ pub(super) fn subscription_input<'a, 's>(
     let explicit = (!confirmed.is_empty())
         .then(|| normalize_pin(confirmed))
         .transpose()?;
-    let origin = source.manifest_url().origin();
+    let primary = panel_authority(&source);
     let mut existing = None;
+    let mut through_mirror = None;
     let mut shared = None;
     let mut ambiguous = false;
+    let mut replicated = !mirrors.is_empty();
     for saved in subscriptions {
         let Ok(other) = SubscriptionSource::parse(&saved.url) else {
             continue;
         };
-        if other.manifest_url().origin() != origin {
-            continue;
-        }
-        if other.manifest_url() == source.manifest_url()
-            && other.bearer_token() == source.bearer_token()
-        {
+        let same_device = other.bearer_token() == source.bearer_token()
+            && other.manifest_url().path() == source.manifest_url().path();
+        let other_primary = panel_authority(&other);
+        if same_device && other_primary == primary {
             existing = Some(saved);
         }
-        if saved.certificate_sha256.is_empty() {
-            continue;
+        // Pins belong to a panel, independently of the device or whether the
+        // panel was a primary or a mirror in the previous link.
+        let panels = std::iter::once((other_primary.as_str(), saved.certificate_sha256.as_str()))
+            .chain(
+                saved
+                    .mirrors
+                    .iter()
+                    .map(|m| (m.authority.as_str(), m.pin.as_str())),
+            );
+        for (host, pin) in panels {
+            if pin.is_empty() {
+                continue;
+            }
+            if host.eq_ignore_ascii_case(&primary) {
+                replicated |= !saved.mirrors.is_empty();
+                match normalize_pin(pin.trim()) {
+                    Ok(pin) if shared.is_none() => shared = Some(pin),
+                    Ok(pin) if shared.as_ref() == Some(&pin) => {}
+                    _ => ambiguous = true,
+                }
+            } else if let Some(m) = mirrors
+                .iter()
+                .find(|m| host.eq_ignore_ascii_case(&m.authority))
+            {
+                if normalize_pin(pin.trim())? != m.pin {
+                    return Err("subscription_certificate_mismatch");
+                }
+            } else {
+                continue;
+            }
+            if same_device {
+                through_mirror = Some(saved);
+            }
         }
-        match normalize_pin(saved.certificate_sha256.trim()) {
-            Ok(pin) if shared.is_none() => shared = Some(pin),
-            Ok(pin) if shared.as_ref() == Some(&pin) => {}
-            _ => ambiguous = true,
-        }
+    }
+    if replicated && ambiguous {
+        return Err("subscription_certificate_mismatch");
     }
     let previous = existing
         .map(|s| s.certificate_sha256.trim())
@@ -286,7 +343,7 @@ pub(super) fn subscription_input<'a, 's>(
         return Err("subscription_certificate_mismatch");
     }
     let pin = known.or(linked).or(explicit).unwrap_or_default();
-    Ok((url, pin, existing))
+    Ok((url, pin, existing.or(through_mirror), mirrors))
 }
 
 fn probe_source(
@@ -294,11 +351,15 @@ fn probe_source(
     subscriptions: &[SavedSubscription],
 ) -> Result<SubscriptionSource, &'static str> {
     let source = SubscriptionSource::parse(input.trim())?;
-    let origin = source.manifest_url().origin();
+    let primary = panel_authority(&source);
     if subscriptions.iter().any(|saved| {
-        !saved.certificate_sha256.is_empty()
-            && SubscriptionSource::parse(&saved.url)
-                .is_ok_and(|other| other.manifest_url().origin() == origin)
+        SubscriptionSource::parse(&saved.url).is_ok_and(|other| {
+            (!saved.certificate_sha256.is_empty() && panel_authority(&other) == primary)
+                || saved
+                    .mirrors
+                    .iter()
+                    .any(|m| m.authority.eq_ignore_ascii_case(&primary))
+        })
     }) {
         return Err("subscription_certificate_mismatch");
     }
@@ -338,21 +399,17 @@ pub async fn add_subscription(
     state: State<'_, AppState>,
 ) -> Result<LibraryView, String> {
     let _operation = state.subscriptions.lock().await;
-    let (url, pin, existing) = {
+    let (url, pin, existing, mirrors) = {
         let guard = state.store.lock().map_err(|_| "state_unavailable")?;
         let saved = &guard
             .as_ref()
             .ok_or("settings_loading")?
             .library
             .subscriptions;
-        let (url, pin, existing) = subscription_input(&url, &pin, saved)?;
-        (url, pin, existing.cloned())
+        let (url, pin, existing, mirrors) = subscription_input(&url, &pin, saved)?;
+        (url, pin, existing.cloned(), mirrors)
     };
-    let id = existing
-        .as_ref()
-        .map(|s| s.id.clone())
-        .unwrap_or_else(subscription::new_id);
-    update(&app, &state, &id, url, &pin, existing.as_ref(), None).await?;
+    update(&app, &state, url, &pin, &mirrors, existing.as_ref(), None).await?;
     drop(_operation);
     super::library(state)
 }
@@ -380,9 +437,9 @@ pub async fn refresh_subscription(
     update(
         &app,
         &state,
-        &id,
         &saved.url,
         &saved.certificate_sha256,
+        &saved.mirrors,
         Some(&saved),
         use_proxy,
     )
@@ -457,9 +514,9 @@ pub async fn maintain(app: tauri::AppHandle) {
                 let _ = update(
                     &app,
                     &state,
-                    &saved.id,
                     &saved.url,
                     &saved.certificate_sha256,
+                    &saved.mirrors,
                     Some(&saved),
                     None,
                 )
@@ -588,6 +645,113 @@ mod tests {
         .unwrap()
     }
 
+    fn device_link(host: &str, token: &str) -> String {
+        format!(
+            "https://{host}:9443/linker/s/{}/manifest.json",
+            token.repeat(43)
+        )
+    }
+
+    #[test]
+    fn promoted_mirror_reuses_device_id_but_not_the_old_primary_pin() {
+        let a = "aa".repeat(32);
+        let b = "bb".repeat(32);
+        let primary = device_link("primary.test", "x");
+        let backup = device_link("backup.test", "x");
+        let link = format!("{primary}#sha256={a}&mirror=backup.test:9443,{b}");
+        let mut old = saved_sbp("backup.test", "x", &b);
+        old.url = backup.clone();
+        old.id = "stable-id".into();
+        let saved = [old];
+        let (url, pin, existing, mirrors) = subscription_input(&link, "", &saved).unwrap();
+        assert_eq!(url, primary);
+        assert_eq!(pin, a);
+        assert_eq!(existing.unwrap().id, "stable-id");
+        assert_eq!(mirrors.len(), 1);
+        assert_eq!(mirrors[0].url(url).unwrap(), backup);
+        assert_eq!(mirrors[0].pin, b);
+        for unrelated in [
+            link.replace("/linker/", "/other/"),
+            link.replace(&"x".repeat(43), &"y".repeat(43)),
+            link.replace("backup.test", "unrelated.test"),
+        ] {
+            assert!(
+                subscription_input(&unrelated, "", &saved)
+                    .unwrap()
+                    .2
+                    .is_none()
+            );
+        }
+        assert_eq!(
+            subscription_input(&link.replace(&b, &a), "", &saved).err(),
+            Some("subscription_certificate_mismatch")
+        );
+    }
+
+    #[test]
+    fn known_mirror_pins_apply_to_all_devices_in_both_roles() {
+        let a = "aa".repeat(32);
+        let b = "bb".repeat(32);
+        let c = "cc".repeat(32);
+        let mut old = saved_sbp("primary.test", "x", &a);
+        old.url = device_link("primary.test", "x");
+        old.mirrors.push(PanelMirror {
+            authority: "backup.test:9443".into(),
+            pin: b.clone(),
+        });
+        let saved = [old];
+        let backup = device_link("backup.test", "x");
+        let (url, pin, previous, mirrors) = subscription_input(&backup, "", &saved).unwrap();
+        assert_eq!(url, backup);
+        assert_eq!(pin, b);
+        assert_eq!(previous.unwrap().id, saved[0].id);
+        assert!(mirrors.is_empty());
+        let new_device = device_link("backup.test", "y");
+        assert_eq!(
+            probe_source(&new_device, &saved).err(),
+            Some("subscription_certificate_mismatch")
+        );
+        let other = device_link("other.test", "y");
+        for conflicting in [
+            format!("{new_device}#sha256={a}"),
+            format!("{new_device}#sha256={a}&mirror=other.test:9443,{c}"),
+            format!("{other}#sha256={c}&mirror=backup.test:9443,{a}"),
+            format!("{other}#sha256={c}&mirror=primary.test:9443,{b}"),
+        ] {
+            assert_eq!(
+                subscription_input(&conflicting, "", &saved).err(),
+                Some("subscription_certificate_mismatch")
+            );
+        }
+        let moved = format!(
+            "{}#sha256={c}&mirror=backup.test:9443,{b}",
+            device_link("other.test", "x")
+        );
+        assert_eq!(
+            subscription_input(&moved, "", &saved)
+                .unwrap()
+                .2
+                .unwrap()
+                .id,
+            saved[0].id
+        );
+    }
+
+    #[test]
+    fn mirrors_require_pinned_sbp_https_links() {
+        let pin = "aa".repeat(32);
+        let url = device_link("primary.test", "x");
+        let tail = format!("&mirror=backup.test:9443,{pin}");
+        for invalid in [
+            format!("{url}#{tail}"),
+            format!("{url}#sha256={pin}&mirror=backup.test:9443,"),
+            format!("{}#sha256={pin}{tail}", url.replace("https:", "http:")),
+            format!("https://primary.test/list#sha256={pin}{tail}"),
+        ] {
+            assert!(subscription_input(&invalid, &pin, &[]).is_err());
+        }
+    }
+
     #[test]
     fn linked_pin_is_removed_before_lookup_and_cannot_replace_trust() {
         let pin = "ab".repeat(32);
@@ -595,7 +759,8 @@ mod tests {
         let saved = [saved_sbp("example.test", "a", &pin)];
         let url = &saved[0].url;
         let link = format!("{url}#sha256={}", ["AB"; 32].join(":"));
-        let (clean, selected, existing) = subscription_input(&link, &pin, &saved).unwrap();
+        let (clean, selected, existing, mirrors) = subscription_input(&link, &pin, &saved).unwrap();
+        assert!(mirrors.is_empty());
         assert_eq!(clean, url);
         assert_eq!(selected, pin);
         assert_eq!(existing.unwrap().id, "a");

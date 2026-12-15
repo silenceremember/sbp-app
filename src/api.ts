@@ -115,6 +115,9 @@ export type Library = {
   subscriptions: Subscription[];
 };
 export type Subscription = {
+  mirror_count?: number;
+  last_authority?: string;
+  using_mirror?: boolean;
   usage?: {
     upload: number | null;
     download: number | null;
@@ -328,6 +331,8 @@ const errors: Record<string, string> = {
   subscription_access_denied:
     "Доступ к подписке отозван. Её подключения отключены.",
   invalid_subscription_url: "Вставьте полную ссылку на подписку.",
+  invalid_subscription_mirror: "Проверьте резервные адреса. Скопируйте ссылку целиком.",
+  subscription_mirrors_unavailable: "Не удалось получить подписку ни с одной панели. Проверьте сеть и повторите попытку.",
   invalid_subscription_path: "Проверьте ссылку. Возможно, скопирована только её часть.",
   invalid_subscription_token: "Ссылка неполная или повреждена. Скопируйте её заново.",
   subscription_requires_https: "Ссылка на подписку должна начинаться с https://",
