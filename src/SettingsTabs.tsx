@@ -1,11 +1,26 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { ServerChevron } from "./ServerChevron";
 
+// Keep native scrolling and keyboard navigation. At either edge show only
+// complete tab captions, and page from the first caption outside that range.
+function visibleTabs(box: HTMLElement, list: HTMLElement) {
+  const {left, right} = box.getBoundingClientRect();
+  const bounds = Array.from(list.children, tab => tab.getBoundingClientRect());
+  const first = bounds.find(tab => tab.left >= left - 1);
+  const last = bounds.reverse().find(tab => tab.right <= right + 1);
+  if (!first || !last || first.left >= last.right) return null;
+  return {
+    before: Math.max(0, first.left - left),
+    after: Math.max(0, right - last.right),
+  };
+}
+
 export function SettingsTabs({
   items,
   active,
   onChange,
   finder,
+  reset,
   grid = false,
   label = "Разделы настроек",
 }: {
@@ -14,6 +29,7 @@ export function SettingsTabs({
   onChange: (id: string) => void;
   label?: string;
   finder?: ReactNode;
+  reset?: ReactNode;
   grid?: boolean;
 }) {
   const nav = useRef<HTMLElement>(null);
@@ -28,7 +44,7 @@ export function SettingsTabs({
     if (!nav.current || !viewport.current || !list.current) return;
     const box = viewport.current;
     const style = getComputedStyle(nav.current);
-    const extra = nav.current.querySelector<HTMLElement>(":scope > .settings-find-trigger");
+    const extra = nav.current.querySelector<HTMLElement>(":scope > .settings-tab-actions");
     const available =
       nav.current.clientWidth -
       parseFloat(style.paddingLeft) -
@@ -39,6 +55,8 @@ export function SettingsTabs({
       start: box.scrollLeft <= 1,
       end: box.scrollLeft + box.clientWidth >= box.scrollWidth - 1,
     };
+    const range = next.overflow && visibleTabs(box, list.current);
+    box.style.clipPath = range ? `inset(0 ${range.after}px 0 ${range.before}px)` : "";
     setEdges((old) =>
       old.overflow === next.overflow &&
       old.start === next.start &&
@@ -74,11 +92,12 @@ export function SettingsTabs({
   useLayoutEffect(revealActive, [active, edges.overflow]);
   const scroll = (direction: number) => {
     const box = viewport.current;
-    if (box)
-      box.scrollBy({
-        left: direction * Math.max(100, box.clientWidth * 0.9),
-        behavior: "auto",
-      });
+    if (!box || !list.current) return;
+    const range = visibleTabs(box, list.current);
+    const spare = range ? direction > 0 ? range.after : range.before : 0;
+    box.scrollLeft += direction * (box.clientWidth - spare);
+    // Update the arrow before another click, even when scroll events coalesce.
+    measure();
   };
   return (
     <nav ref={nav} className="settings-tabs" aria-label={label}>
@@ -133,7 +152,7 @@ export function SettingsTabs({
           <ServerChevron open={false} />
         </button>
       )}
-      {!grid && finder}
+      {!grid && <div className="settings-tab-actions">{reset}{finder}</div>}
     </nav>
   );
 }

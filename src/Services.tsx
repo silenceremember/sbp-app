@@ -1,3 +1,4 @@
+import { formatBytes } from "./trafficSize";
 import {
   useEffect,
   useRef,
@@ -18,7 +19,7 @@ import {
   RefreshCw,
   Phone,
   Plus,
-  Search,
+  ListFilter,
   Send,
   Trash2,
   Wifi,
@@ -67,15 +68,6 @@ const tabs = [
   ["apps", "Приложения"],
 ];
 type Change = (patch: Partial<ServiceSettings>) => void;
-
-function bytes(n: number) {
-  const scale = n < 1024 ? 0 : n < 1024 ** 2 ? 1 : n < 1024 ** 3 ? 2 : 3;
-  return (
-    (n / 1024 ** scale).toLocaleString("ru", { maximumFractionDigits: 1 }) +
-    " " +
-    ["Б", "КБ", "МБ", "ГБ"][scale]
-  );
-}
 
 function safeError(reason: unknown, fallback: string) {
   const key = reason instanceof Error ? reason.message : String(reason);
@@ -265,7 +257,7 @@ function RuleRow({
           )}
           {state.direct_bytes > 0 && (
             <span>
-              {bytes(state.direct_bytes)}
+              {formatBytes(state.direct_bytes)}
               {route && (state.route === "direct" || state.route === "byedpi") ? "" : " напрямую"}
             </span>
           )}
@@ -446,7 +438,7 @@ function ApplicationRules({
           )}
           {!!list.length && (
             <label className="app-filter">
-              <Search size={16} aria-hidden="true" />
+              <ListFilter size={16} aria-hidden="true" />
               <input
                 type="search"
                 aria-label="Поиск приложений"
@@ -618,7 +610,7 @@ export function Services({
               <div>
                 <strong>{status?.network || "Сеть"}</strong>
                 {status?.active && (
-                  <small>Напрямую за сеанс около {bytes(total)}</small>
+                  <small>Напрямую за сеанс около {formatBytes(total)}</small>
                 )}
               </div>
               <button

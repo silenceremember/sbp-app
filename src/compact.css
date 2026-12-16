@@ -9,6 +9,11 @@
   .app:not(.android) .window-bar nav .nav span { display: none; }
   .app:not(.android) .window-bar nav .nav { width: 35px; justify-content: center; }
 }
+.app.android.compact-desktop {
+  --phone-label-size: var(--ui-font-size);
+  --compact-heading-size: calc(var(--ui-font-size) + 1px);
+  --phone-log-control: var(--ui-compact-row);
+}
 .app.android.compact-desktop .window-bar {
   display: flex;
   flex-wrap: wrap;
@@ -18,7 +23,7 @@
 }
 .app.android.compact-desktop .window-drag {
   display: block;
-  min-width: 24px;
+  min-width: var(--ui-compact-row);
   height: 29px;
 }
 .app.android.compact-desktop .window-bar nav {
@@ -27,36 +32,60 @@
   border-block: 1px solid var(--border);
   background: var(--bg);
 }
-.app.android.compact-desktop .window-bar nav .nav {
-  flex: 1 1 0;
-  min-height: 36px;
-  height: 36px;
-  font-size: 12px;
-  gap: 4px;
+.app.android.compact-desktop .window-bar nav.mobile-navigation {
+  padding: var(--ui-gap-tiny) var(--ui-space);
+  gap: var(--ui-gap-tiny);
 }
-.app.android.compact-desktop .window-bar nav .nav span { display: inline; }
-.app.android.compact-desktop .window-bar nav .nav svg { width: 14px; height: 14px; }
-.app.android.compact-desktop .window-bar nav .title-update { margin: 0 4px; padding: 0 5px; }
+.app.android.compact-desktop .window-bar nav.mobile-navigation button.nav {
+  min-height: var(--ui-setting-height);
+  height: var(--ui-setting-height);
+  font-size: var(--compact-heading-size);
+  gap: var(--ui-gap-small);
+  border-radius: var(--ui-radius);
+}
+.app.android.compact-desktop .window-bar nav.mobile-navigation .nav:not(.back-home,.nav-services:first-child) {
+  width: var(--ui-setting-height);
+}
+.app.android.compact-desktop .window-bar nav.mobile-navigation .nav svg {
+  width: var(--ui-line-height);
+  height: var(--ui-line-height);
+}
+.app.android.compact-desktop .window-bar nav .title-update { margin: 0 var(--ui-gap-small); padding: 0 var(--ui-gap); }
 .app.android.compact-desktop .settings-floating-actions {
   position: absolute;
   top: 3px;
   right: auto;
-  left: 4px;
+  left: var(--ui-gap-small);
   padding: 0;
   border: none;
-  gap: 4px;
+  gap: var(--ui-gap-small);
   background: transparent;
 }
 .app.android.compact-desktop .settings-floating-actions .button {
   flex: none;
   width: auto;
-  padding: 0 6px;
-  min-height: 23px;
-  height: 23px;
-  font-size: 11px;
-  gap: 4px;
+  padding: 0 var(--ui-gap);
+  min-height: var(--ui-compact-height);
+  height: var(--ui-compact-height);
+  font-size: var(--ui-font-size);
+  gap: var(--ui-gap-small);
 }
-.app.android.compact-desktop .profiles-page .toolbar { padding: 6px 8px; }
+.app.android.compact-desktop .profiles-page {
+  --profile-header-height: var(--ui-compact-row);
+  container-type: size;
+}
+.app.android.compact-desktop .profiles-page .toolbar {
+  --ui-control-height: var(--ui-compact-row);
+  --ui-field-height: var(--ui-control-height);
+  position: relative;
+  padding: var(--ui-gap-tiny) var(--ui-space);
+  gap: var(--ui-gap);
+}
+.app.android.compact-desktop .profiles-page .toolbar :is(.button, summary),
+.app.android.compact-desktop .modal .button {
+  padding: var(--ui-gap-tiny) var(--ui-space);
+  line-height: var(--ui-line-height);
+}
 /* The narrow table hides the separate TCP, HTTPS and speed columns. */
 .app .profiles-page .server-measurements { display: none; }
 @media (max-width: 700px) {
@@ -71,32 +100,81 @@
     display: block; overflow-wrap: anywhere;
   }
 }
-.app.android.compact-desktop .configuration-options {
-  top: 112px;
-  max-height: calc(100dvh - 122px);
+/* Anchor the menu to the actual toolbar, even when it wraps to two rows. */
+.app.android.compact-desktop .configuration-menu { position: static; }
+.app.android.compact-desktop .profiles-page .toolbar .configuration-options {
+  position: absolute;
+  top: 100%;
+  right: var(--ui-space);
+  max-height: calc(100cqh - 100% - var(--ui-gap-small));
 }
-.app.android.compact-desktop .bottom-connection { padding: 8px; gap: 7px; }
+.app.android.compact-desktop .subscription-inline-settings { font-size: var(--ui-font-size); }
+.app.android.compact-desktop .subscription-inline-settings .subscription-options input:not([type="checkbox"]) {
+  height: var(--ui-field-height);
+}
+.app.android.compact-desktop .subscription-inline-settings .subscription-options > .setting-row {
+  min-height: var(--ui-setting-height);
+}
+.app.android.compact-desktop .modal.connection-editor .editor-secret .reveal-field {
+  height: calc(var(--ui-field-height) - 2px);
+}
+.app.android.compact-desktop .bottom-connection {
+  padding: var(--ui-gap-small) var(--ui-space);
+  gap: var(--ui-gap);
+}
+.app.android.compact-desktop .bottom-connection .connection-name strong {
+  font-size: var(--compact-heading-size);
+  line-height: var(--ui-line-height);
+}
+.app.android.compact-desktop .bottom-connection .connection-name span {
+  font-size: var(--ui-font-size);
+  line-height: var(--ui-line-height);
+}
 .app.android.compact-desktop .android-connection-modes .server-select {
   min-width: 0;
   width: 100%;
 }
-.app.android.compact-desktop .android-connection-modes .ui-select-trigger {
-  height: 34px;
-  font-size: 12px;
+.app.android.compact-desktop .compact-home .android-connection-modes .ui-select-trigger {
+  height: var(--ui-setting-height);
+  font-size: var(--ui-font-size);
 }
+.app.android.compact-desktop .compact-home .ui-select-popup .ui-select-option {
+  min-height: var(--ui-control-height);
+}
+.app.android.compact-desktop button.profile-strip[aria-expanded] {
+  min-height: calc(2 * var(--ui-control-height));
+  padding: calc(var(--ui-space) + var(--ui-gap-small)) var(--ui-space) var(--ui-gap);
+  gap: var(--ui-space);
+}
+.app.android.compact-desktop .strip-server :is(small, strong) { line-height: var(--ui-line-height); }
+.app.android.compact-desktop .strip-server strong { font-size: var(--compact-heading-size); }
+.app.android.compact-desktop .strip-server small { font-size: var(--ui-font-small); }
+.app.android.compact-desktop .strip-delay { font-size: var(--ui-font-size); }
 .app.android.compact-desktop .bottom-connection .connection-actions .button {
-  padding-inline: 8px;
-  min-height: 36px;
+  padding-inline: var(--ui-space);
+  min-height: var(--ui-control-height);
 }
 .app .profiles-page[hidden],
 .app.android.compact-desktop .connection-log[hidden] { display: none; }
 .app.android.compact-desktop .log-docked .log-heading > svg:first-child { display: none; }
+.app.android.compact-desktop .connection-log.log-docked .log-heading {
+  min-height: var(--ui-setting-height);
+  padding: var(--ui-gap-small) var(--ui-space);
+  gap: var(--ui-gap-small);
+}
+.app.android.compact-desktop .log-heading .connections-search {
+  height: var(--phone-log-control);
+  font-size: var(--ui-font-size);
+}
+.app.android.compact-desktop .log-heading .icon-button {
+  width: var(--phone-log-control);
+  padding: var(--ui-gap-small);
+}
 .app.android.compact-desktop .log-heading .log-filters { order: 2; flex: 1 0 100%; }
 .app.android.compact-desktop .bottom-connection .component-indicators .component-name {
-  font-size: 10px;
+  font-size: var(--ui-font-small);
 }
 @media (max-width: 408px) {
-  .app.android.compact-desktop .window-bar nav .nav svg { display: none; }
-  .app.android.compact-desktop .bottom-connection .traffic { font-size: 10px; }
+  .app.android.compact-desktop .bottom-connection .traffic { font-size: var(--ui-font-small); }
   .app.android.compact-desktop .settings-floating-actions .button { font-size: 0; gap: 0; }
 }

@@ -12,5 +12,14 @@ export default defineConfig({
     },
   },
   clearScreen: false,
-  build: { target: process.env.TAURI_ANDROID_PROJECT_PATH ? "chrome83" : "es2022" },
+  build: {
+    target: process.env.TAURI_ANDROID_PROJECT_PATH ? "chrome83" : "es2022",
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [{ name: "react", test: /[\\/]node_modules[\\/](react|react-dom|scheduler)[\\/]/ }],
+        },
+      },
+    },
+  },
 });

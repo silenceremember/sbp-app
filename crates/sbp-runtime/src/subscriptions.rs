@@ -29,10 +29,10 @@ impl ServerCertVerifier for PanelCertificate {
         _: &[u8],
         _: UnixTime,
     ) -> Result<ServerCertVerified, rustls::Error> {
-        if let Self::Pinned(pin) = self {
-            if Sha256::digest(end.as_ref()).as_slice() != pin {
-                return Err(rustls::Error::General("certificate_pin_mismatch".into()));
-            }
+        if let Self::Pinned(pin) = self
+            && Sha256::digest(end.as_ref()).as_slice() != pin
+        {
+            return Err(rustls::Error::General("certificate_pin_mismatch".into()));
         }
         Ok(ServerCertVerified::assertion())
     }

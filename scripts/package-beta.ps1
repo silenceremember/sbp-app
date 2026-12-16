@@ -1,16 +1,50 @@
-# Run after building the release NSIS installer and the standalone launcher.
+# Run after scripts/local.ps1 installer. Both packages use that release build.
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 $version = (Get-Content -Raw -LiteralPath (Join-Path $root 'src-tauri/tauri.conf.json') | ConvertFrom-Json).version
-if ($version -notmatch '^\d+\.\d+\.\d+-beta\.\d+$') { throw 'Expected a beta version' }
+if ($version -cnotmatch '^\d+\.\d+\.\d+-beta\.\d+$') { throw 'Expected a beta version' }
+if ((Get-Content -Raw -LiteralPath (Join-Path $root 'package.json') | ConvertFrom-Json).version -cne $version) {
+    throw "package.json must match the Tauri version $version"
+}
 $release = Join-Path $root 'target/release'
 $installer = Get-Item -LiteralPath (Join-Path $release "bundle/nsis/SBP App_$($version)_x64-setup.exe")
-$launcher = Get-Item -LiteralPath (Join-Path $release 'sbp-portable.exe')
 $client = Get-Item -LiteralPath (Join-Path $release 'sbp-app.exe')
-# Tauri restores its bundle flag in the executable immediately after NSIS completes.
-if ($launcher.LastWriteTimeUtc -lt $client.LastWriteTimeUtc -or $installer.LastWriteTimeUtc.AddSeconds(2) -lt $client.LastWriteTimeUtc) {
-    throw 'Rebuild the installer and portable launcher after changing the Windows application'
+foreach ($binary in @($client, $installer)) {
+    if ($binary.VersionInfo.ProductVersion -cne $version) {
+        throw "Expected $version in $($binary.Name), found '$($binary.VersionInfo.ProductVersion)'. Rebuild the installer."
+    }
 }
+# Tauri restores its bundle flag in the executable immediately after NSIS completes.
+if ($installer.LastWriteTimeUtc.AddSeconds(2) -lt $client.LastWriteTimeUtc) {
+    throw 'Rebuild the installer after changing the Windows application'
+}
+
+# Use the same Rust toolchain as the installer. Cargo tracks the completed app
+# and each allowed resource through crates/sbp-portable/build.rs.
+. "$PSScriptRoot/local.ps1" doctor | Out-Host
+$previousBinDir = $env:SBP_PORTABLE_BIN_DIR
+Push-Location $root
+try {
+    $metadata = & cargo metadata --format-version 1 --no-deps --locked
+    if ($LASTEXITCODE -ne 0) { throw 'Unable to read Cargo workspace versions' }
+    $packages = ($metadata | ConvertFrom-Json).packages
+    foreach ($name in 'sbp-app', 'sbp-runtime', 'sbp-portable') {
+        $package = $packages | Where-Object { $_.name -eq $name }
+        if ($package.version -cne $version) { throw "$name must match the Tauri version $version" }
+    }
+    $env:SBP_PORTABLE_BIN_DIR = $client.DirectoryName
+    Invoke-SbpWindowsRelease {
+        Run-Native 'cargo' @('build', '--locked', '--release', '--target-dir', 'target', '-p', 'sbp-portable')
+    }
+} finally {
+    Pop-Location
+    $env:SBP_PORTABLE_BIN_DIR = $previousBinDir
+}
+$launcher = Get-Item -LiteralPath (Join-Path $release 'sbp-portable.exe')
+if ($launcher.LastWriteTimeUtc -lt $client.LastWriteTimeUtc) {
+    throw 'The portable launcher is older than the Windows application'
+}
+Run-Native 'node' @((Join-Path $root 'scripts/verify-windows-paths.mjs'), $client.FullName, $launcher.FullName)
 $destination = Join-Path $root "artifacts/release/v$version"
 New-Item -Path $destination -ItemType Directory -Force | Out-Null
 $setup = Join-Path $destination "SBP-App-$version-windows-x64-setup.exe"

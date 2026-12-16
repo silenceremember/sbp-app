@@ -15,12 +15,8 @@ base64 = "0.22"
 flate2 = "1"
 percent-encoding = "2"
 uuid = { version = "1", features = ["v4", "serde"] }
-rand = "0.8"
 zeroize = { version = "1", features = ["derive"] }
 tempfile = "3"
 ring = "0.17"
 semver = "1"
 regex = "1"
-
-[dev-dependencies]
-tempfile = "3"

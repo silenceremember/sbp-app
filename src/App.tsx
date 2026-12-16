@@ -1,10 +1,10 @@
 import { ConnectionOrb, ProfileStrip, TransferRates } from "./ConnectionOrb";
+import { formatBytes, formatMbps } from "./trafficSize";
 import { useTrafficHistory } from "./TrafficBackdrop";
 import { ConnectionJournal, JournalContext, useJournal } from "./journal";
 import { isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { SegmentedControl } from "./SegmentedControl";
-import { SettingHint } from "./SettingHint";
 import {
   connectionMode,
   connectionModeSettings,
@@ -20,9 +20,10 @@ import {
 } from "./settingsChanges";
 import { ServerSelect } from "./ServerSelect";
 import { OverlayScrollbar } from "./OverlayScrollbar";
+import { useColumnResize } from "./ColumnResize";
 import { useProfileSelection } from "./useProfileSelection";
-import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { ProfileActions, type ContextTarget } from "./ProfileActions";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { ProfileActions, profileCount, type ContextTarget } from "./ProfileActions";
 import { type TestKind, type TestResults } from "./api";
 import { SubscriptionAdd, useSubscriptionTrust } from "./Subscriptions";
 import { useSubscriptionLink } from "./useSubscriptionLink";
@@ -30,14 +31,15 @@ import { subscriptionTarget, unwrapLink } from "./subscriptionLink";
 import { UpdateAction, UpdateProvider } from "./Updates";
 import { WindowBar, ConnectionLog } from "./WindowChrome";
 import { useDesktopLayout } from "./useDesktopLayout";
-import { ConnectionRows, ServerProtocols } from "./ConnectionRows";
-import { compareDelay, connectionSections, httpsDelay, matchingProtocol, profileGroup, protocolLabels } from "./connections";
+import { ConnectionRows, EmptyProfileCells, PROFILE_COLUMNS, ServerProtocols } from "./ConnectionRows";
+import { type ServerNode, compareDelay, connectionSections, httpsDelay, PICKS_STORAGE, preferredProtocol, profileGroup, protocolLabels, readProtocolPicks, rememberProtocol } from "./connections";
 import { validProxyPort } from "./ProxyPortField";
 import { SettingsPanel } from "./SettingsPanel";
 import { Services } from "./Services";
 import { localServiceId, needsServiceProfile } from "./serviceRules";
-import { ZapretIndicator, ZapretProvider } from "./ZapretStatus";
+import { ZapretIndicator, ZapretProvider, useZapretController } from "./ZapretStatus";
 import { ProfileEditor } from "./ProfileEditor";
+import { defaultImportGroup, groupSuggestions } from "./profileGroups";
 import { ConfigurationMenu } from "./ConfigurationMenu";
 import { newDraft, type ProfileDraft } from "./api";
 import {
@@ -54,14 +56,14 @@ import {
   SearchX,
   Server,
   ShieldCheck,
-  Unplug,
-  PlugZap,
+  ShieldOff,
+  Network,
   Power,
   List,
   LoaderCircle,
   Pencil,
   ArrowLeft,
-  Search,
+  ListFilter,
   Settings as SettingsIcon,
   Settings2,
   SlidersHorizontal,
@@ -95,12 +97,6 @@ const offline: Runtime = {
   received: 0,
   switches: 0,
 };
-const formatBytes = (value: number) =>
-  value < 1024
-    ? `${value} Б`
-    : value < 1048576
-      ? `${(value / 1024).toFixed(1)} КБ`
-      : `${(value / 1048576).toFixed(1)} МБ`;
 export function App() {
   const [journal] = useState(() => new ConnectionJournal());
   return (
@@ -141,6 +137,7 @@ function AppWindow() {
   });
   const servicePage = windows && compact && page === "services";
   const shownTab = servicePage ? "zapret" : page === "settings" ? settingsTab : null;
+  const zapret = useZapretController(windows && !!library, shownTab === "zapret");
   const openComponent = (tab: string) => {
     if (compact) {
       setPage("services");
@@ -148,19 +145,6 @@ function AppWindow() {
       setSettingsTab(tab);
       setPage("settings");
     }
-  };
-  const toggleLayout = () => {
-    setDrawer(false);
-    if (servicePage) {
-      setSettingsTab("zapret");
-      setPage("settings");
-    } else if (page === "journal") {
-      setPage("profiles");
-    } else if (!compact && windows && settingsTab === "zapret") {
-      setSettingsTab("general");
-      if (page === "settings") setPage("services");
-    }
-    layout.change(!compact);
   };
   const [query, setQuery] = useState("");
   const [collapsed, setCollapsed] = useState<Set<string>>(() => {
@@ -192,6 +176,7 @@ function AppWindow() {
   const [requestingProfile, setRequestingProfile] = useState<Profile | null>(null);
   const [pendingSwitch, setPendingSwitch] = useState<string | null>(null);
   const selection = useProfileSelection(checked, setChecked, setHighlighted);
+  const profileColumns = useColumnResize("profiles");
   const [sectionOrder, setSectionOrder] = useState<string[]>(() => {
     try {
       const saved = JSON.parse(
@@ -233,12 +218,33 @@ function AppWindow() {
     }
   };
   const [context, setContext] = useState<ContextTarget | null>(null);
+  const [subscriptionOptions, setSubscriptionOptions] = useState<string | null>(null);
+  const previousCompact = useRef(compact);
+  useLayoutEffect(() => {
+    if (previousCompact.current === compact) return;
+    previousCompact.current = compact;
+    setContext(null);
+    // Resizing preserves list work. The explicit compact button opens the dial.
+    setDrawer(layout.automatic && page === "profiles" && !!(query || checked.size || subscriptionOptions));
+    if (!compact && page === "services") {
+      setSettingsTab("zapret");
+      setPage("settings");
+    } else if (!compact && page === "journal") {
+      setPage("profiles");
+    } else if (compact && windows && settingsTab === "zapret") {
+      setSettingsTab("general");
+      if (page === "settings") setPage("services");
+    }
+  }, [compact, layout.automatic, page, windows, settingsTab, query, checked, subscriptionOptions]);
+  const [deleteTargets, setDeleteTargets] = useState<Set<string>>(new Set());
   const [testResults, setTestResults] = useState<TestResults>({});
   const [modal, setModal] = useState<"import" | "delete" | null>(null);
   const [importText, setImportText] = useState("");
   const [importIssue, setImportIssue] = useState("");
   const importingSubscription = /^(?:https?|sbp):\/\/[^\s]+$/i.test(unwrapLink(importText));
-  const [importGroup, setImportGroup] = useState("Без группы");
+  const [importGroupOverride, setImportGroupOverride] = useState<string | null>(null);
+  const suggestedGroup = useMemo(() => defaultImportGroup(importText), [importText]);
+  const importGroup = importGroupOverride ?? suggestedGroup;
   const [editor, setEditor] = useState<ProfileDraft | null>(null);
   const [settings, setSettings] = useState<Settings | null>(null);
   const savedSettings = useRef<Settings | null>(null);
@@ -287,15 +293,6 @@ function AppWindow() {
       try { localStorage.setItem("sbp.last-automatic-mode", mode); } catch {}
     }
     setLibrary(value);
-    setChecked(
-      (old) =>
-        new Set(
-          [...old].filter((id) => value.profiles.some((p) => p.id === id)),
-        ),
-    );
-    setHighlighted((old) =>
-      value.profiles.some((p) => p.id === old) ? old : null,
-    );
     const previous = savedSettings.current;
     savedSettings.current = value.settings;
     setSettings((current) =>
@@ -422,10 +419,17 @@ function AppWindow() {
   useEffect(() => {
     const listener = (event: KeyboardEvent) => {
       if (editor || modal || subscriptionDialog || subscriptionImport.trustDialog || event.defaultPrevented) return;
-      if (phoneLayout && !home && event.key === "Escape") {
+      if (event.key === "Escape") {
         if (context || document.querySelector('.modal, details[open] > summary:focus, .ui-select-popup:popover-open, .configuration-menu[open]')) return;
-        event.preventDefault();
-        returnHome();
+        if (showingProfiles && (checked.size || highlighted || selection.box)) {
+          event.preventDefault();
+          selection.clear();
+          if (!phoneLayout || checked.size > 1 || selection.box) return;
+        }
+        if (phoneLayout && !home) {
+          event.preventDefault();
+          returnHome();
+        }
         return;
       }
       if (
@@ -434,9 +438,7 @@ function AppWindow() {
         library
       ) {
         event.preventDefault();
-        setImportIssue("");
-        subscriptionImport.clearError();
-        setModal("import");
+        reviewImport("");
       }
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "f") {
         event.preventDefault();
@@ -453,11 +455,11 @@ function AppWindow() {
     };
     window.addEventListener("keydown", listener);
     return () => window.removeEventListener("keydown", listener);
-  }, [!!library, editor, modal, subscriptionDialog, page, phoneLayout, home, context, subscriptionImport.trustDialog]);
+  }, [!!library, editor, modal, subscriptionDialog, page, phoneLayout, home, context, subscriptionImport.trustDialog, showingProfiles, checked, highlighted, selection.clear, selection.box]);
 
   const groups = useMemo(
-    () => [...new Set(library?.profiles.map(profileGroup) ?? [])].sort(),
-    [library],
+    () => groupSuggestions(library?.profiles ?? [], suggestedGroup),
+    [library, suggestedGroup],
   );
   const profiles = useMemo(
     () =>
@@ -466,49 +468,64 @@ function AppWindow() {
           `${p.name} ${p.server_label || ""} ${p.server} ${p.port} ${p.transport || ""} ${p.tls || ""} ${p.protocol} ${profileGroup(p)}`
             .toLowerCase()
             .includes(query.toLowerCase()),
-        )
-        .sort((a, b) => {
-          if (sort === "manual" || sort === "delay") return 0;
-          if (sort === "tcp" || sort === "speed") {
-            const metric = (id: string) => {
-              const r = testResults[id]?.[sort];
-              return r?.ok
-                ? sort === "speed"
-                  ? -(r.mbps ?? 0)
-                  : (r.latency_ms ?? Infinity)
-                : Infinity;
-            };
-            const left = metric(a.id),
-              right = metric(b.id);
-            if (!Number.isFinite(left)) return Number.isFinite(right) ? 1 : 0;
-            if (!Number.isFinite(right)) return -1;
-            return (left - right) * (reverse ? -1 : 1);
-          }
-          if (sort === "port") return (a.port - b.port) * (reverse ? -1 : 1);
-          return (
-            (sort === "name"
-              ? a.server_label || a.server || a.name
-              : a[sort] || ""
-            ).localeCompare(
-              sort === "name"
-                ? b.server_label || b.server || b.name
-                : b[sort] || "",
-              "ru",
-            ) * (reverse ? -1 : 1)
-          );
-        }),
-    [library, query, sort, reverse, testResults],
+        ),
+    [library, query],
   );
+  const [protocolPicks, setProtocolPicks] = useState(readProtocolPicks);
+  useEffect(() => {
+    try { localStorage.setItem(PICKS_STORAGE, JSON.stringify(protocolPicks)); } catch {}
+  }, [protocolPicks]);
+  const connected = runtime.state === "connected";
+  const delayFor = (id: string) => httpsDelay(id, runtime, testResults);
+  const displayedProtocol = (server: ServerNode) =>
+    preferredProtocol(server, protocolPicks, selected, connected ? runtime.profile_id : null);
+  const compareRows = (a: Profile, b: Profile) => {
+    if (sort === "manual") return 0;
+    if (sort === "delay") return compareDelay(delayFor(a.id).ms, delayFor(b.id).ms, reverse);
+    if (sort === "tcp" || sort === "speed") {
+      const metric = (id: string) => {
+        const r = testResults[id]?.[sort];
+        return r?.ok
+          ? sort === "speed"
+            ? -(r.mbps ?? 0)
+            : (r.latency_ms ?? Infinity)
+          : Infinity;
+      };
+      const left = metric(a.id),
+        right = metric(b.id);
+      if (!Number.isFinite(left)) return Number.isFinite(right) ? 1 : 0;
+      if (!Number.isFinite(right)) return -1;
+      return (left - right) * (reverse ? -1 : 1);
+    }
+    if (sort === "port") return (a.port - b.port) * (reverse ? -1 : 1);
+    return (
+      (sort === "name"
+        ? a.server_label || a.server || a.name
+        : a[sort] || ""
+      ).localeCompare(
+        sort === "name"
+          ? b.server_label || b.server || b.name
+          : b[sort] || "",
+        "ru",
+      ) * (reverse ? -1 : 1)
+    );
+  };
   const sections = useMemo(
-    () =>
-      (library ? connectionSections(library, profiles) : []).sort((a, b) => {
+    () => {
+      const groups = (library ? connectionSections(library, profiles) : []).sort((a, b) => {
         const rank = (key: string) => {
           const i = sectionOrder.indexOf(key);
           return i < 0 ? sectionOrder.length : i;
         };
         return rank(a.key) - rank(b.key);
-      }),
-    [library, profiles, sectionOrder],
+      });
+      if (sort !== "manual") {
+        for (const section of groups)
+          section.servers.sort((a, b) => compareRows(displayedProtocol(a), displayedProtocol(b)));
+      }
+      return groups;
+    },
+    [library, profiles, sectionOrder, sort, reverse, testResults, protocolPicks, selected, connected, runtime.profile_id, runtime.latency_ms],
   );
   const allSections = useMemo(
     () => (library ? connectionSections(library, library.profiles) : []),
@@ -536,15 +553,31 @@ function AppWindow() {
   const selectedServer = allServers.find((server) =>
     server.profiles.some((p) => p.id === selected),
   );
-  const visibleProfiles = sections.flatMap((section) =>
-    query || !collapsed.has(section.key)
-      ? section.servers.flatMap((server) => server.profiles)
-      : [],
+  const visibleProfiles = useMemo(
+    () => sections.flatMap((section) =>
+      query || !collapsed.has(section.key)
+        ? section.servers.flatMap((server) => server.profiles)
+        : [],
+    ),
+    [sections, query, collapsed],
   );
+  const visibleIds = useMemo(() => new Set(visibleProfiles.map((p) => p.id)), [visibleProfiles]);
+  // Only list actions follow filtering and folding. Keep the connection picker independent.
+  useLayoutEffect(() => {
+    if (checked.size) {
+      const remaining = [...checked].filter((id) => visibleIds.has(id));
+      if (remaining.length !== checked.size) setChecked(new Set(remaining));
+    }
+    if (highlighted && !visibleIds.has(highlighted)) setHighlighted(null);
+    if (context?.ids.some((id) => !visibleIds.has(id))) setContext(null);
+  }, [visibleIds, checked, highlighted, context]);
+  const actionProfile = highlighted ?? selected;
   const active = library?.profiles.find((p) => p.id === runtime.profile_id);
   const selectedProfile = library?.profiles.find((p) => p.id === selected);
-  const connected = runtime.state === "connected";
-  const delayFor = (id: string) => httpsDelay(id, runtime, testResults);
+  useEffect(() => {
+    if (selectedServer && selectedProfile)
+      setProtocolPicks((old) => rememberProtocol(old, selectedServer, selectedProfile));
+  }, [selectedServer?.key, selectedProfile]);
   const liveDelay = runtime.latency_ms == null ? "Нет ответа" : `${runtime.latency_ms} мс`;
   const liveTitle = `Текущая проверка HTTPS: ${liveDelay}`;
   // An automatic fallback changes the active profile without asking the
@@ -577,11 +610,12 @@ function AppWindow() {
     if (query && !profiles.some((p) => p.id === id)) setQuery("");
     void call("select_profile", { id }).catch(journal.error);
   };
-  const dirtySettings = !!(
+  const dirtyForm = !!(
     settings &&
     library &&
     settingsChanged(settings, library.settings)
   );
+  const dirtySettings = dirtyForm || zapret.dirty;
   const serviceDraft = settings?.advanced?.services;
   const invalidPort = !!settings && !validProxyPort(settings.proxy_port);
   const serviceEdit = isAndroid && !!serviceDraft && dirtySettings && (
@@ -676,7 +710,7 @@ function AppWindow() {
     task(async () => {
       const id = profile?.id ?? selected;
       if (!id) return;
-      await startConnection(id, dirtySettings ? settings : null);
+      await startConnection(id, dirtyForm ? settings : null);
       setPendingSwitch(null);
     });
   const saveSettings = () =>
@@ -686,6 +720,7 @@ function AppWindow() {
         "settings-form",
       ) as HTMLFormElement | null;
       if (form && !form.reportValidity()) return;
+      if (!dirtyForm) return zapret.savePreferences();
       const runningSettings = previewApplied.current ?? savedSettings.current;
       const result = await persistSettings(settings);
       accept(result);
@@ -698,6 +733,7 @@ function AppWindow() {
       if (runningSettings && connectionSettingsChanged(result.settings, runningSettings))
         await reconnectCurrent(null);
       previewApplied.current = null;
+      await zapret.savePreferences();
     });
   const cancelSettings = () =>
     void task(async () => {
@@ -705,6 +741,7 @@ function AppWindow() {
       // Restore the running connection too if the draft has been tried.
       if (previewApplied.current) await reconnectCurrent(null);
       draftAutomaticMode.current = savedAutomaticMode.current;
+      zapret.cancelPreferences();
       setSettings(library.settings);
     });
   const activateProtocol = (id: string) => {
@@ -732,7 +769,7 @@ function AppWindow() {
     subscriptionImport.clearError();
     setImportIssue("");
     setImportText(text);
-    setImportGroup("Без группы");
+    setImportGroupOverride(null);
     setModal("import");
   };
   const onImport = (event: FormEvent) => {
@@ -786,12 +823,12 @@ function AppWindow() {
   };
   const stopCurrent = (
     <button className="button stop-current" aria-label="Отключить текущее подключение"
-      title="Отключить текущее подключение" disabled={busy} onClick={() => void disconnect()}>
+      disabled={busy} onClick={() => void disconnect()}>
       <Power size={14} />
       {home && "Отключить текущий сервер"}
     </button>
   );
-  const indicators = windows && (
+  const indicators = windows && zapret.status?.available && (
     <div className="component-indicators">
       <ZapretIndicator onOpen={() => openComponent("zapret")} />
     </div>
@@ -805,16 +842,16 @@ function AppWindow() {
 
   return (
     <UpdateProvider dirty={dirtySettings}>
-    <ZapretProvider enabled={windows && !!library} viewing={shownTab === "zapret"}>
+    <ZapretProvider value={zapret}>
     <div className={compact ? "app android compact-desktop" : isAndroid ? "app android" : "app"}>
       <WindowBar
         compact={compact}
         resizing={layout.resizing}
-        onChangeLayout={toggleLayout}
+        onChangeLayout={() => layout.change(!compact)}
         navigation={
           <nav aria-label="Основная навигация" className={phoneLayout ? "mobile-navigation" : undefined}>
             {phoneLayout && !home && (
-              <button className="nav back-home" aria-label="Назад" title="Назад" onClick={returnHome}>
+              <button className="nav back-home" aria-label="Назад" onClick={returnHome}>
                 <ArrowLeft size={18} />
                 <span>{drawer && page === "profiles" ? "Профили" : page === "settings" ? "Настройки" : page === "journal" ? "Журнал" : "Сервисы"}</span>
               </button>
@@ -833,7 +870,6 @@ function AppWindow() {
             </button>}
             {(isAndroid || (compact && windows)) && (
               <button
-                title="Сервисы"
                 aria-label="Сервисы"
                 className={page === "services" ? "nav nav-services active" : "nav nav-services"}
                 aria-current={page === "services" ? "page" : undefined}
@@ -845,7 +881,6 @@ function AppWindow() {
             )}
             <button
               aria-label="Настройки"
-              title="Настройки"
               aria-current={page === "settings" ? "page" : undefined}
               className={page === "settings" ? "nav active" : "nav"}
               onClick={() => {setDrawer(false); setPage("settings");}}
@@ -856,7 +891,6 @@ function AppWindow() {
             {phoneLayout && (
               <button
                 aria-label="Журнал"
-                title="Журнал"
                 aria-current={page === "journal" ? "page" : undefined}
                 className={page === "journal" ? "nav nav-journal active" : "nav nav-journal"}
                 onClick={() => {
@@ -910,7 +944,8 @@ function AppWindow() {
         {!library ? (
           <div className="startup-status" role="status">
             <div className="empty-state">
-              {startupFailed && !busy ? (
+              {startupFailed && !busy ? <>
+                <p>Не удалось загрузить настройки.</p>
                 <button
                   className="button"
                   onClick={() =>
@@ -921,12 +956,10 @@ function AppWindow() {
                 >
                   Повторить загрузку
                 </button>
-              ) : <LoaderCircle className="spin" size={24} />}
-              <p>
-                {startupFailed && !busy
-                  ? "Не удалось загрузить настройки."
-                  : "Загружаем профили"}
-              </p>
+              </> : <>
+                <LoaderCircle className="spin" size={24} aria-hidden="true" />
+                <p>Загружаем профили</p>
+              </>}
             </div>
           </div>
         ) : (
@@ -935,12 +968,12 @@ function AppWindow() {
               <section id="profile-drawer" className="profiles-page" hidden={!showingProfiles}>
                 <div className="toolbar">
                   <div className="search">
-                    <Search size={16} />
+                    <ListFilter size={15} aria-hidden="true" />
                     <input
                       id="profile-search"
                       type="search"
                       aria-label="Поиск профилей"
-                      placeholder={phoneLayout ? "Поиск" : "Найти сервер, протокол или профиль"}
+                      placeholder={phoneLayout ? "Поиск" : "Поиск профилей"}
                       value={query}
                       onChange={(e) => setQuery(e.target.value)}
                     />
@@ -957,7 +990,7 @@ function AppWindow() {
                       !showingProfiles || busy || !!modal || !!editor || !!subscriptionDialog
                     }
                     onCreate={(protocol) =>
-                      setEditor(newDraft(protocol, "Без группы"))
+                      setEditor(newDraft(protocol))
                     }
                     onImport={reviewImport}
                     onError={journal.error}
@@ -965,11 +998,17 @@ function AppWindow() {
                   <ProfileActions
                     library={library}
                     visible={visibleProfiles}
-                    selected={highlighted || selected}
+                    labels={labels}
+                    section={context?.sectionKey ? sections.find((s) => s.key === context.sectionKey) : undefined}
+                    folded={context?.sectionKey ? collapsed.has(context.sectionKey) : false}
+                    toggleSection={query ? undefined : toggleSection}
+                    subscriptionOptions={subscriptionOptions}
+                    setSubscriptionOptions={setSubscriptionOptions}
+                    selected={actionProfile && visibleIds.has(actionProfile) ? actionProfile : null}
                     addSubscription={() => setSubscriptionDialog({ url: "" })}
                     importProfiles={reviewImport}
                     checked={checked}
-                    setChecked={setChecked}
+                    setChecked={selection.selectMany}
                     context={context}
                     setContext={setContext}
                     select={selectProfile}
@@ -977,7 +1016,7 @@ function AppWindow() {
                     create={setEditor}
                     accept={accept}
                     remove={(ids) => {
-                      setChecked(new Set(ids));
+                      setDeleteTargets(new Set(ids));
                       setModal("delete");
                     }}
                     sort={(key) => {
@@ -1007,10 +1046,12 @@ function AppWindow() {
                   onPointerDown={selection.begin}
                   onClickCapture={selection.clickCapture}
                   onContextMenu={(e) => {
-                    if ((e.target as HTMLElement).closest(".server-entry"))
+                    const target = e.target as HTMLElement;
+                    if (target.closest(".server-entry, .subscription-settings-row, [role=separator]"))
                       return;
                     e.preventDefault();
-                    setContext({ x: e.clientX, y: e.clientY, ids: [] });
+                    const sectionKey = target.closest<HTMLElement>("[data-section-key]")?.dataset.sectionKey;
+                    setContext({ x: e.clientX, y: e.clientY, ids: [], sectionKey });
                   }}
                 >
                   {selection.box && (
@@ -1022,10 +1063,11 @@ function AppWindow() {
                   )}
                   <table aria-label="Список профилей">
                     {(library.profiles.length > 0 || library.subscriptions.length > 0) && <thead>
-                      <tr>
+                      <tr ref={profileColumns.ref}>
                         {(["name"] as const).map((key) => (
                           <th
                             key={key}
+                            aria-label="Сервер"
                             aria-sort={
                               sort === key
                                 ? reverse
@@ -1046,18 +1088,20 @@ function AppWindow() {
                                 <ArrowUpDown size={12} />
                               )}
                             </button>
+                            {profileColumns.handle(0, "Сервер")}
                           </th>
                         ))}
-                        <th className="protocols-column">Протоколы</th>
+                        <th className="protocols-column" aria-label="Протоколы">Протоколы{profileColumns.handle(1, "Протоколы")}</th>
                         {(
                           [
                             ["port", "Порт"],
                             ["transport", "Транспорт"],
                             ["tls", "TLS"],
                           ] as const
-                        ).map(([key, label]) => (
+                        ).map(([key, label], index) => (
                           <th
                             key={key}
+                            aria-label={label}
                             aria-sort={
                               sort === key
                                 ? reverse
@@ -1076,6 +1120,7 @@ function AppWindow() {
                                   <ArrowUp size={12} />
                                 ))}
                             </button>
+                            {profileColumns.handle(index + 2, label)}
                           </th>
                         ))}
                         {(
@@ -1084,10 +1129,11 @@ function AppWindow() {
                             ["delay", "HTTPS"],
                             ["speed", "Скорость"],
                           ] as const
-                        ).map(([key, label]) => (
+                        ).map(([key, label], index) => (
                           <th
                             className="latency-column"
                             key={key}
+                            aria-label={label}
                             aria-sort={
                               sort === key
                                 ? (key === "speed" ? !reverse : reverse)
@@ -1108,6 +1154,7 @@ function AppWindow() {
                                 <ArrowUpDown size={12} />
                               )}
                             </button>
+                            {index < 2 && profileColumns.handle(index + 5, label)}
                           </th>
                         ))}
                         <th className="actions-cell" />
@@ -1116,7 +1163,7 @@ function AppWindow() {
                     <tbody>
                       {!library.profiles.length && !library.subscriptions.length && !query ? (
                         <tr>
-                          <td colSpan={9}>
+                          <td colSpan={PROFILE_COLUMNS}>
                             <div className="start-profiles">
                               <h2>Первое подключение</h2>
                               <p>Вставьте ссылку на подписку или откройте файл с профилями.</p>
@@ -1135,7 +1182,8 @@ function AppWindow() {
                         </tr>
                       ) : <ConnectionRows
                         sections={sections}
-                        sortDelay={sort === "delay" ? (a, b) => compareDelay(delayFor(a).ms, delayFor(b).ms, reverse) : undefined}
+                        options={subscriptionOptions}
+                        setOptions={setSubscriptionOptions}
                         replaceLink={(replaceId) => setSubscriptionDialog({ url: "", replaceId })}
                         collapsed={collapsed}
                         toggle={toggleSection}
@@ -1143,36 +1191,30 @@ function AppWindow() {
                         accept={accept}
                         task={task}
                         busy={busy}
-                        active={connected ? runtime.profile_id : null}
-                        selected={highlighted || selected}
-                        select={(id, e) =>
-                          e ? selection.pick(id, e) : setHighlighted(id)
-                        }
+                        displayedProtocol={displayedProtocol}
                         moveSection={moveSection}
-                        render={(profile, server, choose) => (
+                        render={(profile, server) => (
                           <tr
                             data-profile-id={profile.id}
-                            key={profile.id}
-                            className={`server-entry ${checked.has(profile.id) || (phoneLayout && selected === profile.id) ? "selected" : ""} ${active?.id === profile.id && connected ? "connected" : ""}`}
+                            className={`server-entry ${checked.has(profile.id) || (isAndroid && selected === profile.id) ? "selected" : ""} ${active?.id === profile.id && connected ? "connected" : ""}`}
                             onContextMenu={(e) => {
                               e.preventDefault();
                               const ids = checked.has(profile.id)
                                 ? [...checked]
                                 : [profile.id];
-                              if (!checked.has(profile.id))
-                                setChecked(new Set());
-                              setHighlighted(profile.id);
-                              setContext({ x: e.clientX, y: e.clientY, ids });
+                              if (!checked.has(profile.id)) selection.selectOne(profile.id);
+                              setContext({ x: e.clientX, y: e.clientY, ids, origin: "row",
+                                serverIds: server.profiles.map((item) => item.id) });
                             }}
                             onClick={(e) => phoneLayout && !(e.shiftKey || e.ctrlKey || e.metaKey)
-                              ? selectProfile(profile.id) : selection.pick(profile.id, e)}
+                              ? selectProfile(profile.id) : selection.pick(profile.id, e, server.profiles)}
                             onDoubleClick={(e) => {
                               if (phoneLayout || busy || (e.target as HTMLElement).closest("button,input,select,a")) return;
                               e.preventDefault();
                               edit(profile);
                             }}
                             tabIndex={0}
-                            aria-selected={checked.has(profile.id) || (phoneLayout && selected === profile.id)}
+                            aria-selected={checked.has(profile.id) || (isAndroid && selected === profile.id)}
                             onKeyDown={(e) => {
                               if (
                                 e.target === e.currentTarget &&
@@ -1182,7 +1224,7 @@ function AppWindow() {
                                 e.stopPropagation();
                                 if (e.key === "Enter")
                                   chooseProtocol(profile.id);
-                                else selection.pick(profile.id, e);
+                                else selection.pick(profile.id, e, server.profiles);
                               }
                             }}
                           >
@@ -1192,17 +1234,14 @@ function AppWindow() {
                               labels={labels}
                               singleClick={phoneLayout}
                               activate={phoneLayout ? chooseProtocol : activateProtocol}
+                              choose={chooseProtocol}
                               context={(e, p) => {
                                 e.preventDefault();
-                                const ids = checked.has(p.id)
-                                  ? [...checked]
-                                  : [p.id];
-                                if (!checked.has(p.id)) setChecked(new Set());
-                                choose(p.id);
                                 setContext({
                                   x: e.clientX,
                                   y: e.clientY,
-                                  ids,
+                                  origin: "protocol",
+                                  ids: [p.id],
                                 });
                               }}
                               selected={selected}
@@ -1225,7 +1264,7 @@ function AppWindow() {
                               (kind) => {
                                 if (kind === "delay" && delayFor(profile.id).live) {
                                   return (
-                                    <td key={kind} className="latency-column" title={liveTitle}>
+                                    <td key={kind} className="latency-column" aria-description={liveTitle}>
                                       <span className={runtime.latency_ms == null ? "test-failed" : "latency"}>
                                         {liveDelay}
                                       </span>
@@ -1237,7 +1276,7 @@ function AppWindow() {
                                   <td
                                     key={kind}
                                     className="latency-column"
-                                    title={
+                                    aria-description={
                                       result
                                         ? `Ручная проверка в ${new Date(result.tested_at * 1000).toLocaleTimeString("ru")}: ${result.error ? errorText(result.error) : kind === "speed" ? formatBytes(result.bytes) : "Успешно"}`
                                         : undefined
@@ -1247,7 +1286,7 @@ function AppWindow() {
                                       result.ok ? (
                                         <span className="latency">
                                           {kind === "speed"
-                                            ? (result.mbps == null ? "" : result.mbps.toFixed(1) + " Mbps")
+                                            ? (result.mbps == null ? "" : formatMbps(result.mbps))
                                             : `${result.latency_ms} мс`}
                                         </span>
                                       ) : (
@@ -1281,6 +1320,20 @@ function AppWindow() {
                         )}
                       />}
                     </tbody>
+                    {(profiles.length > 0 || (!query && library.subscriptions.length > 0)) && (
+                      <tfoot>
+                        <tr
+                          className="table-blank"
+                          aria-label="Свободная область списка"
+                          onClick={(e) => {
+                            if (e.ctrlKey || e.metaKey || e.shiftKey) return;
+                            selection.clear();
+                          }}
+                        >
+                          <EmptyProfileCells />
+                        </tr>
+                      </tfoot>
+                    )}
                   </table>
                   {profiles.length === 0 && !!query && (
                     <div className="empty">
@@ -1292,15 +1345,6 @@ function AppWindow() {
                       }}>Сбросить поиск</button>
                     </div>
                   )}
-                  <div
-                    className="table-blank"
-                    aria-label="Свободная область списка"
-                    onClick={(e) => {
-                      if (e.ctrlKey || e.metaKey || e.shiftKey) return;
-                      setHighlighted(null);
-                      setChecked(new Set());
-                    }}
-                  />
                 </div>
                 <OverlayScrollbar
                   viewport={selection.container}
@@ -1324,6 +1368,7 @@ function AppWindow() {
             )}
             {(page === "settings" || servicePage) && settings && (
               <SettingsPanel
+                automaticMode={draftAutomaticMode.current}
                 compact={compact}
                 servicesOnly={servicePage}
                 tab={servicePage ? "zapret" : settingsTab}
@@ -1450,10 +1495,10 @@ function AppWindow() {
           >
             {!phoneLayout && <div className="connection-icon" data-state={connecting ? "pending" : connected ? "online" : "offline"} aria-hidden="true">
               {connecting ? <LoaderCircle size={17} className="spin" /> : connected
-                ? runtime.mode === "vpn" ? <ShieldCheck size={17} /> : <PlugZap size={17} />
-                : <Unplug size={16} />}
+                ? runtime.mode === "vpn" ? <ShieldCheck size={17} /> : <Network size={16} />
+                : <ShieldOff size={16} />}
             </div>}
-            <div className="connection-name" title={connected && !connecting ? liveTitle : undefined}>
+            <div className="connection-name" aria-description={connected && !connecting ? liveTitle : undefined}>
               <strong data-connected={phoneLayout && connected && !connecting ? "true" : undefined}>
                 {connecting
                   ? runtime.state === "switching" ? "Переключение" : "Подключение"
@@ -1463,13 +1508,13 @@ function AppWindow() {
                       : profileCaption(active) || "Подключено"
                     : "Не подключено"}
               </strong>
-              <span title={connected && !connecting ? undefined : displayedProfile?.name}>
+              <span aria-description={connected && !connecting ? undefined : displayedProfile?.name}>
                 {phoneLayout && connected && !connecting
                   ? localSession ? "Сайты видят ваш IP" : profileCaption(active)
                   : connected && !connecting
                   ? runtime.mode === "vpn"
                     ? "VPN устройства"
-                    : `Прокси 127.0.0.1:${runtime.port}`
+                    : "Прокси включён"
                   : profileCaption(displayedProfile) || (library.profiles.length ? "Выберите профиль" : "Нет профилей")}
               </span>
               {indicators}
@@ -1485,7 +1530,7 @@ function AppWindow() {
                     (s) => s.key === e.target.value,
                   );
                   if (server)
-                    selectProfile(matchingProtocol(server, selectedProfile).id);
+                    selectProfile(displayedProtocol(server).id);
                 }}
               >
                 <option value="" disabled hidden>
@@ -1542,11 +1587,8 @@ function AppWindow() {
                   ]}
                   onChange={value => quickSettings({ routing_mode: value as "rules" | "global" })}
                 />
-                <SettingHint>
-                  {routingModes[settings?.advanced?.routing_mode || "rules"].hint}
-                </SettingHint>
               </div>
-              <small className="connection-endpoints" title="HTTP и SOCKS5. LAN использует отдельный порт с логином и паролем.">
+              <small className="connection-endpoints" aria-description="HTTP и SOCKS5. LAN использует отдельный порт с логином и паролем.">
                 {connectionMode(settings) === "manual" && <span>Локальный прокси</span>}
                 {settings?.advanced?.routing_mode === "direct" && <span>Трафик напрямую</span>}
                 <span>127.0.0.1:{runtime.port ?? library.settings.proxy_port}</span>
@@ -1608,7 +1650,7 @@ function AppWindow() {
         >
           <section
             ref={dialogRef}
-            className="modal"
+            className={modal === "delete" ? "modal delete-profiles" : "modal"}
             role="dialog"
             aria-modal="true"
             aria-labelledby="modal-title"
@@ -1616,7 +1658,7 @@ function AppWindow() {
             <header>
               <h2 id="modal-title">
                 {modal === "import" ? <FileInput size={16} /> : <Trash2 size={16} />}
-                {modal === "import" ? "Импорт профилей" : "Удалить профили?"}
+                {modal === "import" ? "Импорт профилей" : `Удалить ${profileCount(deleteTargets.size)}?`}
               </h2>
               <button
                 className="icon-button"
@@ -1635,10 +1677,11 @@ function AppWindow() {
                       Группа
                       <input
                         value={importGroup}
-                        onChange={(e) => setImportGroup(e.target.value)}
+                        onChange={(e) => setImportGroupOverride(e.target.value)}
+                        placeholder={suggestedGroup ? undefined : "Сохранить группы из файла"}
                         list="group-names"
                         maxLength={256}
-                        required
+                        required={!!suggestedGroup}
                       />
                     </label>
                   </>
@@ -1723,31 +1766,31 @@ function AppWindow() {
               </form>
             ) : (
               <>
-                <p>
-                  {checked.size === 1 ? "Этот профиль исчезнет из приложения." : `Выбрано профилей: ${checked.size}.`} Для восстановления понадобится исходная конфигурация.
-                </p>
                 <ul className="deletion-list">
                   {library?.profiles
-                    .filter((p) => checked.has(p.id))
+                    .filter((p) => deleteTargets.has(p.id))
                     .map((p) => (
-                      <li key={p.id}><Server size={13} aria-hidden="true" />{p.name}</li>
+                      <li key={p.id} data-protocol={labels.get(p.id)}>
+                        <Server size={13} aria-hidden="true" /><span>{p.name}</span>
+                      </li>
                     ))}
                 </ul>
+                <p>Для восстановления понадобится исходная конфигурация.</p>
                 <div className="modal-actions">
-                  <button className="button" onClick={() => setModal(null)}>
+                  <button className="button" disabled={busy} onClick={() => setModal(null)}>
                     Отмена
                   </button>
                   <button
                     className="button danger"
-                    disabled={busy}
+                    disabled={busy || !deleteTargets.size}
                     onClick={() =>
                       void task(async () => {
                         accept(
                           await call<Library>("remove_profiles", {
-                            ids: [...checked],
+                            ids: [...deleteTargets],
                           }),
                         );
-                        setChecked(new Set());
+                        selection.clear();
                         setModal(null);
                       })
                     }

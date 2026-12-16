@@ -100,43 +100,6 @@ pub async fn serve(
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn tun_dns_cannot_hold_the_packet_reader_during_startup_or_switch() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let (tx, rx) = watch::channel(None);
-        let server = tokio::spawn(serve(listener, rx, Default::default(), None, true, None));
-        let probe = || async {
-            let mut stream = TcpStream::connect(addr).await.unwrap();
-            let _ = stream.write_all(&[5, 1, 0]).await;
-            tokio::time::timeout(Duration::from_secs(1), async {
-                let mut buf = [0; 2];
-                stream.read_exact(&mut buf).await.map(|_| buf)
-            })
-            .await
-            .expect("TUN DNS blocked on the unready endpoint")
-        };
-        assert!(probe().await.is_err());
-        tx.send_replace(Some(Backend {
-            registry: None,
-            probe: None,
-            endpoint: Endpoint {
-                port: 1,
-                username: String::new(),
-                password: String::new(),
-            },
-        }));
-        assert_eq!(probe().await.unwrap(), [5, 0]);
-        tx.send_replace(None);
-        assert!(probe().await.is_err());
-        server.abort();
-    }
-}
-
 async fn handle(
     mut client: TcpStream,
     endpoint: Backend,
@@ -149,9 +112,8 @@ async fn handle(
         handshake(&mut client, &endpoint, credentials.as_ref(), trace),
     )
     .await
-    .map_err(|e| {
+    .inspect_err(|_| {
         crate::diagnostics::Details::default().warn("proxy_handshake_timeout");
-        e
     })??;
     let relay = async move {
         let mut upstream = match connection {
@@ -594,5 +556,42 @@ async fn udp_relay(
             result = client.read(&mut client_byte) => return result.map(|_| ()),
             _ = tokio::time::sleep(Duration::from_secs(120)) => return Ok(()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn tun_dns_cannot_hold_the_packet_reader_during_startup_or_switch() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (tx, rx) = watch::channel(None);
+        let server = tokio::spawn(serve(listener, rx, Default::default(), None, true, None));
+        let probe = || async {
+            let mut stream = TcpStream::connect(addr).await.unwrap();
+            let _ = stream.write_all(&[5, 1, 0]).await;
+            tokio::time::timeout(Duration::from_secs(1), async {
+                let mut buf = [0; 2];
+                stream.read_exact(&mut buf).await.map(|_| buf)
+            })
+            .await
+            .expect("TUN DNS blocked on the unready endpoint")
+        };
+        assert!(probe().await.is_err());
+        tx.send_replace(Some(Backend {
+            registry: None,
+            probe: None,
+            endpoint: Endpoint {
+                port: 1,
+                username: String::new(),
+                password: String::new(),
+            },
+        }));
+        assert_eq!(probe().await.unwrap(), [5, 0]);
+        tx.send_replace(None);
+        assert!(probe().await.is_err());
+        server.abort();
     }
 }

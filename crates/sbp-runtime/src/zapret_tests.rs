@@ -1,9 +1,142 @@
 use super::*;
 
 #[test]
+fn custom_domains_are_ordered_and_deduplicated() {
+    let text = "\u{feff}# список\r\n Video.EXAMPLE.org \t# comment\r\n\t\r\nExample.Org\nvideo.example.org\nxn--bcher-kva.example\n";
+    assert_eq!(
+        parse_domains(text.as_bytes()).unwrap(),
+        ["video.example.org", "example.org", "xn--bcher-kva.example"]
+    );
+    for hosts in [DISCORD_DOMAINS, YOUTUBE_DOMAINS] {
+        assert_eq!(parse_domains(hosts.join("\r\n").as_bytes()).unwrap(), hosts);
+    }
+}
+
+#[test]
+fn invalid_domains_reject_the_whole_list() {
+    for invalid in [
+        "",
+        "# comment only",
+        " \t\r\n",
+        "example",
+        "example.org.",
+        ".example.org",
+        "example..org",
+        "-bad.example",
+        "bad-.example",
+        "a.123",
+        "127.0.0.1",
+        "127.1",
+        "127.0.0.0x1",
+        "[::1]",
+        "::1",
+        "example.org:443",
+        "*.example.org",
+        "https://example.org",
+        "example.org/path",
+        "example.org#fragment",
+        "test@domain.org",
+        "a.example,b.example",
+        "a.example b.example",
+        "example.\0org",
+        "пример.рф",
+        "ok.example\n--bad",
+        "ok.example\n127.0.0.1",
+        "ok.example\n../example.org",
+    ] {
+        assert_eq!(
+            parse_domains(invalid.as_bytes()),
+            Err("zapret_rules_invalid"),
+            "{invalid:?}"
+        );
+    }
+    assert_eq!(
+        parse_domains(b"a.example\n#\xff"),
+        Err("zapret_rules_invalid")
+    );
+    let long = format!("{}.example", "a".repeat(64));
+    assert!(parse_domains(long.as_bytes()).is_err());
+    let long = [
+        "a".repeat(63),
+        "b".repeat(63),
+        "c".repeat(63),
+        "d".repeat(62),
+    ]
+    .join(".");
+    assert!(parse_domains(long.as_bytes()).is_err());
+    assert!(parse_domains(&long.as_bytes()[..253]).is_ok());
+}
+
+#[test]
+fn domain_lists_enforce_both_limits() {
+    let mut entries = "one.example\n".repeat(4096);
+    assert_eq!(parse_domains(entries.as_bytes()).unwrap(), ["one.example"]);
+    entries.push_str("one.example");
+    assert!(parse_domains(entries.as_bytes()).is_err());
+    let mut bytes = b"one.example\n#".to_vec();
+    bytes.resize(256 * 1024, b'a');
+    assert!(parse_domains(&bytes).is_ok());
+    bytes.push(b'a');
+    assert!(parse_domains(&bytes).is_err());
+}
+
+#[tokio::test]
+async fn rule_files_are_snapshotted_for_each_adapter_and_controller() {
+    let temp = tempfile::tempdir().unwrap();
+    let discord = temp.path().join("Discord.txt");
+    let youtube = temp.path().join("YouTube.txt");
+    for mode in ["proxy", "vpn"] {
+        let mut settings = Settings {
+            connection_mode: mode.into(),
+            ..Settings::default()
+        };
+        settings.advanced.zapret.discord = true;
+        settings.advanced.zapret.youtube = true;
+        let read = || {
+            let mut policy = Compiled::default();
+            append_routes_from(&settings, &mut policy, Some(temp.path()));
+            policy
+        };
+        std::fs::write(&discord, b"example.org").unwrap();
+        std::fs::write(&youtube, b"video.example.org").unwrap();
+        let mut first = read();
+        assert_eq!(first.rules[0]["domain_suffix"], json!(["example.org"]));
+        assert_eq!(
+            first.rules[1]["domain_suffix"],
+            json!(["video.example.org"])
+        );
+        let controller = Controller::for_policy(&mut first).await.unwrap();
+        let key = handoff_key(String::new(), &first);
+        std::fs::write(&discord, b"EXAMPLE.org # Ignore changes to comments").unwrap();
+        assert_eq!(key, handoff_key(String::new(), &read()));
+        std::fs::write(&discord, b"new.example.org").unwrap();
+        let second = read();
+        assert_ne!(key, handoff_key(String::new(), &second));
+        assert_eq!(second.rules[0]["domain_suffix"], json!(["new.example.org"]));
+        std::fs::remove_file(&discord).unwrap();
+        let removed = read();
+        assert_eq!(selectors(&removed), [Service::YouTube]);
+        assert_eq!(removed.rules.len(), 1);
+        assert_eq!(
+            removed.rules[0]["domain_suffix"],
+            json!(["video.example.org"])
+        );
+        std::fs::write(&youtube, b"*.org").unwrap();
+        let broken = read();
+        assert!(broken.outbounds.is_empty() && broken.rules.is_empty());
+        assert_eq!(
+            controller.zapret_services,
+            [Service::Discord, Service::YouTube]
+        );
+    }
+}
+
+#[test]
 fn tun_handoff_only_depends_on_route_options() {
-    let mut settings = Settings::default();
-    settings.connection_mode = "vpn".into();
+    let mut settings = Settings {
+        connection_mode: "vpn".into(),
+        ..Settings::default()
+    };
     let original = crate::vpn_settings_key(&settings);
     settings.advanced.zapret.strategy = "General".into();
     assert_eq!(crate::vpn_settings_key(&settings), original);
@@ -39,9 +172,9 @@ async fn live_service_decisions() {
         username: String::new(),
         password: String::new(),
     };
-    let (router, compiled) =
+    let (router, mut compiled) =
         crate::routing::build(&profile, &settings, &upstream, &BTreeMap::new()).unwrap();
-    let controller = Controller::reserve(compiled.labels).await.unwrap();
+    let controller = Controller::for_policy(&mut compiled).await.unwrap();
     let mut engine = start_leaf(&context, &router, &settings, None, Some(controller.clone()))
         .await
         .unwrap();
@@ -182,14 +315,14 @@ async fn stream_route(endpoint: &proxy::Endpoint, domain: &str) -> (u8, tokio::n
 }
 
 async fn route(endpoint: &proxy::Endpoint, domain: &str) -> u8 {
-    stream_route(endpoint,domain).await.0
+    stream_route(endpoint, domain).await.0
 }
 
 #[tokio::test]
 #[ignore = "Requires packaged sing-box in SBP_TEST_ENGINE_DIR"]
 async fn real_android_selectors_restore_the_selected_profile() {
     use crate::mobile_services;
-    use sbp_core::services::{ServiceRule,Services,BUILTINS};
+    use sbp_core::services::{BUILTINS, ServiceRule, Services};
     use std::collections::BTreeMap;
     tokio::time::timeout(Duration::from_secs(30),async {
         let context=EngineContext{root: std::env::var_os("SBP_TEST_ENGINE_DIR").unwrap().into(),bootstrap:None};
@@ -229,7 +362,7 @@ async fn real_android_selectors_restore_the_selected_profile() {
         let (marker,mut stream)=stream_route(ep,"cdn.discordapp.com").await;
         assert_eq!(marker,b'D');
         assert!(mobile_services::switch(&controller,"discord","proxy").await);
-        assert!(!matches!(tokio::time::timeout(Duration::from_secs(2),stream.read_u8()).await.unwrap(),Ok(_)));
+        assert!(!tokio::time::timeout(Duration::from_secs(2),stream.read_u8()).await.unwrap().is_ok());
         assert_eq!(route(ep,"www.discord.com").await,b'P');
         assert_eq!(route(ep,"www.instagram.com").await,b'B');
     }).await.unwrap()
@@ -241,8 +374,7 @@ async fn real_router_switches_independent_services_and_restores_profile() {
     tokio::time::timeout(Duration::from_secs(20),async {
         for mode in ["proxy","vpn"] {
             let context=EngineContext{root: std::env::var_os("SBP_TEST_ENGINE_DIR").unwrap().into(),bootstrap:None};
-            let mut settings=Settings::default();
-            settings.connection_mode=mode.into();
+            let mut settings = Settings { connection_mode: mode.into(), ..Settings::default() };
             settings.advanced.zapret.discord=true;
             settings.advanced.zapret.youtube=true;
             settings.advanced.network.sniff=mode=="vpn";
@@ -278,7 +410,7 @@ async fn real_router_switches_independent_services_and_restores_profile() {
             assert_eq!(route(endpoint,"discord.com").await,b'P');
             assert_eq!(route(endpoint,"www.youtube.com").await,b'D');
             assert!(router.switch(Service::YouTube,false).await);
-            assert!(!matches!(tokio::time::timeout(Duration::from_secs(2),stream.read_u8()).await.unwrap(),Ok(_)));
+            assert!(!tokio::time::timeout(Duration::from_secs(2),stream.read_u8()).await.unwrap().is_ok());
             assert_eq!(route(endpoint,"www.youtube.com").await,b'P');
         }
     }).await.unwrap()

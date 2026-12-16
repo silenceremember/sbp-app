@@ -162,12 +162,45 @@ function Get-SbpStrategies([byte[]]$bytes, $discord, $youtube) {
     } finally { $zip.Dispose() }
 }
 
-function Expand-SbpComponent([byte[]]$bytes, $root, $discord, $youtube) {
+# The local files are a bounded snapshot, never executable input. Read the
+# same length-prefixed UTF-8 fields on both sides of the elevation boundary.
+function Read-SbpRuleField($reader) {
+    $length = $reader.ReadUInt32()
+    if ($length -gt 262144) { throw 'Oversized rule field' }
+    $data = $reader.ReadBytes([int]$length)
+    if ($data.Length -ne $length) { throw 'Truncated rule field' }
+    return [Text.UTF8Encoding]::new($false, $true).GetString($data)
+}
+
+function Read-SbpDomains($reader) {
+    $list = Read-SbpRuleField $reader
+    if ($list.Length -eq 0) { return '' }
+    $domains = $list.Split(',')
+    if ($domains.Length -gt 4096) { throw 'Too many domains' }
+    $label = '[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?'
+    $hostPattern = [regex]::new('^(?:' + $label + '\.)+(?=[^.]*[a-z])' + $label + '\z')
+    foreach ($domain in $domains) {
+        if ($domain.Length -gt 253 -or !$hostPattern.IsMatch($domain)) { throw 'Invalid domain' }
+    }
+    return $list
+}
+
+function Read-SbpRules($reader) {
+    $text = Read-SbpRuleField $reader
+    if ($text -cmatch '[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]' -or !$text.Contains('--wf-tcp-out=')) {
+        throw 'Invalid strategy'
+    }
+    $discord = Read-SbpDomains $reader
+    $youtube = Read-SbpDomains $reader
+    if (!$discord -and !$youtube) { throw 'No target selected' }
+    return @{ Text = $text; Discord = $discord; YouTube = $youtube }
+}
+
+function Expand-SbpComponent([byte[]]$bytes, $root, $discord, $youtube, $text) {
     $zip = Open-SbpArchive $bytes
     try {
         $files = Get-SbpResources $zip
         $ws = Get-SbpYouTube $zip
-        $text = Read-SbpText $zip '{FILENAME}'
         $arguments = Get-SbpArguments $text $files $ws $discord $youtube
         foreach ($folder in 'bin', 'lists', 'lua') {
             [void][IO.Directory]::CreateDirectory([IO.Path]::Combine($root, $folder))
@@ -194,7 +227,10 @@ $pipe = [IO.Pipes.NamedPipeClientStream]::new('.', '{PIPE}', [IO.Pipes.PipeDirec
 try {
     $pipe.Connect(10000)
     $reader = [IO.BinaryReader]::new($pipe, [Text.Encoding]::UTF8, $true)
-    try { $bytes = $reader.ReadBytes({SIZE}) } finally { $reader.Dispose() }
+    try {
+        $bytes = $reader.ReadBytes({SIZE})
+        $rules = Read-SbpRules $reader
+    } finally { $reader.Dispose() }
 } catch { $pipe.Dispose(); throw }
 
 # The fresh working directory is under the system Program Files ACL. Neither
@@ -204,7 +240,7 @@ if (!$base -or ![IO.Directory]::Exists($base)) { throw 'Missing Program Files' }
 $root = [IO.Path]::Combine($base, 'SBP-Zapret-' + [Guid]::NewGuid().ToString('N'))
 [void][IO.Directory]::CreateDirectory($root)
 try {
-    $parameters = Expand-SbpComponent $bytes $root '{DISCORD}' '{YOUTUBE}'
+    $parameters = Expand-SbpComponent $bytes $root $rules.Discord $rules.YouTube $rules.Text
     $start = [Diagnostics.ProcessStartInfo]::new()
     $start.UseShellExecute = $false
     $start.CreateNoWindow = $true

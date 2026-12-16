@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { compareDelay, connectionSections, httpsDelay, matchingProtocol, profileMeasurements, subscriptionExpiry } from "./connections";
+import { compareDelay, connectionSections, httpsDelay, matchingProtocol, preferredProtocol, rememberProtocol, profileMeasurements, subscriptionExpiry } from "./connections";
 import { DemoBackend } from "./demo";
 import type { Library, TestResults } from "./api";
 
@@ -69,6 +69,14 @@ test("switching servers keeps XHTTP when VLESS TCP is listed first", async () =>
   expect(matchingProtocol(server, undefined).id).toBe("tcp");
 });
 
+test("the panel's unlimited marker never becomes a local calendar date", () => {
+  expect(subscriptionExpiry("9999-12-31T23:59:59Z")).toEqual({
+    label: "Бессрочно",
+    state: "",
+  });
+  expect(subscriptionExpiry("2099-12-31T23:59:59Z").label).toMatch(/^до /);
+});
+
 test("expiry keeps a single date format and warns only inside the next seven days", () => {
   const now = Date.parse("2030-01-15T12:00:00Z");
   const date = (offset: number) => new Date(now + offset).toISOString();
@@ -133,6 +141,20 @@ test("personal groups remain distinct even when their servers share an address",
   expect(result[1].servers[0].profiles).toHaveLength(1);
 });
 
+test("a group named ungrouped cannot share selection or folds with the default group", async () => {
+  const lib = (await new DemoBackend().call("library")) as Library;
+  const personal = { ...lib.profiles[0], source: null, group: "" };
+  const named = { ...personal, id: "named", group: "ungrouped" };
+  const profiles = [personal, named];
+  const library = { ...lib, subscriptions: [], profiles };
+  const [base, custom] = connectionSections(library, profiles);
+  expect(base.key).toBe("group:ungrouped");
+  expect(custom.key).not.toBe(base.key);
+  expect(custom.servers[0].key).not.toBe(base.servers[0].key);
+  expect(connectionSections(library, [personal]).map((s) => s.key)).toEqual([base.key]);
+  expect(connectionSections(library, [named])[1].key).toBe(custom.key);
+});
+
 test("ungrouped section always exists and receives only unassigned or legacy default profiles", async () => {
   const lib = (await new DemoBackend().call("library")) as Library;
   expect(
@@ -154,4 +176,27 @@ test("ungrouped section always exists and receives only unassigned or legacy def
   expect(
     result.find((s) => s.label === "Work")?.servers[0].profiles[0].id,
   ).toBe("work");
+});
+
+test("protocol priority is stable and a remembered profile belongs only to its own server", async () => {
+  const lib = (await new DemoBackend().call("library")) as Library;
+  const sample = { ...lib.profiles[0], server_label: "West", source: null, group: "" };
+  const make = (id: string, protocol: string, transport: string) => ({...sample, id, protocol, transport});
+  const profiles = [
+    make("first", "trojan", "tcp"), make("room", "bypass-telemost", "webrtc"),
+    make("awg1", "amneziawg", "udp"), make("web", "vless", "ws"),
+    make("call", "bypass-bitrix", "webrtc"), make("awg2", "amneziawg", "udp"),
+    make("x", "vless", "XHTTP"),
+  ];
+  const section = connectionSections(lib, profiles).find(s => s.key === "group:ungrouped")!;
+  const server = section.servers[0];
+  expect(server.profiles.map(p => p.id)).toEqual(["x", "awg1", "awg2", "call", "room", "first", "web"]);
+  const picks = rememberProtocol({}, server, profiles[5]);
+  expect(JSON.stringify(picks)).not.toContain("West");
+  expect(preferredProtocol(server, picks).id).toBe("awg2");
+  expect(preferredProtocol({ ...server, key: "other" }, picks).id).toBe("x");
+  expect(preferredProtocol(server, picks, "room").id).toBe("room");
+  const refreshed = server.profiles.map(p => ({...p, id: "new-" + p.id}));
+  expect(preferredProtocol({...server, profiles: refreshed}, picks).id).toBe("new-awg1");
+  expect(preferredProtocol({...server, profiles: [profiles[0]]}, picks).id).toBe("first");
 });

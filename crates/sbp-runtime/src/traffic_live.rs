@@ -51,9 +51,11 @@ async fn run() {
     let direct_port = port(&direct);
     let proxy_port = port(&proxied);
     let deny_port = port(&denied);
-    let mut settings = Settings::default();
-    settings.connection_mode = "proxy".into();
-    settings.system_proxy = false;
+    let mut settings = Settings {
+        connection_mode: "proxy".into(),
+        system_proxy: false,
+        ..Settings::default()
+    };
     settings.advanced.rules = [(direct_port, "direct"), (deny_port, "block")]
         .into_iter()
         .map(|(port, action)| RouteRule {

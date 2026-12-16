@@ -15,11 +15,11 @@ export function widgetHeader(title,tools=''){
 }
 
 export function searchField({id,inventory=false,label,placeholder,value=''}){
- return `<label class="search-field"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></svg><input type="search"${id?` id="${escapeHTML(id)}"`:''}${inventory?' data-inventory-search':''} aria-label="${escapeHTML(label)}" placeholder="${escapeHTML(placeholder)}" value="${escapeHTML(value)}"></label>`;
+ return `<label class="search-field"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" aria-hidden="true"><path d="M3 6h18M3 12h12M3 18h6"/></svg><input type="search"${id?` id="${escapeHTML(id)}"`:''}${inventory?' data-inventory-search':''} aria-label="${escapeHTML(label)}" placeholder="${escapeHTML(placeholder)}" value="${escapeHTML(value)}"></label>`;
 }
 
 export function clearFilters({inventory=false,action,disabled=true,label='Clear server filters'}={}){
- return `<button type="button" class="quiet inventory-clear"${inventory?' data-inventory-clear':''}${action?` data-act="${escapeHTML(action)}"`:''} aria-label="${escapeHTML(label)}" title="Clear filters"${disabled?' disabled':''}><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"/></svg></button>`;
+ return `<button type="button" class="quiet inventory-clear"${inventory?' data-inventory-clear':''}${action?` data-act="${escapeHTML(action)}"`:''} aria-label="${escapeHTML(label)}"${disabled?' disabled':''}><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"/></svg></button>`;
 }
 
 // Read-only identity is presented as text, never as a disabled form control.
@@ -27,7 +27,7 @@ export function serverIdentity(node,addresses=[],addressesOnly=false){
  let host='';try{host=new URL(node.url).hostname.replace(/^\[|\]$/g,'');}catch{}
  const ips=[...new Set([host,...addresses].filter(Boolean))];
  const extra=ips.slice(1);
- const addressList=ips.length?`<div class="ui-address-list"><span class="ui-address">${escapeHTML(ips[0])}</span>${extra.length?`<span class="ui-address-more"><button type="button" class="secondary ui-address-toggle" aria-haspopup="dialog" aria-label="${extra.length} more addresses" title="${escapeHTML(extra.join(' · '))}">+${extra.length}</button><div class="ui-address-extra" data-address-menu popover="auto" role="dialog" aria-label="Additional addresses">${extra.map(ip=>`<span class="ui-address">${escapeHTML(ip)}</span>`).join('')}</div></span>`:''}</div>`:'—';
+ const addressList=ips.length?`<div class="ui-address-list"><span class="ui-address">${escapeHTML(ips[0])}</span>${extra.length?`<span class="ui-address-more"><button type="button" class="secondary ui-address-toggle" aria-haspopup="dialog" aria-label="${extra.length} more addresses">+${extra.length}</button><div class="ui-address-extra" data-address-menu popover="auto" role="dialog" aria-label="Additional addresses">${extra.map(ip=>`<span class="ui-address">${escapeHTML(ip)}</span>`).join('')}</div></span>`:''}</div>`:'—';
  if(addressesOnly)return addressList;
  return `<dl class="ui-server-identity"><div><dt>Server</dt><dd>${escapeHTML(node.name)}</dd></div><div><dt>IP / hostname</dt><dd>${addressList}</dd></div></dl>`;
 }

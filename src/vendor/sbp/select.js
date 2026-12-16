@@ -5,7 +5,7 @@ const arrow='<svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/
 let nextID=0;
 const roots=new WeakMap();
 function optionDetail(option){try{return option?.dataset.serverUrl?new URL(option.dataset.serverUrl).hostname.replace(/^\[|\]$/g,''):'';}catch{return '';}}
-function setOptionLabel(element,label,detail){element.replaceChildren();const name=element.ownerDocument.createElement('span');name.className='ui-select-value';name.textContent=label;element.append(name);if(detail){const info=element.ownerDocument.createElement('span');info.className='ui-select-detail';info.textContent=detail;element.append(info);}element.title=[label,detail].filter(Boolean).join(' · ');}
+function setOptionLabel(element,label,detail){element.replaceChildren();const name=element.ownerDocument.createElement('span');name.className='ui-select-value';name.textContent=label;element.append(name);if(detail){const info=element.ownerDocument.createElement('span');info.className='ui-select-detail';info.textContent=detail;element.append(info);}}
 export function setupSelects(root){
  if(roots.has(root))return ()=>{};
  const entries=new Map();let frame=0,disposed=false;
@@ -41,7 +41,7 @@ export function setupSelects(root){
    if(trigger.getAttribute('aria-label')!==label)trigger.setAttribute('aria-label',label);
    const disabled=select.matches(':disabled');if(trigger.disabled!==disabled)trigger.disabled=disabled;if(wrap.hidden!==select.hidden)wrap.hidden=select.hidden;
    const selected=select.selectedOptions[0],value=selected?.textContent||'Select',detail=optionDetail(selected),text=trigger.firstElementChild;if(text.dataset.label!==value||text.dataset.detail!==detail){setOptionLabel(text,value,detail);text.dataset.label=value;text.dataset.detail=detail;}
-   trigger.title=[value,detail].filter(Boolean).join(' · ');if(select.validity.valid)trigger.removeAttribute('aria-invalid');trigger.setAttribute('aria-required',String(select.required));
+   if(select.validity.valid){trigger.removeAttribute('aria-invalid');trigger.removeAttribute('aria-description');}trigger.setAttribute('aria-required',String(select.required));
    const key=JSON.stringify([...select.options].map(o=>[o.text,o.value,optionDetail(o),o.disabled||!!o.parentElement.disabled,o.hidden||o.parentElement.hidden,o.parentElement.tagName==='OPTGROUP'?o.parentElement.label:'']));
    if(key!==signature){signature=key;list.replaceChildren();let group='';[...select.options].forEach((o,index)=>{
     if(o.hidden||o.parentElement.hidden)return;const heading=o.parentElement.tagName==='OPTGROUP'?o.parentElement.label:'';
@@ -56,7 +56,7 @@ export function setupSelects(root){
   search.oninput=()=>{const q=search.value.trim().toLowerCase();for(const b of list.children)b.hidden=b.role==='option'?!b.textContent.toLowerCase().includes(q):!!q;activate(0);position();scheduleScroll();};
   const keyboard=e=>{if(e.key==='Tab'){setTimeout(()=>close(),0);return;}if(e.key==='Escape'&&popup.matches(':popover-open')){e.preventDefault();e.stopPropagation();close(true);return;}if(['ArrowDown','ArrowUp','Home','End','Enter',' '].includes(e.key)){if(e.target===search&&e.key===' ')return;e.preventDefault();e.stopPropagation();if(!popup.matches(':popover-open')){trigger.click();return;}if(e.key==='Enter'||e.key===' ')options()[active]?.click();else activate(e.key==='Home'?0:e.key==='End'?options().length-1:active+(e.key==='ArrowUp'?-1:1));}};
   trigger.addEventListener('keydown',keyboard);popup.addEventListener('keydown',keyboard);
-  select.addEventListener('change',sync,{signal:lifetime.signal});select.addEventListener('invalid',e=>{e.preventDefault();trigger.setAttribute('aria-invalid','true');trigger.title=select.validationMessage;trigger.focus();},{signal:lifetime.signal});
+  select.addEventListener('change',sync,{signal:lifetime.signal});select.addEventListener('invalid',e=>{e.preventDefault();trigger.setAttribute('aria-invalid','true');trigger.setAttribute('aria-description',select.validationMessage);trigger.focus();},{signal:lifetime.signal});
   entries.set(select,{sync,close,popup,trigger,wrap,destroy:()=>{scrollObserver.disconnect();cancelAnimationFrame(scrollFrame);overlay.destroy();lifetime.abort();for(const {label,forValue} of labels)if(label.htmlFor===trigger.id){if(forValue===null)label.removeAttribute('for');else label.setAttribute('for',forValue);}for(const [name,value] of [['tabindex',original.tabindex],['aria-hidden',original.hidden]]){if(value===null)select.removeAttribute(name);else select.setAttribute(name,value);}select.classList.remove('ui-native-select');if(wrap.parentNode&&select.parentNode===wrap)wrap.before(select);wrap.remove();}});sync();
  }
  function update(){frame=0;if(disposed)return;for(const [select,entry]of entries){if(!select.isConnected||!root.contains(select)||select.parentNode!==entry.wrap||select.multiple){entry.destroy();entries.delete(select);}}for(const select of root.querySelectorAll('select:not([multiple])'))if(!entries.has(select))enhance(select);for(const entry of entries.values())entry.sync();}

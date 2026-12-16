@@ -79,7 +79,10 @@ pub async fn test_profile(
     kind: String,
     state: State<'_, AppState>,
 ) -> Result<sbp_runtime::TestResult, String> {
-    let starting = state.connection.try_lock().map_err(|_| "profile_test_busy")?;
+    let starting = state
+        .connection
+        .try_lock()
+        .map_err(|_| "profile_test_busy")?;
     let cancelled = state.cancel_test.notified();
     let _slot = state
         .profile_testing

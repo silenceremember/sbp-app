@@ -1,4 +1,5 @@
 import {
+  useCallback,
   useEffect,
   useRef,
   useState,
@@ -33,14 +34,28 @@ export function useProfileSelection(
       container.current?.querySelectorAll<HTMLElement>("[data-profile-id]") ||
         [],
     );
+  const clear = useCallback(() => {
+    anchor.current = null;
+    // Escape would otherwise leave the focused row painted like a hover.
+    container.current?.querySelector<HTMLElement>(".server-entry:focus")?.blur();
+    if (drag.current) {
+      drag.current = null;
+      setBox(null);
+      suppressClick.current = true;
+    }
+    latest.current.setChecked(new Set());
+    latest.current.highlight(null);
+  }, []);
   function pick(
     id: string,
     e: Pick<MouseEvent, "shiftKey" | "ctrlKey" | "metaKey">,
+    protocols: readonly { id: string }[],
   ) {
     const { checked, setChecked, highlight } = latest.current;
     const additive = e.ctrlKey || e.metaKey;
     const ids = rows().map((row) => row.dataset.profileId!);
-    const from = ids.indexOf(anchor.current || id),
+    const from = ids.indexOf(anchor.current && ids.includes(anchor.current)
+      ? anchor.current : ids.find((key) => checked.has(key)) ?? id),
       to = ids.indexOf(id);
     if (e.shiftKey && from >= 0 && to >= 0) {
       setChecked(
@@ -51,13 +66,19 @@ export function useProfileSelection(
       );
     } else if (additive) {
       const next = new Set(checked);
-      next.has(id) ? next.delete(id) : next.add(id);
+      const removing = next.has(id);
+      // Selecting a group or the entire list includes every protocol. Removing
+      // its row must also deselect the chips hidden by the overflow menu.
+      if (removing) protocols.forEach((profile) => next.delete(profile.id));
+      else next.add(id);
       setChecked(next);
-      anchor.current = id;
+      anchor.current = removing ? ids.reverse().find((key) => next.has(key)) ?? null : id;
+      highlight(anchor.current);
+      return;
     } else {
       const deselect = checked.size === 1 && checked.has(id);
       setChecked(deselect ? new Set() : new Set([id]));
-      anchor.current = id;
+      anchor.current = deselect ? null : id;
       highlight(deselect ? null : id);
       return;
     }
@@ -68,7 +89,7 @@ export function useProfileSelection(
       e.button !== 0 ||
       e.pointerType === "touch" ||
       (e.target as HTMLElement).closest(
-        "button,input,select,summary,thead,.subscription-row,.subscription-settings-row",
+        "button,input,select,summary,thead,[role=separator],.column-grip,.subscription-row,.subscription-settings-row",
       )
     )
       return;
@@ -183,5 +204,10 @@ export function useProfileSelection(
     setChecked(new Set([id]));
     highlight(id);
   }
-  return { container, box, pick, selectOne, begin, clickCapture };
+  function selectMany(ids: Set<string>) {
+    anchor.current = ids.values().next().value ?? null;
+    setChecked(ids);
+    highlight(anchor.current);
+  }
+  return { container, box, pick, selectOne, selectMany, clear, begin, clickCapture };
 }

@@ -189,7 +189,9 @@ pub fn dns(
     }
     if settings.advanced.routing_mode == "rules" {
         for rule in &settings.advanced.rules {
-            if rule.disabled || !rule.conditions.is_empty() || rule.action == "profile" { continue; }
+            if rule.disabled || !rule.conditions.is_empty() || rule.action == "profile" {
+                continue;
+            }
             if [
                 "domain",
                 "domain_suffix",

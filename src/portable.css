@@ -8,14 +8,26 @@
   --ui-focus: var(--ui-hover);
   --ui-focus-pressed: var(--ui-pressed);
   --ui-section: transparent;
+  /* Shared desktop scale. Touch layouts override the controls on .android. */
+  --ui-font-small: 10px;
   --ui-font-size: 11px;
-  --ui-control-height: 28px;
-  --ui-compact-height: 24px;
-  --ui-field-height: 28px;
-  --ui-dialog-action-height: 28px;
-  --ui-space: 10px;
+  --ui-line-height: 16px;
+  --ui-gap-tiny: 2px;
+  --ui-gap-small: 4px;
   --ui-gap: 6px;
+  --ui-space: 8px;
   --ui-item-radius: 3px;
+  --ui-compact-height: 22px;
+  --ui-compact-row: 24px;
+  --ui-control-height: 26px;
+  --ui-field-height: var(--ui-control-height);
+  --ui-dialog-action-height: var(--ui-control-height);
+  --ui-row-height: var(--ui-control-height);
+  --ui-setting-height: calc(var(--ui-control-height) + var(--ui-gap-small));
+  --ui-icon-size: 14px;
+  --ui-field-inset: 3px;
+  --ui-panel-padding: 10px;
+  --ui-radius: 4px;
   --line-strong: var(--border);
 }
 body { font-family: "Segoe UI", system-ui, sans-serif; -webkit-font-smoothing: antialiased; }
@@ -42,9 +54,9 @@ body { font-family: "Segoe UI", system-ui, sans-serif; -webkit-font-smoothing: a
 .app .window-bar nav .title-update {
   display: inline-flex; align-items: center; gap: 5px; align-self: center;
   min-height: 0; height: 22px; margin: 0 6px; padding: 0 7px;
-  border: 0; border-radius: 3px; white-space: nowrap;
+  border: 0; border-radius: var(--ui-item-radius); white-space: nowrap;
   background: color-mix(in srgb, var(--accent) 10%, transparent);
-  color: var(--accent); font-size: 11px; font-weight: 400;
+  color: var(--accent); font-size: var(--ui-font-size); font-weight: 400;
 }
 .app .window-bar nav .title-update:hover:enabled {
   background: color-mix(in srgb, var(--accent) 19%, transparent);
@@ -56,13 +68,13 @@ body { font-family: "Segoe UI", system-ui, sans-serif; -webkit-font-smoothing: a
   .app .window-bar nav:has(.title-update) .nav span { display: none; }
 }
 .app .profiles-page .toolbar { background: var(--bg); background-image: none; padding: 4px 12px; }
-.app .profiles-page .toolbar :is(.button, summary) { height:28px; min-height:28px; }
+.app .profiles-page .toolbar :is(.button, summary) { height:var(--ui-control-height); min-height:var(--ui-control-height); }
 .app .profiles-page .toolbar .search { background: var(--field); border: 1px solid var(--border); }
 .app .profiles-page .toolbar .search:focus-within { box-shadow: none; }
 .app .profiles-page thead th { background: var(--surface); }
 .app .subscription-row td { background: var(--sidebar); }
 .app .button:not(.advanced-settings *) {
-  border: 1px solid var(--border); border-radius: 4px;
+  border: 1px solid var(--border); border-radius: var(--ui-radius);
   background: var(--surface); font-weight: 400;
 }
 .app .button.primary, .app .button.primary:not(.advanced-settings *) {
@@ -72,7 +84,7 @@ body { font-family: "Segoe UI", system-ui, sans-serif; -webkit-font-smoothing: a
 .app .button.danger { color: var(--danger); border-color: var(--danger-border); }
 .app :is(input:not([type=checkbox], [type=radio]), select, textarea),
 .app .modal :is(input:not([type=checkbox], [type=radio], [type=file]), select, textarea) {
-  background-color: var(--field); border: 1px solid var(--border); border-radius: 4px;
+  background-color: var(--field); border: 1px solid var(--border); border-radius: var(--ui-radius);
 }
 .app input[type=checkbox] { accent-color: var(--accent); }
 .app input[type=number] { appearance:textfield; -moz-appearance:textfield; }
@@ -80,7 +92,7 @@ body { font-family: "Segoe UI", system-ui, sans-serif; -webkit-font-smoothing: a
 .app input[type=number]::-webkit-outer-spin-button { -webkit-appearance:none; appearance:none; margin:0; }
 .app :is(.icon-button, .tree-toggle, .group-drag-handle),
 .app .profiles-page th button { border: 0; background: transparent; box-shadow: none; }
-.app .protocol-block { background: var(--surface); border: 1px solid var(--border); border-radius: 3px; }
+.app .protocol-block { background: var(--surface); border: 1px solid var(--border); border-radius: var(--ui-item-radius); }
 .app .protocol-block.live { background: var(--good-soft); color: var(--good); border-color: var(--good-dot); }
 .app .bottom-connection .connection-name:has(.zapret-indicator) {
   gap:1px;
@@ -90,7 +102,7 @@ body { font-family: "Segoe UI", system-ui, sans-serif; -webkit-font-smoothing: a
   display:flex;
   align-items:center;
   min-width:0;
-  gap:8px;
+  gap:var(--ui-space);
   container-type:inline-size;
 }
 .app .component-indicators button {
@@ -106,7 +118,7 @@ body { font-family: "Segoe UI", system-ui, sans-serif; -webkit-font-smoothing: a
   background:transparent;
   color:var(--muted);
   font:inherit;
-  font-size:10px;
+  font-size:var(--ui-font-small);
   line-height:14px;
   white-space:nowrap;
   cursor:pointer;
@@ -123,7 +135,7 @@ body { font-family: "Segoe UI", system-ui, sans-serif; -webkit-font-smoothing: a
 .app .component-indicators button:is(:hover,:focus-visible) { color:var(--text); }
 .app .subscription-expiry.expiring { color: var(--warning); }
 .app .bottom-connection .connection-controls {
-  width:350px;grid-template-columns:124px 106px minmax(0,1fr);gap:8px;align-items:center;
+  width:350px;grid-template-columns:124px 106px minmax(0,1fr);gap:var(--ui-space);align-items:center;
 }
 .app .ui-segmented {
   --segment-height:19px;--segment-gap:2px;
@@ -132,15 +144,15 @@ body { font-family: "Segoe UI", system-ui, sans-serif; -webkit-font-smoothing: a
 }
 .app .ui-segmented-indicator {
   position:absolute;top:1px;left:1px;right:1px;height:var(--segment-height);
-  border-radius:3px;pointer-events:none;
+  border-radius:var(--ui-item-radius);pointer-events:none;
   background:color-mix(in srgb,var(--accent) 13%,var(--field));
   transform:translateY(calc(var(--segment-index) * (var(--segment-height) + var(--segment-gap))));
   transition:transform 180ms cubic-bezier(.2,.8,.2,1),opacity 120ms linear;
 }
 .app .ui-segmented .ui-segmented-option {
   position:relative;flex:none;min-width:0;display:grid;place-items:center;
-  height:var(--segment-height);padding:0 6px;margin:0;border:0;border-radius:3px;
-  white-space:nowrap;color:var(--muted);font-size:10px;font-weight:400;
+  height:var(--segment-height);padding:0 6px;margin:0;border:0;border-radius:var(--ui-item-radius);
+  white-space:nowrap;color:var(--muted);font-size:var(--ui-font-small);font-weight:400;
   cursor:pointer;
 }
 .app .ui-segmented input {
@@ -167,7 +179,6 @@ body { font-family: "Segoe UI", system-ui, sans-serif; -webkit-font-smoothing: a
 .app .ui-segmented-subtle .ui-segmented-option:has(input:checked) {
   color:var(--text);background:transparent;
 }
-.app .connection-routing .setting-hint { flex:none; }
 @media (prefers-reduced-motion:reduce) {
   .app .ui-segmented-indicator { transition:none; }
 }
@@ -177,7 +188,7 @@ body { font-family: "Segoe UI", system-ui, sans-serif; -webkit-font-smoothing: a
   .app .bottom-connection .connection-controls { width:330px; }
 }
 .app .bottom-connection .connection-controls .connection-endpoints {
-  grid-column:3;grid-row:1;display:flex;flex-direction:column;gap:2px;line-height:12px;
+  grid-column:3;grid-row:1;display:flex;flex-direction:column;gap:var(--ui-gap-tiny);line-height:12px;
 }
 @media (max-width:700px) {
   .app .bottom-connection .connection-controls { width:100%;grid-template-columns:124px 106px minmax(0,1fr); }
@@ -185,7 +196,7 @@ body { font-family: "Segoe UI", system-ui, sans-serif; -webkit-font-smoothing: a
 .app .modal { padding: 18px; border: 1px solid var(--border); border-radius: 7px; background: var(--surface); }
 .app .modal-backdrop { z-index:100; }
 .app .modal h2 { font-size: 15px; }
-.app .configuration-options, .app .profile-context { background: var(--surface); border: 1px solid var(--border); border-radius: 4px; }
+.app .configuration-options, .app .profile-context { background: var(--surface); border: 1px solid var(--border); border-radius: var(--ui-radius); }
 .app .log-heading .icon-button { color: var(--muted); }
 .app .log-heading .icon-button:hover { color: var(--accent); background: var(--hover); }
 .app .dock-tab { border-radius: var(--ui-item-radius); }
@@ -213,36 +224,19 @@ body { font-family: "Segoe UI", system-ui, sans-serif; -webkit-font-smoothing: a
 .server-chevron > svg { display:block; width:12px; height:12px; }
 .server-chevron.open > svg { transform:rotate(90deg); }
 
-.app summary.server-disclosure { display:flex; align-items:center; justify-content:flex-start; gap:6px; list-style:none; font-size:11px; font-weight:400; }
+.app summary.server-disclosure { display:flex; align-items:center; justify-content:flex-start; gap:var(--ui-gap); list-style:none; font-size:var(--ui-font-size); font-weight:400; }
 .app summary.server-disclosure::-webkit-details-marker { display:none; }
 .app summary.server-disclosure::after { display:none; }
 .app details[open] > .server-disclosure > .server-chevron > svg { transform:rotate(90deg); }
 .app .profile-context .server-disclosure > .server-chevron { order:1; margin-left:auto; }
 
-/* Secondary explanations are available on demand without adding another row. */
 .app .modal .setting-label {
   display:inline-flex; flex-direction:row; align-items:center; justify-content:flex-start;
-  gap:5px; min-width:0; font-size:11px; line-height:18px; font-weight:400;
+  gap:5px; min-width:0; font-size:var(--ui-font-size); line-height:var(--ui-line-height); font-weight:400;
 }
 .app .setting-label > span { min-width:0; }
-.app .setting-hint {
-  display:inline-flex; align-items:center; justify-content:center; flex:0 0 18px;
-  width:18px; height:18px; min-height:18px; margin:0; padding:2px;
-  border:0; border-radius:3px; background:transparent; color:var(--dim);
-  font-weight:400; cursor:help; box-shadow:none;
-}
-.app .setting-hint:is(:hover,:focus-visible) { background:var(--ui-hover); color:var(--muted); outline:0; }
-.app .setting-hint svg { display:block; width:13px; height:13px; stroke-width:1.75; }
-.setting-tooltip {
-  position:fixed; z-index:200; max-width:min(340px,calc(100vw - 16px)); width:max-content;
-  padding:8px 10px; border:1px solid var(--border); border-radius:4px;
-  background:var(--surface); color:var(--text); box-shadow:0 4px 14px #0003;
-  font:400 12px/18px "Segoe UI",system-ui,sans-serif; text-align:left; overflow-wrap:anywhere;
-  pointer-events:none; -webkit-font-smoothing:antialiased;
-}
-
-.settings-floating-actions { position:absolute; z-index:35; top:5px; right:145px; display:flex; gap:4px; padding:0 4px; background:var(--sidebar); border-radius:4px; }
-.app .settings-floating-actions .button { height:20px; min-height:20px; padding:0 8px; gap:5px; font-size:11px; line-height:16px; }
+.settings-floating-actions { position:absolute; z-index:35; top:5px; right:145px; display:flex; gap:var(--ui-gap-small); padding:0 4px; background:var(--sidebar); border-radius:var(--ui-radius); }
+.app .settings-floating-actions .button { height:20px; min-height:20px; padding:0 8px; gap:5px; font-size:var(--ui-font-size); line-height:var(--ui-line-height); }
 .app .settings-floating-actions .button:disabled { background:transparent; color:var(--dim); border-color:var(--subtle-border); box-shadow:none; filter:none; cursor:default; }
 @media (max-width:700px) {
   .settings-floating-actions { right:103px; }

@@ -1,13 +1,16 @@
 import { useJournal } from "./journal";
+import "./profile-actions.css";
+import { groupSuggestions } from "./profileGroups";
 import { useDialogFocus } from "./useDialogFocus";
 import { ServerChevron, ServerDisclosure } from "./ServerChevron";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { connectionSections, profileGroup, protocolLabels } from "./connections";
+import { connectionSections, profileGroup, protocolLabels, type ConnectionSection } from "./connections";
 import { invoke } from "@tauri-apps/api/core";
 import {
   ArrowUpDown, CheckCheck, CircleCheck, ClipboardPaste, Copy, CopyCheck,
-  Download, Files, FileUp, FolderInput, Gauge, GitFork, Link2, ListFilter,
-  ListChecks, Network, Pencil, Plus, ScanQrCode, Square, Timer,
+  Download, FileJson, Files, FileText, FileUp, FolderInput, Gauge, GitFork, Link2, ListFilter,
+  ListChecks, Network, Pencil, Plus, RefreshCw, ScanQrCode, Settings2, Square, Timer,
+  PanelTopClose, PanelTopOpen,
   Trash2, X, type LucideIcon,
 } from "lucide-react";
 import { customProfiles } from "./ConfigurationMenu";
@@ -28,14 +31,33 @@ export type ContextTarget = {
   x: number;
   y: number;
   ids: string[];
-  origin?: "toolbar";
+  origin?: "toolbar" | "row" | "protocol";
+  list?: boolean;
+  sectionKey?: string;
+  serverIds?: string[];
 };
+const plurals = new Intl.PluralRules("ru");
+export function profileCount(count: number) {
+  const form = plurals.select(count);
+  return `${count} ${form === "one" ? "профиль" : form === "few" ? "профиля" : "профилей"}`;
+}
+export function toolbarTargets(visible: Profile[], checked: Set<string>) {
+  const selected = visible.filter((profile) => checked.has(profile.id));
+  const profiles = selected.length ? selected : visible;
+  return { ids: profiles.map((profile) => profile.id), list: !selected.length && visible.length > 1 };
+}
 const actionIcons: Record<string, LucideIcon> = {
   select: CircleCheck, edit: Pencil, clone: Copy, remove: Trash2,
   tcp: Network, speed: Gauge, delay: Timer, group: FolderInput, share: ScanQrCode,
 };
 type Props = {
   library: Library;
+  labels: Map<string, string>;
+  section?: ConnectionSection;
+  folded: boolean;
+  toggleSection?: (key: string) => void;
+  subscriptionOptions: string | null;
+  setSubscriptionOptions: (id: string | null) => void;
   addSubscription: () => void;
   importProfiles: (text: string) => void;
   visible: Profile[];
@@ -56,14 +78,13 @@ type Props = {
   enabled: boolean;
 };
 
-// A selected table row represents a server, including its other protocol chips.
-// A context menu on an individual chip remains scoped to that exact profile.
+// Ctrl+R checks every protocol on the selected servers. Menu commands are
+// limited to the exact profiles shown in the menu heading.
 export function httpsTargets(
   p: Pick<Props, "library" | "visible" | "checked" | "selected" | "context">,
   sectionKey?: string,
 ) {
-  if (p.context && p.context.origin !== "toolbar" && p.context.ids.length === 1)
-    return p.context.ids;
+  if (p.context) return p.context.ids;
   const allVisible = p.visible.length > 0 && p.visible.every((v) => p.checked.has(v.id));
   if (sectionKey && !allVisible) {
     const section = connectionSections(p.library, p.library.profiles)
@@ -71,7 +92,7 @@ export function httpsTargets(
     return section?.servers.flatMap((s) => s.profiles.map((v) => v.id)) ?? [];
   }
   if (!p.checked.size)
-    return p.context?.ids ?? (p.selected ? [p.selected] : p.visible.map((v) => v.id));
+    return p.selected ? [p.selected] : p.visible.map((v) => v.id);
   return connectionSections(p.library, p.visible)
     .flatMap((s) => s.servers)
     .filter((server) => server.profiles.some((v) => p.checked.has(v.id)))
@@ -165,7 +186,7 @@ export function ProfileActions(p: Props) {
   const cleanup = (kind: string) =>
     void p.task(async () => {
       const ids = await call<string[]>("profile_cleanup_candidates", {
-        ids: p.visible.map((v) => v.id),
+        ids: p.context?.ids ?? [],
         kind,
       });
       close();
@@ -226,7 +247,7 @@ export function ProfileActions(p: Props) {
       setDialog("group");
       close();
     } else if (["tcp", "delay", "speed"].includes(name))
-      void tests(name === "delay" ? httpsTargets(p) : ids, name as TestKind);
+      void tests(ids, name as TestKind);
     else mutate(ids, name);
   }
   useEffect(() => {
@@ -239,9 +260,10 @@ export function ProfileActions(p: Props) {
         close();
     };
     const key = (e: KeyboardEvent) => {
-      if (!p.enabled) return;
+      if (!p.enabled || e.defaultPrevented) return;
       if (e.key === "Escape") {
-        if (document.querySelector('.modal[role="dialog"]')) return;
+        if (!p.context || document.querySelector('.modal[role="dialog"]')) return;
+        e.preventDefault();
         close();
         return;
       }
@@ -250,9 +272,27 @@ export function ProfileActions(p: Props) {
         target?.closest(
           'input,textarea,select,[contenteditable="true"],[role="dialog"],.configuration-menu[open]',
         ) ||
-        document.querySelector('[role="dialog"]')
+        document.querySelector('[role="dialog"], .ui-select-popup:popover-open, .configuration-menu[open]')
       )
         return;
+      if (p.context && e.key === "Tab") {
+        close();
+        return;
+      }
+      if (p.context && single && e.key === "Enter" && target === menu.current) {
+        e.preventDefault();
+        if (!e.repeat) action("select", ids);
+        return;
+      }
+      if (p.context && (e.key === "ArrowRight" || e.key === "ArrowLeft")) {
+        const section = target?.closest("details");
+        if (!section) return;
+        e.preventDefault();
+        section.open = e.key === "ArrowRight";
+        const focus = section.open ? section.querySelector("button") : section.querySelector("summary");
+        focus?.focus();
+        return;
+      }
       if (
         p.context &&
         ["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)
@@ -269,22 +309,24 @@ export function ProfileActions(p: Props) {
             ? 0
             : e.key === "End"
               ? items.length - 1
-              : (index + (e.key === "ArrowDown" ? 1 : -1) + items.length) %
-                items.length;
+              : index < 0
+                ? (e.key === "ArrowDown" ? 0 : items.length - 1)
+                : (index + (e.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
         items[index]?.focus();
         return;
       }
       const mod = e.ctrlKey || e.metaKey,
-        k = /^Key[AR]$/.test(e.code) ? e.code.slice(-1).toLowerCase() : e.key.toLowerCase();
+        k = /^Key[ADORST]$/.test(e.code) ? e.code.slice(-1).toLowerCase() : e.key.toLowerCase();
       if (mod && k === "a") {
         e.preventDefault();
         p.setChecked(new Set(p.visible.map((v) => v.id)));
+        close();
         return;
       }
       if (mod && k === "r") {
         e.preventDefault();
         const section = target?.closest<HTMLElement>("[data-section-key]");
-        const targets = httpsTargets(p, section?.dataset.sectionKey);
+        const targets = p.context?.sectionKey ? sectionIds : httpsTargets(p, section?.dataset.sectionKey);
         if (targets.length && !e.repeat) void tests(targets, "delay");
         return;
       }
@@ -302,7 +344,12 @@ export function ProfileActions(p: Props) {
                   : null;
       if (name) {
         e.preventDefault();
-        action(name, selectedIds());
+        // Never fall back to the connection picker for destructive shortcuts.
+        if (p.context && name === "remove" && !isSelection) return;
+        if (p.context?.sectionKey && name !== "speed" && name !== "tcp") return;
+        const targets = p.context ? ids : name === "remove" ? [...p.checked] : selectedIds();
+        if ((name === "edit" || name === "share") && targets.length !== 1) return;
+        if (!e.repeat) action(name, targets);
       }
     };
     document.addEventListener("pointerdown", pointer);
@@ -352,34 +399,51 @@ export function ProfileActions(p: Props) {
       el.removeEventListener("toggle", showSection, true);
     };
   }, [p.context]);
-  const ids = p.context?.ids || selectedIds(),
-    disabled = p.busy || !!progress;
-  const item = (label: string, name: string, shortcut?: string) => {
+  const section = p.section;
+  const sectionIds = section?.servers.flatMap((server) => server.profiles.map((profile) => profile.id)) ?? [];
+  const ids = section ? sectionIds : p.context?.ids ?? [];
+  const disabled = p.busy || !!progress;
+  const single = ids.length === 1 && !section ? p.library.profiles.find((item) => item.id === ids[0]) : undefined;
+  const serverIds = p.context?.serverIds;
+  const subscription = section?.subscription;
+  const isList = p.context?.list;
+  const isSelection = !isList && !section && ids.length > 0;
+  const movable = single ? !single.source : isSelection && !p.visible.some((item) => item.source && p.checked.has(item.id));
+  const item = (label: string, name: string, shortcut?: string, text = label) => {
     const Icon = actionIcons[name];
     return (
-    <button
-      role="menuitem"
-      aria-label={label}
-      className={name === "remove" ? "context-delete" : undefined}
-      disabled={disabled || !ids.length}
-      onClick={() => action(name, ids)}
-    >
-      <Icon aria-hidden="true" size={14} />{label}
-      {shortcut && <kbd>{shortcut}</kbd>}
-    </button>
+      <button
+        role="menuitem"
+        aria-label={label}
+        className={name === "remove" ? "context-delete" : undefined}
+        disabled={disabled}
+        onClick={() => action(name, ids)}
+      >
+        <Icon aria-hidden="true" size={14} />{text}
+        {name === "remove" && ids.length > 1 && <span className="delete-count">{ids.length}</span>}
+        {shortcut && <kbd>{shortcut}</kbd>}
+      </button>
     );
   };
+  const selectProfiles = (targets: string[]) => {
+    if (section && p.folded) p.toggleSection?.(section.key);
+    p.setChecked(new Set(targets));
+    close();
+  };
+  const scope = section?.label ?? (single
+    ? single.server_label || single.server || single.name
+    : isList ? "В списке" : "Выбрано");
+  const count = single ? p.labels.get(single.id) : profileCount(ids.length);
   return (
     <>
       <button
         className="button"
-        title="Действия с профилями"
         ref={trigger}
         aria-haspopup="menu"
-        aria-expanded={!!p.context}
+        aria-expanded={p.context?.origin === "toolbar"}
         disabled={disabled}
         onClick={(e) => {
-          if (p.context) {
+          if (p.context?.origin === "toolbar") {
             close();
             return;
           }
@@ -388,9 +452,7 @@ export function ProfileActions(p: Props) {
             origin: "toolbar",
             x: r.left,
             y: r.bottom + 4,
-            ids: selectedIds().length
-              ? selectedIds()
-              : p.visible.map((v) => v.id),
+            ...toolbarTargets(p.visible, p.checked),
           });
         }}
       >
@@ -398,11 +460,10 @@ export function ProfileActions(p: Props) {
         Действия
       </button>
       {progress && (
-        <span className="test-progress" role="status" title={progress.name}>
+        <span className="test-progress" role="status" aria-description={progress.name}>
           <span>{progress.done + 1} из {progress.total}</span>
           <button
             className="icon-button"
-            title="Остановить проверки"
             aria-label="Остановить проверки"
             onClick={() => {
               cancelled.current = true;
@@ -434,165 +495,97 @@ export function ProfileActions(p: Props) {
             top: Math.max(4, Math.min(p.context.y, window.innerHeight - 40)),
           }}
         >
-          {(!isAndroid || !ids.length) && <>
-          <button
-            role="menuitem"
-            disabled={disabled}
-            onClick={() => {
-              close();
-              p.addSubscription();
-            }}
-          >
-            <Link2 size={14} aria-hidden="true" />Добавить подписку
-          </button>
-          <button
-            role="menuitem"
-            disabled={disabled}
-            onClick={() => {
-              close();
-              p.importProfiles("");
-            }}
-          >
-            <FileUp size={14} aria-hidden="true" />Импортировать ссылки или файл
-          </button>
-          {!isAndroid && <button
-            role="menuitem"
-            disabled={disabled}
-            onClick={() => {
-              close();
-              void p.task(async () =>
-                p.importProfiles(await invoke<string>("read_clipboard")),
-              );
-            }}
-          >
-            <ClipboardPaste size={14} aria-hidden="true" />Из буфера обмена
-          </button>}
-          <details>
-            <ServerDisclosure><Plus size={14} />Добавить профиль</ServerDisclosure>
-            <div className="context-protocols">
-              {[
-                ...protocols,
-                ...customProfiles,
-              ].map(([key, label]) => (
-                <button
-                  role="menuitem"
-                  key={key}
-                  disabled={disabled}
-                  onClick={() => {
-                    close();
-                    p.create(newDraft(key));
-                  }}
-                >
-                  {label}
-                </button>
-              ))}
+          {(section || ids.length > 0) && (
+            <div className="context-scope">
+              <strong>{scope}</strong>
+              <span>{count}</span>
             </div>
-          </details>
+          )}
+          {!section && !ids.length && <>
+            <button role="menuitem" disabled={disabled} onClick={() => { close(); p.addSubscription(); }}>
+              <Link2 size={14} />Добавить подписку
+            </button>
+            <button role="menuitem" disabled={disabled} onClick={() => { close(); p.importProfiles(""); }}>
+              <FileUp size={14} />Импортировать ссылки или файл
+            </button>
+            {!isAndroid && (
+              <button role="menuitem" disabled={disabled} onClick={() => {
+                close();
+                void p.task(async () => p.importProfiles(await invoke<string>("read_clipboard")));
+              }}>
+                <ClipboardPaste size={14} />Из буфера обмена
+              </button>
+            )}
           </>}
-          {ids.length > 0 && (
-            <>
-              {!isAndroid && <hr />}
-              {item("Выбрать активным", "select", "Enter")}
-              {item("Изменить", "edit", "Ctrl D")}
-              {item("Клонировать выбранные", "clone")}
-              {item("Удалить выбранные", "remove", "Delete")}
-              <button
-                role="menuitem"
-                disabled={disabled}
-                onClick={() => cleanup("duplicates")}
-              >
-                <Files size={14} aria-hidden="true" />Найти дубликаты
+          {!subscription && (section || !ids.length) && (
+            <details>
+              <ServerDisclosure><Plus size={14} />Добавить профиль</ServerDisclosure>
+              <div className="context-protocols">
+                {[...protocols, ...customProfiles].map(([key, label]) => (
+                  <button role="menuitem" key={key} disabled={disabled}
+                    onClick={() => { close(); p.create(newDraft(key, section?.label)); }}>
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </details>
+          )}
+          {section && <>
+            {subscription && <>
+              <button role="menuitem" disabled={disabled} onClick={() => {
+                close();
+                void p.task(async () => p.accept(await call<Library>("refresh_subscription", {
+                  id: subscription.id, useProxy: !!subscription.preferences?.use_proxy,
+                })));
+              }}>
+                <RefreshCw size={14} />Обновить подписку
               </button>
-              <button
-                role="menuitem"
-                disabled={disabled}
-                onClick={() => cleanup("failed")}
-              >
-                <ListFilter size={14} aria-hidden="true" />Удалить не прошедшие проверку
+              <button role="menuitem" onClick={() => {
+                p.setSubscriptionOptions(p.subscriptionOptions === subscription.id ? null : subscription.id);
+                close();
+              }}>
+                <Settings2 size={14} />
+                {p.subscriptionOptions === subscription.id ? "Скрыть параметры" : "Параметры подписки"}
               </button>
-              <hr />
-              {item("Проверить TCP", "tcp", "Ctrl O")}
-              {item("Реальная задержка", "delay", "Ctrl R")}
-              {item("Скорость загрузки", "speed", "Ctrl T")}
-              <details>
-                <ServerDisclosure><ArrowUpDown size={14} />Сортировать по результату</ServerDisclosure>
-                <div>
-                  {(
-                    [
-                      ["tcp", "TCP"],
-                      ["delay", "HTTPS"],
-                      ["speed", "Скорость"],
-                    ] as const
-                  ).map(([key, label]) => (
-                    <button
-                      role="menuitem"
-                      key={key}
-                      onClick={() => {
-                        p.sort(key);
-                        close();
-                      }}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
-              </details>
-              <hr />
-              {item("Перенести в группу", "group")}
+            </>}
+            {p.toggleSection && ids.length > 0 && (
+              <button role="menuitem" onClick={() => { p.toggleSection?.(section.key); close(); }}>
+                {p.folded ? <><PanelTopOpen size={14} />Развернуть группу</> : <><PanelTopClose size={14} />Свернуть группу</>}
+              </button>
+            )}
+          </>}
+          {(section || isList) && ids.length > 0 && (
+            <button role="menuitem" onClick={() => selectProfiles(ids)}>
+              <CheckCheck size={14} />
+              {section ? (p.toggleSection ? "Выбрать всю группу" : "Выбрать найденные") : "Выбрать все"}
+              {isList && <kbd>Ctrl A</kbd>}
+            </button>
+          )}
+          {isSelection && <>
+            {single && item("Выбрать активным", "select", "Enter")}
+            {single && item("Изменить", "edit", "Ctrl D")}
+            {item("Клонировать выбранные", "clone", undefined, single ? "Клонировать" : undefined)}
+            {movable && item("Перенести в группу", "group")}
+            {single && serverIds && serverIds.length > 1 && (
+              <button role="menuitem" onClick={() => selectProfiles(serverIds)}>
+                <CheckCheck size={14} />Выделить все протоколы
+              </button>
+            )}
+            {(movable || p.context.origin === "toolbar") && (
               <details>
                 <ServerDisclosure><ArrowUpDown size={14} />Порядок профилей</ServerDisclosure>
                 <div>
                   {[
-                    ["up", "Выше"],
-                    ["down", "Ниже"],
-                    ["top", "В начало"],
-                    ["bottom", "В конец"],
+                    ["up", "Выше"], ["down", "Ниже"], ["top", "В начало"], ["bottom", "В конец"],
                   ].map(([key, label]) => (
-                    <button
-                      role="menuitem"
-                      key={key}
-                      disabled={disabled}
-                      onClick={() => mutate(ids, key)}
-                    >
+                    <button role="menuitem" key={key} disabled={disabled} onClick={() => mutate(ids, key)}>
                       {label}
                     </button>
                   ))}
                 </div>
               </details>
-              <button
-                role="menuitem"
-                onClick={() => {
-                  p.setChecked(new Set(p.visible.map((v) => v.id)));
-                  close();
-                }}
-              >
-                <CheckCheck size={14} aria-hidden="true" />Выбрать все<kbd>Ctrl A</kbd>
-              </button>
-              {item("Поделиться ссылкой или QR", "share", "Ctrl Shift S")}
-              <details>
-                <ServerDisclosure><Download size={14} />Экспорт выбранных</ServerDisclosure>
-                <div>
-                  {[
-                    ["archive", "SBP JSON с зависимостями"],
-                    ["links", "Ссылки (TXT)"],
-                  ].map(([format, label]) => (
-                    <button
-                      role="menuitem"
-                      disabled={disabled}
-                      key={format}
-                      onClick={() =>
-                        void p.task(async () => {
-                          if (await call("export_profiles", { ids, format }))
-                            setNotice("Профили экспортированы.");
-                          close();
-                        })
-                      }
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
-              </details>
+            )}
+            {!single && (
               <details>
                 <ServerDisclosure><GitFork size={14} />Создать группу с автовыбором</ServerDisclosure>
                 <div>
@@ -603,19 +596,67 @@ export function ProfileActions(p: Props) {
                     ["roundRobin", "По очереди"],
                     ["fallback", "Первый доступный"],
                   ].map(([key, label]) => (
-                    <button
-                      role="menuitem"
-                      disabled={disabled}
-                      key={key}
-                      onClick={() => policy(ids, key)}
-                    >
+                    <button role="menuitem" disabled={disabled} key={key} onClick={() => policy(ids, key)}>
                       {label}
                     </button>
                   ))}
                 </div>
               </details>
-            </>
-          )}
+            )}
+          </>}
+          {ids.length > 0 && <>
+            <hr />
+            {item("Реальная задержка", "delay", "Ctrl R")}
+            <details>
+              <ServerDisclosure><Gauge size={14} />Другие проверки</ServerDisclosure>
+              <div>
+                {item("Проверить TCP", "tcp", "Ctrl O")}
+                {item("Скорость загрузки", "speed", "Ctrl T")}
+              </div>
+            </details>
+            {p.context.origin === "toolbar" && <>
+              <details>
+                <ServerDisclosure><ArrowUpDown size={14} />Сортировать по результату</ServerDisclosure>
+                <div>
+                  {([["tcp", "TCP"], ["delay", "HTTPS"], ["speed", "Скорость"]] as const).map(([key, label]) => (
+                    <button role="menuitem" key={key} onClick={() => { p.sort(key); close(); }}>
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </details>
+              {ids.length > 1 && (
+                <details>
+                  <ServerDisclosure><Files size={14} />Найти лишние профили</ServerDisclosure>
+                  <div>
+                    <button role="menuitem" disabled={disabled} onClick={() => cleanup("duplicates")}>
+                      <Files size={14} />Найти дубликаты
+                    </button>
+                    <button role="menuitem" disabled={disabled} onClick={() => cleanup("failed")}>
+                      <ListFilter size={14} />Удалить не прошедшие проверку
+                    </button>
+                  </div>
+                </details>
+              )}
+            </>}
+            <hr />
+            <details>
+              <ServerDisclosure><Download size={14} />{single ? "Поделиться и экспортировать" : isSelection ? "Экспорт выбранных" : "Экспорт профилей"}</ServerDisclosure>
+              <div>
+                {single && item("Поделиться ссылкой или QR", "share", "Ctrl Shift S", "Ссылка и QR-код")}
+                {[["archive", "SBP JSON с зависимостями"], ["links", "Ссылки (TXT)"]].map(([format, label]) => (
+                  <button role="menuitem" disabled={disabled} key={format}
+                    onClick={() => void p.task(async () => {
+                      if (await call("export_profiles", { ids, format })) setNotice("Профили экспортированы.");
+                      close();
+                    })}>
+                    {format === "archive" ? <FileJson size={14} /> : <FileText size={14} />}{label}
+                  </button>
+                ))}
+              </div>
+            </details>
+            {isSelection && item("Удалить выбранные", "remove", "Delete", single ? "Удалить" : undefined)}
+          </>}
         </div>
       )}
       {dialog && (
@@ -669,11 +710,9 @@ export function ProfileActions(p: Props) {
                   </span>
                 </label>
                 <datalist id="action-groups">
-                  {[...new Set(p.library.profiles.map(profileGroup))].map(
-                    (g) => (
-                      <option key={g}>{g}</option>
-                    ),
-                  )}
+                  {groupSuggestions(p.library.profiles).map((g) => (
+                    <option key={g} value={g} />
+                  ))}
                 </datalist>
                 <div className="modal-actions">
                   <button type="button" className="button secondary" disabled={p.busy} onClick={() => setDialog(null)}>Отмена</button>

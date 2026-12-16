@@ -14,6 +14,28 @@ function Run-Native([string]$Executable, [string[]]$Arguments) {
     & $Executable @Arguments
     if ($LASTEXITCODE -ne 0) { throw "$Executable failed with exit code $LASTEXITCODE" }
 }
+function Invoke-SbpWindowsRelease([scriptblock]$Build) {
+    # Rust embeds dependency source paths in panic locations, even after stripping.
+    # Keep linker options and restore the caller's environment for debug builds.
+    $previous = $env:CARGO_ENCODED_RUSTFLAGS
+    $separator = [char]31
+    try {
+        $flags = @()
+        if ($previous) { $flags += $previous.Split($separator) }
+        elseif ($env:RUSTFLAGS) { $flags += $env:RUSTFLAGS.Trim() -split '\s+' }
+        elseif ($env:RUSTUP_TOOLCHAIN -eq 'stable-x86_64-pc-windows-gnu') {
+            $flags += $env:CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS.Trim() -split '\s+'
+        }
+        if ($env:USERPROFILE) { $flags += "--remap-path-prefix=$env:USERPROFILE=/user" }
+        if ($env:CARGO_HOME) {
+            $cargoHome = [IO.Path]::GetFullPath($env:CARGO_HOME)
+            $flags += "--remap-path-prefix=$cargoHome=/cargo"
+        }
+        $flags += "--remap-path-prefix=$projectRoot=/sbp-app"
+        $env:CARGO_ENCODED_RUSTFLAGS = $flags -join $separator
+        & $Build
+    } finally { $env:CARGO_ENCODED_RUSTFLAGS = $previous }
+}
 # Process-local environment: never replace the user's system PATH or default Rust toolchain.
 if (Test-Path "$toolchainRoot/cargo/bin/cargo.exe") {
     $env:CARGO_HOME = "$toolchainRoot/cargo"
@@ -75,7 +97,7 @@ try {
             $env:VITE_SBP_DEMO = if ($Task -eq 'demo') { '1' } else { '0' }
             if ($Task -in @('dev', 'demo')) { Run-Native 'npx.cmd' @('tauri', 'dev') }
             elseif ($Task -eq 'build') { Run-Native 'npx.cmd' @('tauri', 'build', '--debug', '--no-bundle') }
-            else { Run-Native 'npx.cmd' @('tauri', 'build', '--bundles', 'nsis') }
+            else { Invoke-SbpWindowsRelease { Run-Native 'npx.cmd' @('tauri', 'build', '--bundles', 'nsis') } }
         }
         { $_ -in 'android', 'android-dev', 'android-check', 'android-release' } {
             if (!(Test-Path "$env:NDK_HOME/toolchains/llvm")) { throw 'Android NDK 28.2.13676358 is missing.' }

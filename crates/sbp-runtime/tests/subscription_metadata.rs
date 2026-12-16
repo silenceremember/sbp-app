@@ -299,7 +299,7 @@ mod replicated {
             &primary.endpoint.pin,
             None,
             None,
-            &[good.endpoint.clone()],
+            std::slice::from_ref(&good.endpoint),
         )
         .await
         .unwrap();
@@ -409,9 +409,16 @@ mod replicated {
         assert!(busy.paths().is_empty());
         assert!(standby.paths().is_empty());
         assert_eq!(
-            refresh_replicated("id", &url, pin, None, None, &[busy.endpoint.clone()])
-                .await
-                .err(),
+            refresh_replicated(
+                "id",
+                &url,
+                pin,
+                None,
+                None,
+                std::slice::from_ref(&busy.endpoint)
+            )
+            .await
+            .err(),
             Some("subscription_mirrors_unavailable")
         );
         assert_eq!(
@@ -437,7 +444,7 @@ mod replicated {
             &primary.endpoint.pin,
             None,
             None,
-            &[standby.endpoint.clone()],
+            std::slice::from_ref(&standby.endpoint),
         )
         .await;
         assert_eq!(result.err(), Some("subscription_server_unavailable"));

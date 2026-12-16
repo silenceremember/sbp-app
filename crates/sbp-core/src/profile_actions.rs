@@ -23,12 +23,12 @@ fn remap(profiles: &mut [Profile], ids: &HashMap<String, String>) {
         if let Some(id) = ids.get(&p.id) {
             p.id = id.clone();
         }
-        if matches!(p.protocol.as_str(), "policy" | "chain") {
-            if let Some(members) = p.config["members"].as_array_mut() {
-                for id in members {
-                    if let Some(next) = id.as_str().and_then(|s| ids.get(s)) {
-                        *id = json!(next);
-                    }
+        if matches!(p.protocol.as_str(), "policy" | "chain")
+            && let Some(members) = p.config["members"].as_array_mut()
+        {
+            for id in members {
+                if let Some(next) = id.as_str().and_then(|s| ids.get(s)) {
+                    *id = json!(next);
                 }
             }
         }
@@ -59,10 +59,10 @@ pub fn duplicate_ids(lib: &Library, ids: &[String]) -> Result<Vec<String>, &'sta
         .into_iter()
         .filter(|p| {
             let mut config = p.config.clone();
-            if !matches!(p.protocol.as_str(), "custom" | "policy" | "chain") {
-                if let Some(o) = config.as_object_mut() {
-                    o.remove("tag");
-                }
+            if !matches!(p.protocol.as_str(), "custom" | "policy" | "chain")
+                && let Some(o) = config.as_object_mut()
+            {
+                o.remove("tag");
             }
             !seen.insert(json!([p.engine, p.protocol, config, p.group, p.source]).to_string())
         })
@@ -70,7 +70,14 @@ pub fn duplicate_ids(lib: &Library, ids: &[String]) -> Result<Vec<String>, &'sta
         .collect())
 }
 pub fn ensure_removable(lib: &Library, ids: &[String]) -> Result<(), &'static str> {
-    if lib.settings.advanced.services.rules.iter().any(|r|r.mode=="profile" && ids.contains(&r.target)){
+    if lib
+        .settings
+        .advanced
+        .services
+        .rules
+        .iter()
+        .any(|r| r.mode == "profile" && ids.contains(&r.target))
+    {
         return Err("profile_in_routing_rule");
     }
     selected(lib, ids)?;
@@ -202,21 +209,21 @@ pub fn share(lib: &Library, id: &str) -> Result<String, &'static str> {
         .find(|p| p.id == id)
         .ok_or("profile_not_found")?;
     // Reuse an interoperable source link only when it still describes the saved config.
-    if let Ok(original) = crate::profiles::import_link(&p.original) {
-        if original.config == p.config {
-            if !p.original.starts_with("vmess://") {
-                if let Ok(mut url) = url::Url::parse(&p.original) {
-                    url.set_fragment(Some(&p.name));
-                    return Ok(url.to_string());
-                }
-            }
-            return Ok(p.original.clone());
+    if let Ok(original) = crate::profiles::import_link(&p.original)
+        && original.config == p.config
+    {
+        if !p.original.starts_with("vmess://")
+            && let Ok(mut url) = url::Url::parse(&p.original)
+        {
+            url.set_fragment(Some(&p.name));
+            return Ok(url.to_string());
         }
+        return Ok(p.original.clone());
     }
-    if let Some(link) = standard_link(p) {
-        if crate::profiles::import_link(&link).is_ok_and(|candidate| candidate.config == p.config) {
-            return Ok(link);
-        }
+    if let Some(link) = standard_link(p)
+        && crate::profiles::import_link(&link).is_ok_and(|candidate| candidate.config == p.config)
+    {
+        return Ok(link);
     }
     Ok(format!(
         "sbp-profile://{}",
@@ -299,10 +306,10 @@ mod tests {
         .unwrap();
         let chain = p.id.clone();
         l.profiles.push(p);
-        assert!(ensure_removable(&l, &[member.clone()]).is_err());
+        assert!(ensure_removable(&l, std::slice::from_ref(&member)).is_err());
         clone_selected(&mut l, &[member.clone(), chain.clone()]).unwrap();
         assert_eq!(l.profiles[3].config["members"][0], l.profiles[2].id);
-        let archive = export(&l, &[chain.clone()]).unwrap();
+        let archive = export(&l, std::slice::from_ref(&chain)).unwrap();
         let imported = import_archive(&serde_json::from_str(&archive).unwrap()).unwrap();
         assert_eq!(imported.len(), 2);
         assert!(
@@ -368,8 +375,8 @@ mod tests {
     fn reorder_keeps_selected_block_order() {
         let mut l = library();
         let id = l.profiles[0].id.clone();
-        clone_selected(&mut l, &[id.clone()]).unwrap();
-        clone_selected(&mut l, &[id.clone()]).unwrap();
+        clone_selected(&mut l, std::slice::from_ref(&id)).unwrap();
+        clone_selected(&mut l, std::slice::from_ref(&id)).unwrap();
         let ids = vec![l.profiles[1].id.clone(), l.profiles[2].id.clone()];
         reorder(&mut l, &ids, "up").unwrap();
         assert_eq!(l.profiles[0].id, ids[0]);

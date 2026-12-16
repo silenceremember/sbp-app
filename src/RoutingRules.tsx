@@ -225,8 +225,8 @@ export function RuleEditor({
               />
             </label>
             <SettingLabel hint={isAndroid
-              ? "Все условия должны совпасть. В каждом достаточно одного значения. Разделяйте значения точкой с запятой. Приложения для VPN выберите в разделе «Сервисы» на вкладке «Приложения»."
-              : "Должны совпасть все условия. В каждом достаточно одного значения. Разделяйте значения точкой с запятой. Приложения распознаются в режиме «VPN устройства»."}>
+              ? "Все условия должны совпасть. Значения одного условия разделяйте точкой с запятой. Достаточно одного из них. Приложения выбирайте в разделе «Сервисы»."
+              : "Все условия должны совпасть. Значения одного условия разделяйте точкой с запятой. Достаточно одного из них. Для правил по приложениям включите «VPN устройства»."}>
               Условия
             </SettingLabel>
             {draft.conditions!.map((c, i) => (
@@ -521,8 +521,8 @@ export function RoutingRules({
                     draggable
                     onDragStart={() => setDrag(i)}
                     onDragEnd={() => setDrag(null)}
+                    aria-keyshortcuts="ArrowUp ArrowDown"
                     aria-label={`Переместить правило ${i + 1}`}
-                    title="Перетащите правило или используйте стрелки вверх и вниз"
                     onKeyDown={e => {
                       if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
                       e.preventDefault();
@@ -587,7 +587,6 @@ export function RoutingRules({
                     type="button"
                     className="icon-button"
                     aria-label={`${unsupportedOnPhone(r) ? "Просмотреть" : "Редактировать"} правило ${i + 1}`}
-                    title={unsupportedOnPhone(r) ? "Просмотреть правило" : "Редактировать правило"}
                     onClick={() => setEditing({ index: i, rule: r })}
                   >
                     {unsupportedOnPhone(r) ? <Info size={13} /> : <Pencil size={13} />}
@@ -596,7 +595,6 @@ export function RoutingRules({
                     type="button"
                     className="icon-button"
                     aria-label={`Копировать правило ${i + 1}`}
-                    title="Копировать правило"
                     disabled={unsupportedOnPhone(r)}
                     onClick={() =>
                       onChange([
@@ -616,7 +614,6 @@ export function RoutingRules({
                     type="button"
                     className="icon-button"
                     aria-label={`Удалить правило ${i + 1}`}
-                    title="Удалить правило"
                     onClick={() => {
                       const after = rules.filter((_, n) => n !== i);
                       setUndo({ before: rules, after, message: "Правило удалено" });

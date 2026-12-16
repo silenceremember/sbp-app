@@ -13,12 +13,12 @@ import {
   type Runtime,
 } from "./api";
 import { RuleEditor, newRule } from "./RoutingRules";
+import { OverlayScrollbar } from "./OverlayScrollbar";
+import { useColumnResize } from "./ColumnResize";
+import { formatBytes } from "./trafficSize";
+import { connectionEndpoint, FlowAddress } from "./FlowAddress";
 
-function flowSize(bytes: number) {
-  const unit = bytes >= 1048576 ? 1048576 : bytes >= 1024 ? 1024 : 1;
-  return (bytes / unit).toLocaleString("ru", { maximumFractionDigits: 1 }) +
-    (unit === 1 ? " Б" : unit === 1024 ? " КиБ" : " МиБ");
-}
+const flowColumns = ["Приложение", "Адрес", "Сеть", "Маршрут", "Трафик", ""] as const;
 
 export function Connections({
   query,
@@ -38,6 +38,8 @@ export function Connections({
   onSaved?: (lib: Library) => void;
 }) {
   const journal = useJournal();
+  const viewport = useRef<HTMLDivElement>(null);
+  const columns = useColumnResize("connections");
   const [rows, setRows] = useState<ActiveConnection[]>([]),
     [draft, setDraft] = useState<RouteRule | null>(null);
   // Windows TUN has its own controller, outside the local proxy observer.
@@ -135,19 +137,27 @@ export function Connections({
   };
   const needle = query.trim().toLowerCase();
   const filtered = rows.filter((r) => !needle ||
-    [r.process, r.host, r.ip, r.port, r.network, r.rule, path(r)].join(" ").toLowerCase().includes(needle));
+    [r.process, connectionEndpoint(r), r.ip, r.network, r.rule, path(r)].join(" ").toLowerCase().includes(needle));
+  const empty = !filtered.length && (
+    <p className="muted flow-empty">
+      <Network aria-hidden="true" size={15} />
+      {needle ? <>
+        Нет совпадений
+        <button className="clear-dock-filter" type="button" onClick={onClearFilter}>Сбросить фильтр</button>
+      </> : runtime.session_active
+          ? "Активных соединений пока нет"
+          : "Подключите профиль, чтобы видеть соединения."}
+    </p>
+  );
   return (
     <div className="connections-pane">
-      <div className="connections-scroll">
+      <div className="connections-scroll" id="connections-viewport" ref={viewport}>
         <table className="policy-table connection-table">
           <thead>
-            <tr>
-              <th>Приложение</th>
-              <th>Адрес</th>
-              <th>Сеть</th>
-              <th>Маршрут</th>
-              <th>Трафик</th>
-              <th />
+            <tr ref={columns.ref}>
+              {flowColumns.map((column, i) => <th key={column} aria-label={column || undefined}>
+                {column}{i < flowColumns.length - 2 && columns.handle(i, column)}
+              </th>)}
             </tr>
           </thead>
           <tbody>
@@ -159,31 +169,28 @@ export function Connections({
                   if (library) createException(r);
                 }}
               >
-                <td title={r.process}>
+                <td aria-label={r.process || undefined}>
                   {r.process.split(/[\\/]/).pop() || "Не определено"}
                 </td>
-                <td>
-                  {r.host || r.ip}:{r.port}
-                </td>
+                <td><FlowAddress endpoint={connectionEndpoint(r)} /></td>
                 <td>{r.network.toUpperCase()}</td>
-                <td title={path(r) + (r.rule ? " (" + r.rule + ")" : "")} data-route={r.action}>
+                <td data-route={r.action}>
                   <div className="flow-route">
                     {r.action === "block" ? <Ban size={13} /> : r.action === "direct" ? <CornerUpRight size={13} /> : <Server size={13} />}
                     <span>{path(r)}</span>
+                    {r.rule && r.rule !== "По умолчанию" && <small className="flow-rule">{r.rule}</small>}
                   </div>
-                  {r.rule && r.rule !== "По умолчанию" && <small className="flow-rule">{r.rule}</small>}
                 </td>
                 <td>
                   <div className="flow-bytes">
-                    <span title="Получено"><ArrowDown aria-label="Получено" size={12}/>{flowSize(r.download)}</span>
-                    <span title="Отправлено"><ArrowUp aria-label="Отправлено" size={12}/>{flowSize(r.upload)}</span>
+                    <span><ArrowDown aria-label="Получено" size={12}/>{formatBytes(r.download)}</span>
+                    <span><ArrowUp aria-label="Отправлено" size={12}/>{formatBytes(r.upload)}</span>
                   </div>
                 </td>
                 <td className="rule-actions">
                   <button
                     className="icon-button"
                     aria-label={`Создать исключение ${r.id}`}
-                    title="Создать исключение для соединения"
                     disabled={!library}
                     onClick={() => createException(r)}
                   >
@@ -192,7 +199,6 @@ export function Connections({
                   <button
                     className="icon-button"
                     aria-label={`Закрыть соединение ${r.id}`}
-                    title="Закрыть соединение"
                     onClick={() =>
                       void call("close_active_connection", { id: r.id }).catch(
                         journal.error,
@@ -205,19 +211,13 @@ export function Connections({
               </tr>
             ))}
           </tbody>
+          <tfoot aria-hidden={filtered.length > 0}>
+            <tr>{empty ? <td colSpan={flowColumns.length}>{empty}</td> :
+              flowColumns.map(column => <td key={column} />)}</tr>
+          </tfoot>
         </table>
-        {!filtered.length && (
-          <p className="muted flow-empty">
-            <Network aria-hidden="true" size={15} />
-            {needle ? <>
-              Нет совпадений
-              <button className="clear-dock-filter" type="button" onClick={onClearFilter}>Сбросить фильтр</button>
-            </> : runtime.session_active
-                ? "Активных соединений пока нет"
-                : "Подключите профиль, чтобы видеть соединения."}
-          </p>
-        )}
       </div>
+      <OverlayScrollbar viewport={viewport} controls="connections-viewport" label="Прокрутка соединений" />
       {draft && library && (
         <RuleEditor
           initial={draft}

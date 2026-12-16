@@ -1,9 +1,11 @@
+import { ServerSelect } from "./ServerSelect";
 import { ServerChevron } from "./ServerChevron";
 import {
   Fragment,
   createContext,
   useContext,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type ReactNode,
@@ -11,15 +13,100 @@ import {
   type PointerEvent,
 } from "react";
 import { CircleAlert, GripVertical, RefreshCw, Settings2, Trash2 } from "lucide-react";
-import { call, errorText, type Library, type Profile, type TestResults } from "./api";
+import { call, errorText, type Library, type Profile, type Subscription, type TestResults } from "./api";
 import type { ConnectionSection, ServerNode } from "./connections";
 import { profileMeasurements, subscriptionExpiry } from "./connections";
 import { SubscriptionOptions } from "./Subscriptions";
+import { narrowViewport } from "./useDesktopLayout";
 
+export const PROFILE_COLUMNS = 9;
+const NARROW_COLUMNS = 3;
 const NarrowTable = createContext(false);
+
+export function EmptyProfileCells({ count = PROFILE_COLUMNS }: { count?: number }) {
+  return Array.from({ length: count }, (_, i) => <td key={i} />);
+}
+
+const MIB = 1024 ** 2;
+const GIB = 1024 * MIB;
+const TIB = 1024 * GIB;
+const quotaNumber = new Intl.NumberFormat("ru", { maximumFractionDigits: 1 });
+
+function quotaUnit(bytes: number) {
+  return bytes >= TIB ? TIB : bytes >= GIB ? GIB : MIB;
+}
+
+function size(bytes: number, omitUnit = false) {
+  const unit = quotaUnit(bytes);
+  const value = bytes / unit;
+  const label = value > 0 && value < 0.1 ? "меньше 0,1" : quotaNumber.format(value);
+  return omitUnit ? label : label + (unit === TIB ? " ТБ" : unit === GIB ? " ГБ" : " МБ");
+}
+
+function SubscriptionUsage({ usage }: { usage: Subscription["usage"] }) {
+  if (!usage || (usage.upload == null && usage.download == null)) return null;
+  const { upload, download, total } = usage;
+  const used = (upload ?? 0) + (download ?? 0);
+  const complete = upload != null && download != null;
+  let content: ReactNode;
+  if (!complete) {
+    content = total ? `Лимит ${size(total)}` : "Трафик не указан";
+  } else if (total) {
+    const left = Math.max(0, total - used);
+    const sameUnit = quotaUnit(left) === quotaUnit(total);
+    const quota = (left ? size(left, sameUnit) : "0") + " из " + size(total);
+    content = (
+      <>
+        <span className="quota-remaining" aria-hidden="true">
+          <span style={{ width: Math.min(100, 100 * left / total) + "%" }} />
+        </span>
+        <span aria-label={"Доступно " + quota}>{quota}</span>
+      </>
+    );
+  } else {
+    content = `Трафик ${size(used)}`;
+  }
+  return (
+    <span
+      className={`subscription-usage ${complete && total && used >= total ? "exhausted" : ""}`}
+      aria-description={
+        complete
+          ? `Использовано ${size(used)}${total ? ` из ${size(total)}` : ""}. Данные провайдера на момент обновления подписки.`
+          : "Провайдер не передал полные счётчики трафика. Остаток неизвестен."
+      }
+    >
+      {content}
+    </span>
+  );
+}
+
+function GroupBand({ title, usage, expiry, error, actions }: {
+  title: ReactNode;
+  usage: ReactNode;
+  expiry: ReactNode;
+  error: ReactNode;
+  actions: ReactNode;
+}) {
+  const narrow = useContext(NarrowTable);
+  return (
+    <td colSpan={narrow ? NARROW_COLUMNS : PROFILE_COLUMNS}>
+      <div className="subscription-band">
+        <div className="section-heading">{title}</div>
+        <div className="group-details">
+          {error}
+          {usage}
+          {expiry}
+        </div>
+        {actions && <div className="group-actions">{actions}</div>}
+      </div>
+    </td>
+  );
+}
 
 export function ConnectionRows({
   sections,
+  options,
+  setOptions,
   replaceLink,
   collapsed,
   toggle,
@@ -28,13 +115,12 @@ export function ConnectionRows({
   accept,
   task,
   busy,
-  active,
-  selected,
-  select,
+  displayedProtocol,
   moveSection,
-  sortDelay,
 }: {
   sections: ConnectionSection[];
+  options: string | null;
+  setOptions: (value: string | null) => void;
   replaceLink: (id: string) => void;
   collapsed: Set<string>;
   toggle: (key: string) => void;
@@ -42,23 +128,19 @@ export function ConnectionRows({
   render: (
     profile: Profile,
     server: ServerNode,
-    choose: (id: string, event?: MouseEvent) => void,
   ) => ReactNode;
   accept: (lib: Library) => void;
   task: (work: () => Promise<void>) => Promise<void>;
   busy: boolean;
-  active: string | null;
-  selected: string | null;
-  select: (id: string, event?: MouseEvent) => void;
+  displayedProtocol: (server: ServerNode) => Profile;
   moveSection: (source: string, target: string, after: boolean) => void;
-  sortDelay?: (a: string, b: string) => number;
 }) {
   const [columns, setColumns] = useState(() =>
-    window.matchMedia("(max-width: 700px)").matches ? 3 : 9,
+    window.matchMedia(narrowViewport).matches ? NARROW_COLUMNS : PROFILE_COLUMNS,
   );
   useEffect(() => {
-    const media = window.matchMedia("(max-width: 700px)");
-    const update = () => setColumns(media.matches ? 3 : 9);
+    const media = window.matchMedia(narrowViewport);
+    const update = () => setColumns(media.matches ? NARROW_COLUMNS : PROFILE_COLUMNS);
     update();
     media.addEventListener("change", update);
     return () => media.removeEventListener("change", update);
@@ -104,20 +186,8 @@ export function ConnectionRows({
     dragging.current = null;
     setDrop(null);
   }
-  const [picks, setPicks] = useState<Record<string, string>>({});
-  useEffect(() => {
-    if (!selected) return;
-    const server = sections
-      .flatMap((s) => s.servers)
-      .find((s) => s.profiles.some((p) => p.id === selected));
-    if (server)
-      setPicks((old) =>
-        old[server.key] === selected ? old : { ...old, [server.key]: selected },
-      );
-  }, [selected, sections]);
-  const [options, setOptions] = useState<string | null>(null);
   return (
-    <NarrowTable.Provider value={columns === 3}>
+    <NarrowTable.Provider value={columns === NARROW_COLUMNS}>
       {sections
         .filter((section) => !search || section.servers.length)
         .map((section) => {
@@ -125,15 +195,6 @@ export function ConnectionRows({
             open = search || !collapsed.has(section.key),
             count = section.servers.reduce((n, s) => n + s.profiles.length, 0);
           const awaitingSync = s?.kind === "sbp" && s.refreshed_at === 0;
-          // Sort the values actually shown, not the fastest hidden protocol.
-          const rows = open ? section.servers.map((server) => ({
-            server,
-            profile: server.profiles.find((p) => p.id === selected) ||
-              server.profiles.find((p) => p.id === picks[server.key]) ||
-              server.profiles.find((p) => p.id === active) ||
-              server.profiles[0],
-          })) : [];
-          if (sortDelay) rows.sort((a, b) => sortDelay(a.profile.id, b.profile.id));
           const expiry = awaitingSync
             ? { label: "Срок уточнится после подключения", state: "pending" }
             : subscriptionExpiry(s?.expires_at ?? "");
@@ -152,156 +213,117 @@ export function ConnectionRows({
                 data-section-key={section.key}
                 className={`subscription-row${drop?.key === section.key ? (drop.after ? " drop-after" : " drop-before") : ""}`}
               >
-                <td colSpan={columns}>
-                  <div className="section-heading">
-                    <button
-                      className="group-drag-handle"
-                      data-drag-handle
-                      aria-label={`Переместить ${section.label}`}
-                      title="Перетащите группу или нажмите Alt со стрелкой вверх или вниз"
-                      onPointerDown={(e) => {
-                        if (e.button !== 0) return;
-                        e.preventDefault();
-                        e.currentTarget.setPointerCapture(e.pointerId);
-                        dragging.current = {
-                          key: section.key,
-                          x: e.clientX,
-                          y: e.clientY,
-                          active: false,
-                        };
-                      }}
-                      onPointerMove={moveGroup}
-                      onPointerUp={() => endGroup(true)}
-                      onPointerCancel={() => endGroup(false)}
-                      onLostPointerCapture={() => endGroup(false)}
-                      onKeyDown={(e) => {
-                        if (
-                          !e.altKey ||
-                          !["ArrowUp", "ArrowDown"].includes(e.key)
-                        )
-                          return;
-                        e.preventDefault();
-                        const index = sections.findIndex(
-                          (s) => s.key === section.key,
-                        );
-                        const target =
-                          sections[index + (e.key === "ArrowUp" ? -1 : 1)];
-                        if (target)
-                          moveSection(
-                            section.key,
-                            target.key,
-                            e.key === "ArrowDown",
+                <GroupBand
+                  title={
+                    <>
+                      <button
+                        className="group-drag-handle"
+                        data-drag-handle
+                        aria-label={`Переместить ${section.label}`}
+                        aria-description="Перетащите группу или нажмите Alt со стрелкой вверх или вниз"
+                        aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
+                        onPointerDown={(e) => {
+                          if (e.button !== 0) return;
+                          e.preventDefault();
+                          e.currentTarget.setPointerCapture(e.pointerId);
+                          dragging.current = {
+                            key: section.key,
+                            x: e.clientX,
+                            y: e.clientY,
+                            active: false,
+                          };
+                        }}
+                        onPointerMove={moveGroup}
+                        onPointerUp={() => endGroup(true)}
+                        onPointerCancel={() => endGroup(false)}
+                        onLostPointerCapture={() => endGroup(false)}
+                        onKeyDown={(e) => {
+                          if (
+                            !e.altKey ||
+                            !["ArrowUp", "ArrowDown"].includes(e.key)
+                          )
+                            return;
+                          e.preventDefault();
+                          const index = sections.findIndex(
+                            (s) => s.key === section.key,
                           );
-                      }}
-                    >
-                      <GripVertical size={14} />
-                    </button>
-                    <button
-                      className="tree-toggle"
-                      aria-expanded={open}
-                      aria-label={`${open ? "Свернуть" : "Развернуть"} ${section.label}`}
-                      onClick={() => toggle(section.key)}
-                    >
-                      {open ? (
-                        <ServerChevron />
-                      ) : (
-                        <ServerChevron open={false} />
-                      )}
-                      {s && (
-                        <span className="section-kind">
-                          {s.kind === "external" ? "SUB" : "SBP"}
-                        </span>
-                      )}
-                      <strong title={section.label}>{section.label}</strong>
-                    </button>
-                    {s && (
-                      <>
-                        <div className="subscription-summary">
-                          {s.usage &&
-                            (s.usage.upload != null ||
-                              s.usage.download != null) &&
-                            (() => {
-                              const used =
-                                (s.usage.upload ?? 0) + (s.usage.download ?? 0);
-                              const total = s.usage.total;
-                              const complete =
-                                s.usage.upload != null &&
-                                s.usage.download != null;
-                              const size = (n: number) => {
-                                const unit = n >= 1073741824 ? 1073741824 : 1048576;
-                                const value = n / unit;
-                                const label = value > 0 && value < 0.1
-                                  ? "меньше 0,1" : value.toLocaleString("ru", { maximumFractionDigits: 1 });
-                                return label + (unit === 1073741824 ? " ГБ" : " МБ");
-                              };
-                              const remaining = Math.max(0, (total ?? 0) - used);
-                              const quota = (limit: number) => {
-                                const left = size(remaining);
-                                const cap = size(limit);
-                                if (!remaining) return "0 из " + cap;
-                                return (left.slice(-3) === cap.slice(-3) ? left.slice(0, -3) : left) + " из " + cap;
-                              };
-                              return (
-                                <span
-                                  className={`subscription-usage ${complete && total && used >= total ? "exhausted" : ""}`}
-                                  title={
-                                    complete
-                                      ? `Использовано ${size(used)}${total ? ` из ${size(total)}` : ""}. Данные провайдера на момент обновления подписки.`
-                                      : "Провайдер не передал полные счётчики трафика. Остаток неизвестен."
-                                  }
-                                >
-                                  {!complete
-                                    ? total
-                                      ? `Лимит ${size(total)}`
-                                      : "Трафик не указан"
-                                    : total
-                                      ? <><span className="quota-remaining" aria-hidden="true"><span style={{ width: Math.min(100, 100 * remaining / total) + "%" }} /></span><span aria-label={"Доступно " + quota(total)}>{quota(total)}</span></>
-                                      : `Трафик ${size(used)}`}
-                                </span>
-                              );
-                            })()}
-                          <span
-                            className={`subscription-expiry ${expiry.state}`}
-                            title={
-                              awaitingSync
-                                ? undefined
-                                : s.error
-                                ? errorText(s.error)
-                                : `${!s.active ? "Подписка отключена. " : ""}Обновлена ${new Date(s.refreshed_at * 1000).toLocaleString("ru")}`
-                            }
-                          >
-                            {expiry.label}
-                          </span>
-                        </div>
-                        {!awaitingSync && s.error && (
-                          <span
-                            className="subscription-error"
-                            title={errorText(s.error)}
-                          >
-                            <CircleAlert aria-hidden="true" size={12} /> Не удалось обновить подписку
+                          const target =
+                            sections[index + (e.key === "ArrowUp" ? -1 : 1)];
+                          if (target)
+                            moveSection(
+                              section.key,
+                              target.key,
+                              e.key === "ArrowDown",
+                            );
+                        }}
+                      >
+                        <GripVertical size={14} />
+                      </button>
+                      <button
+                        className="tree-toggle"
+                        aria-expanded={open}
+                        aria-label={`${open ? "Свернуть" : "Развернуть"} ${section.label}`}
+                        onClick={() => toggle(section.key)}
+                      >
+                        {open ? (
+                          <ServerChevron />
+                        ) : (
+                          <ServerChevron open={false} />
+                        )}
+                        {s && (
+                          <span className="section-kind">
+                            {s.kind === "external" ? "SUB" : "SBP"}
                           </span>
                         )}
-                        <button
-                          className="icon-button"
-                          aria-label={`Обновить ${s.name}`}
-                          disabled={busy}
-                          onClick={() => refresh(!!s.preferences?.use_proxy)}
-                        >
-                          <RefreshCw size={13} />
-                        </button>
-                        <button
-                          className="icon-button"
-                          aria-label={`Параметры ${s.name}`}
-                          onClick={() =>
-                            setOptions(options === s.id ? null : s.id)
-                          }
-                        >
-                          <Settings2 size={13} />
-                        </button>
-                      </>
-                    )}
-                  </div>
-                </td>
+                        <strong>{section.label}</strong>
+                      </button>
+                    </>
+                  }
+                  usage={<SubscriptionUsage usage={s?.usage} />}
+                  expiry={s && (
+                    <span
+                      className={`subscription-expiry ${expiry.state}`}
+                      aria-description={
+                        awaitingSync
+                          ? expiry.label
+                          : s.error
+                          ? errorText(s.error)
+                          : `${!s.active ? "Подписка отключена. " : ""}Обновлена ${new Date(s.refreshed_at * 1000).toLocaleString("ru")}`
+                      }
+                    >
+                      {awaitingSync && columns === NARROW_COLUMNS ? "Срок уточняется" : expiry.label}
+                    </span>
+                  )}
+                  error={!awaitingSync && s?.error && (
+                    <span
+                      className="subscription-error"
+                      aria-description={errorText(s.error)}
+                    >
+                      <CircleAlert aria-hidden="true" size={12} /> <span>Не удалось обновить подписку</span>
+                    </span>
+                  )}
+                  actions={s && (
+                    <>
+                      <button
+                        className="icon-button"
+                        aria-label={`Обновить ${s.name}`}
+                        disabled={busy}
+                        onClick={() => refresh(!!s.preferences?.use_proxy)}
+                      >
+                        <RefreshCw size={13} />
+                      </button>
+                      <button
+                        className="icon-button"
+                        aria-label={`Параметры ${s.name}`}
+                        onClick={() =>
+                          setOptions(options === s.id ? null : s.id)
+                        }
+                      >
+                        <Settings2 size={13} />
+                      </button>
+                    </>
+                  )}
+                />
               </tr>
               {s && options === s.id && (
                 <tr className="subscription-settings-row">
@@ -367,16 +389,11 @@ export function ConnectionRows({
                   </td>
                 </tr>
               )}
-              {rows.map(({ server, profile }) => {
-                  return (
-                    <Fragment key={server.key}>
-                      {render(profile, server, (id, event) => {
-                        setPicks((old) => ({ ...old, [server.key]: id }));
-                        select(id, event);
-                      })}
-                    </Fragment>
-                  );
-                })}
+              {open && section.servers.map((server) => (
+                <Fragment key={server.key}>
+                  {render(displayedProtocol(server), server)}
+                </Fragment>
+              ))}
               {open && !count && (
                 <tr className="server-empty">
                   <td colSpan={columns}>Нет подключений</td>
@@ -400,11 +417,13 @@ export function ServerProtocols({
   context,
   selected,
   activate,
+  choose,
 }: {
   delay: { live: boolean; ms: number | null };
   testResults: TestResults;
   singleClick: boolean;
   activate: (id: string) => void;
+  choose: (id: string) => void;
   selected: string | null;
   context: (event: MouseEvent, profile: Profile) => void;
   server: ServerNode;
@@ -413,13 +432,73 @@ export function ServerProtocols({
   active: string | null;
 }) {
   const narrow = useContext(NarrowTable);
+  const slot = useRef<HTMLDivElement>(null);
+  const strip = useRef<HTMLDivElement>(null);
+  const [overflow, setOverflow] = useState(false);
+  const multiple = server.profiles.length > 1;
+  const folded = multiple && overflow;
+  const hiddenActive = folded && active !== profile.id && server.profiles.some((p) => p.id === active);
+  // The full strip retains its intrinsic size even while hidden. The arrow never
+  // participates in the fit calculation, so the threshold is the same both ways.
+  useLayoutEffect(() => {
+    if (!multiple) return;
+    const container = slot.current!;
+    const content = strip.current!;
+    const measure = () => setOverflow(
+      content.getBoundingClientRect().width > container.getBoundingClientRect().width,
+    );
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(container);
+    observer.observe(content);
+    return () => observer.disconnect();
+  }, [multiple]);
+  const chip = (p: Profile) => (
+    <button
+      key={p.id}
+      data-protocol-id={p.id}
+      aria-label={singleClick ? `Выбрать ${p.name}` : `Выбрать ${p.name} двойным кликом`}
+      aria-pressed={p.id === selected}
+      aria-description={
+        p.id === active
+          ? p.id === selected
+            ? "Выбран и подключён"
+            : "Сейчас подключён"
+          : p.id === selected
+            ? "Выбран, не подключён"
+            : "Не подключён"
+      }
+      className={`protocol-block ${p.id === selected ? "picked" : ""} ${p.id === active ? "live" : ""}`}
+      onClick={(e) => {
+        e.stopPropagation();
+        if (singleClick) activate(p.id);
+      }}
+      onDoubleClick={(e) => {
+        e.stopPropagation();
+        if (!singleClick) activate(p.id);
+      }}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          e.stopPropagation();
+          activate(p.id);
+        }
+      }}
+      onContextMenu={(e) => {
+        e.stopPropagation();
+        context(e, p);
+      }}
+    >
+      {labels.get(p.id)}
+    </button>
+  );
   const readings = narrow ? profileMeasurements(delay, testResults[profile.id]) : [];
   return (
     <>
       <td className="server-cell">
         <div className="server-identity">
           <div className="server-title">
-            <strong title={server.label}>{server.label}</strong>
+            <strong>{server.label}</strong>
           </div>
           {readings.length > 0 && (
             <div className="server-measurements">
@@ -428,64 +507,47 @@ export function ServerProtocols({
                   key={kind}
                   data-test-kind={kind}
                   className={failed ? "row-delay failed" : "row-delay"}
-                  title={error ? errorText(error) : undefined}
+                  aria-description={error ? errorText(error) : undefined}
                 >
                   {label} {value}
                 </span>
               ))}
             </div>
           )}
-          {server.label !== profile.server && (
-            <div className="server-endpoint" title={profile.server}>
-              {profile.server || "Конфигурация"}
+          {profile.server && server.label !== profile.server && (
+            <div className="server-endpoint">
+              {profile.server}
             </div>
           )}
         </div>
       </td>
       <td className="protocols-cell">
-        <div
-          className="protocol-blocks"
-          aria-label={`Протоколы ${server.label}`}
-        >
-          {server.profiles.map((p) => (
-            <button
-              key={p.id}
-              data-protocol-id={p.id}
-              aria-label={singleClick ? `Выбрать ${p.name}` : `Выбрать ${p.name} двойным кликом`}
-              aria-pressed={p.id === selected}
-              aria-description={
-                p.id === active
-                  ? p.id === selected
-                    ? "Выбран и подключён"
-                    : "Сейчас подключён"
-                  : p.id === selected
-                    ? "Выбран, не подключён"
-                    : "Не подключён"
-              }
-              className={`protocol-block ${p.id === selected ? "picked" : ""} ${p.id === active ? "live" : ""}`}
-              onClick={(e) => {
-                e.stopPropagation();
-                if (singleClick) activate(p.id);
-              }}
-              onDoubleClick={(e) => {
-                e.stopPropagation();
-                if (!singleClick) activate(p.id);
-              }}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  activate(p.id);
-                }
-              }}
-              onContextMenu={(e) => {
-                e.stopPropagation();
-                context(e, p);
-              }}
-            >
-              {labels.get(p.id)}
-            </button>
-          ))}
+        <div ref={slot} className="protocol-list" role="group" aria-label={`Протоколы ${server.label}`}>
+          <div className="protocol-blocks" ref={strip} aria-hidden={folded || undefined}>
+            {server.profiles.map((p) => folded
+              ? <button className="protocol-block" type="button" tabIndex={-1} key={p.id}>{labels.get(p.id)}</button>
+              : chip(p))}
+          </div>
+          {folded && <>
+            {chip(profile)}
+            <div className={hiddenActive ? "protocol-chooser has-active" : "protocol-chooser"}
+              onClick={(e) => e.stopPropagation()}
+              onDoubleClick={(e) => e.stopPropagation()}
+              onPointerDown={(e) => e.stopPropagation()}
+              onContextMenu={(e) => e.stopPropagation()}>
+              <ServerSelect
+                aria-label={`Выбрать протокол для ${server.label}`}
+                value={profile.id}
+                onChange={(e) => choose(e.target.value)}
+              >
+                {server.profiles.map((p) => (
+                  <option value={p.id} key={p.id}>
+                    {labels.get(p.id)}{active === p.id ? " (активен)" : ""}
+                  </option>
+                ))}
+              </ServerSelect>
+            </div>
+          </>}
         </div>
       </td>
     </>

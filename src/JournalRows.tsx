@@ -1,9 +1,13 @@
-import { memo } from "react";
+import { memo, type ReactNode } from "react";
 import { ChevronRight, CircleAlert, Info, Layers, TriangleAlert } from "lucide-react";
 import type { Entry } from "./journal";
+import { useColumnResize } from "./ColumnResize";
+import { FlowAddress } from "./FlowAddress";
 import "./journal.css";
 
 const categories = { info: "Событие", warn: "Внимание", error: "Ошибка" };
+const eventColumn = "Адрес или событие";
+const columns = ["Время", eventColumn, "Маршрут", "Сервер или правило", "Результат"];
 
 function groups(entries: Entry[]) {
   const rows: { entry: Entry; count: number; key: number }[] = [];
@@ -24,12 +28,12 @@ const JournalLine = memo(function JournalLine({ entry, count, onInspect }: { ent
   const EventIcon = entry.level === "warn" ? TriangleAlert : entry.level === "error" ? CircleAlert : Info;
   const time = <time>{entry.time}</time>;
   if (!t) return (
-    <section className={"journal-service " + entry.level}>
+    <section className={"journal-grid journal-service " + entry.level}>
       {time}
-      <span className="journal-category" title={categories[entry.level]}>
+      <span className="journal-category">
         <EventIcon aria-label={categories[entry.level]} size={13} />
+        <span className="journal-message">{entry.text}</span>
       </span>
-      <span className="journal-message">{entry.text}</span>
     </section>
   );
   const summary = entry.route === "block" ? t.outcome : t.outcome.startsWith("Истекло время") ? "Истекло время" :
@@ -53,37 +57,52 @@ const JournalLine = memo(function JournalLine({ entry, count, onInspect }: { ent
         {time}
         <span className="journal-address">
           <ChevronRight size={11} aria-hidden="true" />
-          <span dir="ltr">{t.endpoint}</span>
-          {count > 1 && <small aria-label={"Соединений: " + count} title={"Соединений: " + count}><Layers size={11} aria-hidden="true" />{count}</small>}
+          <FlowAddress endpoint={t.endpoint} />
+          {count > 1 && <small aria-label={"Соединений: " + count}><Layers size={11} aria-hidden="true" />{count}</small>}
         </span>
-        <span className="journal-path">{t.label}</span>
+        <span className="journal-path">{entry.route === "unknown" ? "Неизвестен" : t.label}</span>
         <span className="journal-target">{t.server || t.policy}</span>
         <span className="journal-outcome">{summary}</span>
       </summary>
-      <dl>
-        <dt>Адрес</dt><dd dir="ltr">{t.endpoint}</dd>
-        {t.transport && <><dt>Протокол</dt><dd>{t.transport}</dd></>}
-        <dt>Маршрут</dt><dd>{t.label}</dd>
-        {t.server && <><dt>Сервер</dt><dd>{t.server}</dd></>}
-        {t.policy && <><dt>Правило</dt><dd>{t.policy}</dd></>}
-        <dt>Результат</dt><dd>{t.outcome}</dd>
-        {count > 1 && <><dt>Соединений</dt><dd>{count}</dd></>}
+      <dl className="journal-grid">
+        <div>
+          <dt>Адрес</dt><dd dir="ltr">{t.endpoint}</dd>
+          {t.transport && <><dt>Протокол</dt><dd>{t.transport}</dd></>}
+          {count > 1 && <><dt>Соединений</dt><dd>{count}</dd></>}
+        </div>
+        <div><dt>Маршрут</dt><dd>{t.label}</dd></div>
+        <div>
+          {t.server && <><dt>Сервер</dt><dd>{t.server}</dd></>}
+          {t.policy && <><dt>Правило</dt><dd>{t.policy}</dd></>}
+        </div>
+        <div><dt>Результат</dt><dd>{t.outcome}</dd></div>
       </dl>
     </details>
   );
 });
 
-export function JournalRows({ entries, onInspect }: { entries: Entry[]; onInspect: () => void }) {
-  if (!entries.length) return null;
+export function JournalRows({ entries, onInspect, children }: {
+  entries: Entry[];
+  onInspect: () => void;
+  children?: ReactNode;
+}) {
+  const resize = useColumnResize("journal");
   return (
     <section className="journal-rows">
-      {entries.some((e) => e.traffic) && (
-        <header className="journal-grid" aria-hidden="true">
-          <span>Время</span><span>Адрес или событие</span><span>Маршрут</span>
-          <span>Сервер или правило</span><span>Результат</span>
-        </header>
-      )}
-      {groups(entries).map(({ entry, key, count }) => (
+      <header className="journal-grid" ref={resize.ref}>
+        {columns.map((column, i) => (
+          <span key={column}>
+            {column === eventColumn ? <>
+              <span className="journal-full-label">{column}</span>
+              <span className="journal-short-label">Событие</span>
+            </> : column}
+            {i < columns.length - 1 && resize.handle(i, column)}
+          </span>
+        ))}
+      </header>
+      {entries.length === 0 ? (
+        <div className="journal-grid journal-empty">{children}</div>
+      ) : groups(entries).map(({ entry, key, count }) => (
         <JournalLine key={key} entry={entry} count={count} onInspect={onInspect} />
       ))}
     </section>

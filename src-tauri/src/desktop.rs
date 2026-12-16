@@ -23,7 +23,7 @@ pub async fn pick_route_application(app: tauri::AppHandle) -> Result<Option<Stri
     #[cfg(desktop)]
     {
         use tauri_plugin_dialog::DialogExt;
-        return tauri::async_runtime::spawn_blocking(move || {
+        tauri::async_runtime::spawn_blocking(move || {
             let Some(path) = app
                 .dialog()
                 .file()
@@ -36,7 +36,7 @@ pub async fn pick_route_application(app: tauri::AppHandle) -> Result<Option<Stri
             Ok(Some(path.to_string_lossy().into_owned()))
         })
         .await
-        .map_err(|_| "invalid_application_path")?;
+        .map_err(|_| "invalid_application_path")?
     }
     #[cfg(not(desktop))]
     {
@@ -74,6 +74,15 @@ pub fn hotkeys(app: &tauri::AppHandle, settings: &Advanced) -> Result<(), String
 pub fn hotkeys(_app: &tauri::AppHandle, _settings: &Advanced) -> Result<(), String> {
     Ok(())
 }
+#[cfg(desktop)]
+pub fn show_main(app: &tauri::AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+}
+
 #[cfg(desktop)]
 pub fn plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
     use tauri_plugin_global_shortcut::{Shortcut, ShortcutState};
@@ -115,10 +124,8 @@ pub fn plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
                         }
                     }
                 });
-            } else if let Some(window) = app.get_webview_window("main") {
-                let _ = window.show();
-                let _ = window.unminimize();
-                let _ = window.set_focus();
+            } else {
+                show_main(app);
             }
         })
         .build()
@@ -150,7 +157,7 @@ pub async fn open_storage(state: State<'_, AppState>) -> Result<(), String> {
             .arg(path)
             .spawn()
             .map_err(|_| "folder_open_failed")?;
-        return Ok(());
+        Ok(())
     }
     #[cfg(not(windows))]
     Err("desktop_only".into())
@@ -169,7 +176,7 @@ pub async fn export_backup(
     #[cfg(desktop)]
     {
         use tauri_plugin_dialog::DialogExt;
-        return tauri::async_runtime::spawn_blocking(move || {
+        tauri::async_runtime::spawn_blocking(move || {
             let Some(path) = app
                 .dialog()
                 .file()
@@ -189,7 +196,7 @@ pub async fn export_backup(
             Ok(true)
         })
         .await
-        .map_err(|_| "backup_failed")?;
+        .map_err(|_| "backup_failed")?
     }
     #[cfg(not(desktop))]
     Err("desktop_only".into())
@@ -260,7 +267,9 @@ pub async fn restore_backup(
             #[cfg(windows)]
             let directory = if super::portable::launcher().is_some() {
                 snapshot = super::protection::windows::transform(&snapshot, false)?;
-                app.path().app_local_data_dir().map_err(|_| "backup_failed")?
+                app.path()
+                    .app_local_data_dir()
+                    .map_err(|_| "backup_failed")?
             } else {
                 directory
             };
@@ -311,7 +320,7 @@ pub async fn uwp_apps() -> Result<Value, String> {
             let family = app["PackageFamilyName"].as_str().unwrap_or_default();
             output.push(json!({"name":app["Name"],"family":family,"enabled":exemptions.to_lowercase().contains(&family.to_lowercase())}));
         }
-        return Ok(json!(output));
+        Ok(json!(output))
     }
     #[cfg(not(windows))]
     Err("desktop_only".into())
@@ -330,7 +339,7 @@ pub async fn set_uwp_loopback(family: String, enabled: bool) -> Result<(), Strin
     {
         let action = if enabled { "-a" } else { "-d" };
         powershell(&format!("$ErrorActionPreference='Stop';$p=Start-Process -FilePath \"$env:WINDIR\\System32\\CheckNetIsolation.exe\" -Verb RunAs -WindowStyle Hidden -ArgumentList @('LoopbackExempt','{action}','-n={family}') -Wait -PassThru;exit $p.ExitCode")).await?;
-        return Ok(());
+        Ok(())
     }
     #[cfg(not(windows))]
     Err("desktop_only".into())
@@ -363,7 +372,7 @@ pub async fn restart_as_admin(
         powershell(&format!("$ErrorActionPreference='Stop';Start-Process -FilePath \"$env:WINDIR\\System32\\WindowsPowerShell\\v1.0\\powershell.exe\" -Verb RunAs -WindowStyle Hidden -ArgumentList @('-NoProfile','-EncodedCommand','{encoded}')")).await?;
         state.runtime.disconnect().await;
         app.exit(0);
-        return Ok(());
+        Ok(())
     }
     #[cfg(not(windows))]
     Err("desktop_only".into())

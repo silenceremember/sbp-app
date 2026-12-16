@@ -60,6 +60,9 @@ export function ConfigurationMenu({
     }
   }
   useEffect(() => {
+    if (disabled && menu.current) menu.current.open = false;
+  }, [disabled]);
+  useEffect(() => {
     if (isAndroid) return;
     const handler = (e: KeyboardEvent) => {
       if (disabled || busy || e.defaultPrevented || !(e.ctrlKey || e.metaKey) || e.altKey) return;
@@ -200,7 +203,7 @@ export function ConfigurationMenu({
             ))}
           </div>
           {customProfiles.map(([key,label,Icon,term]) => (
-            <button key={key} onClick={() => create(key)} title={term}>
+            <button key={key} onClick={() => create(key)} aria-description={term}>
               <Icon size={15} aria-hidden="true" />{label}
             </button>
           ))}

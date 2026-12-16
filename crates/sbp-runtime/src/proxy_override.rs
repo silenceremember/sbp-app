@@ -28,7 +28,7 @@ pub(super) fn read() -> Result<Option<String>, &'static str> {
     };
     match result {
         ERROR_FILE_NOT_FOUND => Ok(None),
-        ERROR_SUCCESS if bytes % 2 == 0 => {
+        ERROR_SUCCESS if bytes.is_multiple_of(2) => {
             let value = &buffer[..bytes as usize / 2];
             let value = value.strip_suffix(&[0]).unwrap_or(value);
             if value.contains(&0) {

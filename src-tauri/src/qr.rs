@@ -4,10 +4,11 @@ fn decode(image: image::GrayImage) -> Result<Vec<String>, String> {
     let mut prepared = rqrr::PreparedImage::prepare(image);
     let mut results = Vec::new();
     for grid in prepared.detect_grids() {
-        if let Ok((_, text)) = grid.decode() {
-            if text.len() <= 1024 * 1024 && !results.contains(&text) {
-                results.push(text);
-            }
+        if let Ok((_, text)) = grid.decode()
+            && text.len() <= 1024 * 1024
+            && !results.contains(&text)
+        {
+            results.push(text);
         }
     }
     if results.is_empty() {
@@ -40,9 +41,9 @@ pub async fn scan_qr_image(data: String) -> Result<Vec<String>, String> {
 pub async fn scan_qr_screen() -> Result<Vec<String>, String> {
     #[cfg(windows)]
     {
-        return tauri::async_runtime::spawn_blocking(|| decode(win::screen()?))
+        tauri::async_runtime::spawn_blocking(|| decode(win::screen()?))
             .await
-            .map_err(|_| "qr_scan_failed")?;
+            .map_err(|_| "qr_scan_failed")?
     }
     #[cfg(not(windows))]
     Err("screen_scan_unavailable".into())
@@ -51,7 +52,7 @@ pub async fn scan_qr_screen() -> Result<Vec<String>, String> {
 pub fn read_clipboard() -> Result<String, String> {
     #[cfg(windows)]
     {
-        return win::clipboard();
+        win::clipboard()
     }
     #[cfg(not(windows))]
     Err("clipboard_unavailable".into())
@@ -226,7 +227,9 @@ mod win {
                 let pixels =
                     std::slice::from_raw_parts(bits as *const u8, w as usize * h as usize * 4);
                 let gray = pixels
-                    .chunks_exact(4)
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
                     .map(|p| {
                         ((p[2] as u32 * 299 + p[1] as u32 * 587 + p[0] as u32 * 114) / 1000) as u8
                     })
@@ -256,10 +259,10 @@ pub fn copy_text(text: String, app: tauri::AppHandle) -> Result<(), String> {
         let window = app
             .get_webview_window("main")
             .ok_or("clipboard_unavailable")?;
-        return win::copy(
+        win::copy(
             &text,
             window.hwnd().map_err(|_| "clipboard_unavailable")?.0 as *mut _,
-        );
+        )
     }
     #[cfg(not(windows))]
     {

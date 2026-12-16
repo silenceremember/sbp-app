@@ -1,8 +1,10 @@
-import { Download, FolderOpen, LoaderCircle, Play, RefreshCw, Square } from "lucide-react";
-import { call, defaultZapret, type Settings, type ZapretStatus } from "./api";
+import { useEffect, useState } from "react";
+import { Download, FolderOpen, LoaderCircle, Play, RefreshCw, Square, Wrench } from "lucide-react";
+import { call, defaultZapret, errorText, type Settings, type ZapretStatus } from "./api";
+import { useJournal } from "./journal";
 import { useZapret } from "./ZapretStatus";
 import { ServerSelect } from "./ServerSelect";
-import { SettingHint, SettingLabel } from "./SettingHint";
+import { SettingLabel } from "./SettingHint";
 import { ToggleSwitch } from "./ToggleSwitch";
 
 type Options = typeof defaultZapret;
@@ -94,7 +96,8 @@ export function zapretNeedsRestart(
   return !!(
     status?.running &&
     status.owned &&
-    ((status.active_strategy && status.active_strategy !== options.strategy) ||
+    (status.rules_restart ||
+      (status.active_strategy && status.active_strategy !== options.strategy) ||
       (typeof status.active_discord === "boolean" &&
         status.active_discord !== options.discord) ||
       (typeof status.active_youtube === "boolean" &&
@@ -103,7 +106,8 @@ export function zapretNeedsRestart(
 }
 
 export function ZapretSettings({ draft, saved, onChange, task, busy }: Props) {
-  const { status, setStatus, pending, setPending } = useZapret();
+  const { status, setStatus, pending, setPending, preferences, changePreference } = useZapret();
+  const journal = useJournal();
   const options = { ...defaultZapret, ...draft.advanced?.zapret };
   const hint = status?.running && !options.discord && !options.youtube
     ? "Чтобы пропускать сервисы напрямую, выберите их в списке"
@@ -114,31 +118,45 @@ export function ZapretSettings({ draft, saved, onChange, task, busy }: Props) {
   const strategies = status?.strategies ?? [];
   const missing = !strategies.includes(options.strategy);
   const needsRestart = zapretNeedsRestart(status, options);
+  const files = status?.rules_changed ?? [];
+  const modified = !!status?.available && files.length > 0;
+  const [confirm, setConfirm] = useState<"download_zapret" | "repair_zapret_rules" | null>(null);
+  // A new scan can invalidate a pending confirmation even with the same version.
+  const scan = JSON.stringify([status?.version, status?.running, update, files]);
+  useEffect(() => setConfirm(null), [scan]);
 
-  function run(command: NonNullable<typeof pending>, enabled?: boolean) {
+  function run(command: NonNullable<typeof pending>) {
     if (!status || locked) return;
     if (
       (command === "start_zapret" || command === "stop_zapret") &&
       (command !== action?.command || action.disabled)
     )
       return;
-    if (command === "download_zapret" && status.running) return;
+    if (command === "repair_zapret_rules" && !modified) return;
+    if (command === "download_zapret" || command === "repair_zapret_rules") {
+      if (status.running) return;
+      if (modified && confirm !== command) {
+        setConfirm(command);
+        return;
+      }
+    }
+    setConfirm(null);
     void task(async () => {
       setPending(command);
       try {
         if (command === "open_zapret_folder") {
           await call<void>(command);
         } else {
-          setStatus(
-            await call<ZapretStatus>(
-              command,
-              command === "start_zapret"
-                ? options
-                : enabled === undefined
-                  ? undefined
-                  : { enabled },
-            ),
-          );
+          const next = await call<ZapretStatus>(command, command === "start_zapret" ? options : undefined);
+          setStatus(next);
+          if (command === "check_zapret_update" && !next.update_error && next.latest) {
+            if (!next.available || zapretUpdate(next))
+              journal.append("Доступна версия Zapret " + next.latest);
+            else if (!next.rules_changed?.length && !next.rules_error)
+              journal.append("Версия и правила Zapret актуальны");
+          }
+          if (command === "repair_zapret_rules" && !next.rules_changed?.length && !next.rules_error)
+            journal.append("Исходные правила Zapret восстановлены. Прежние файлы сохранены в резервной копии.");
         }
       } finally {
         setPending(null);
@@ -146,10 +164,33 @@ export function ZapretSettings({ draft, saved, onChange, task, busy }: Props) {
     });
   }
 
+  function confirmation(command: NonNullable<typeof confirm>) {
+    const repair = command === "repair_zapret_rules";
+    return (
+      <div className="zapret-confirm" role="group" aria-label="Замена правил Zapret"
+        onKeyDown={event => {
+          if (event.key === "Escape") {
+            event.stopPropagation();
+            setConfirm(null);
+          }
+        }}>
+        <span>{repair
+          ? "Вернуть правила версии " + status?.version + "? Копия правок сохранится рядом в папке rules-backup с датой."
+          : "Установить правила версии " + update + "? Ваши правки останутся в папке прежней версии."}</span>
+        <button type="button" className="button" disabled={locked || status?.running} onClick={() => run(command)}>
+          {repair ? "Вернуть оригиналы" : "Установить обновление"}
+        </button>
+        <button type="button" className="button" onClick={() => setConfirm(null)}>Отмена</button>
+      </div>
+    );
+  }
+
   return (
     <div className="settings-section zapret-settings">
       <div className="setting-row">
-        <SettingLabel hint="Zapret работает и без VPN. Чтобы запустить его отдельно, выберите сервисы и стратегию.">
+        <SettingLabel hint={status?.running
+          ? (status.owned ? "Работает и без VPN. При полном выходе из SBP App процесс остановится." : "Процесс запущен отдельно. Управляйте им в программе, которая его запустила.")
+          : status?.available ? "Выберите стратегию и сервисы. При запуске Windows запросит права администратора." : "Сначала загрузите Zapret. Его можно запускать отдельно от VPN."}>
           Состояние
         </SettingLabel>
         <div className="zapret-options">
@@ -175,14 +216,10 @@ export function ZapretSettings({ draft, saved, onChange, task, busy }: Props) {
                     ? "Запускаем"
                     : "Запустить Zapret"}
               </button>
-              <SettingHint>
-                {status.running
-                  ? "При выходе из SBP App Zapret остановится автоматически. После добавления сервиса может понадобиться перезапуск Zapret."
-                  : "Выберите стратегию и хотя бы один сервис. При запуске Windows запросит права администратора."}
-              </SettingHint>
+
             </span>
           )}
-          {needsRestart && !missing && (
+          {needsRestart && !missing && !status?.rules_error && (
             <span className="zapret-hint">
               Чтобы применить изменения, перезапустите Zapret
             </span>
@@ -190,12 +227,12 @@ export function ZapretSettings({ draft, saved, onChange, task, busy }: Props) {
         </div>
       </div>
       <div className="setting-row">
-        <SettingLabel hint="Чтобы установить новую версию вручную, сначала остановите Zapret.">
+        <SettingLabel hint="Обновляется отдельно от SBP App. Перед установкой новой версии остановите Zapret.">
           Версия
         </SettingLabel>
         <div className="zapret-options">
           {status?.available && <span>{status.version}</span>}
-          {status && (!status.running || update) && (
+          {status && (!status.available || update) && confirm !== "download_zapret" && (
             <button
               type="button"
               className="button"
@@ -205,11 +242,7 @@ export function ZapretSettings({ draft, saved, onChange, task, busy }: Props) {
               {pending === "download_zapret" ? <LoaderCircle size={14} className="spin" /> : <Download size={14} />}
               {pending === "download_zapret"
                 ? "Загружаем"
-                : update
-                  ? "Обновить до " + update
-                  : status.available
-                    ? "Восстановить"
-                    : "Загрузить"}
+                : update ? "Обновить до " + update : "Загрузить"}
             </button>
           )}
           <button
@@ -223,40 +256,44 @@ export function ZapretSettings({ draft, saved, onChange, task, busy }: Props) {
               ? "Проверяем"
               : "Проверить обновления"}
           </button>
-          {status?.latest && !update && (
+          {status?.update_error && (
+            <span className="component-error">Не удалось проверить обновления Zapret</span>
+          )}
+          {status?.latest && !update && !status.update_error && (
             <span role="status">
               {status.available
-                ? "Обновлений нет"
+                ? modified || status.rules_error ? "Версия актуальна" : "Обновлений нет"
                 : "Доступна " + status.latest}
             </span>
           )}
           {status?.running && update && (
             <span className="zapret-hint">
-              {status.auto_update
+              {status.auto_update && !modified && !status.rules_error
                 ? "Обновление применится при перезапуске Zapret"
                 : "Для обновления остановите Zapret"}
             </span>
           )}
         </div>
+        {modified && confirm === "download_zapret" && confirmation(confirm)}
       </div>
       <label className="setting-row">
-        <SettingLabel hint="SBP App загружает совместимую версию с GitHub. Если Zapret уже запущен, обновление применится после его перезапуска.">
+        <SettingLabel hint="Проверяет версии на GitHub. Автоматическая установка приостанавливается, если вы изменили файлы правил. Новую версию можно установить вручную.">
           Автообновление Zapret
         </SettingLabel>
         <div className="zapret-options">
           <ToggleSwitch
             aria-label="Автообновление Zapret"
-            checked={!!status?.auto_update}
+            checked={preferences.auto_update}
             disabled={locked || !status}
-            onChange={(e) => run("set_zapret_auto_update", e.target.checked)}
+            onChange={(e) => changePreference("auto_update", e.target.checked)}
           />
-          {status?.update_error && (
-            <span className="component-error">Не удалось обновить Zapret</span>
+          {preferences.auto_update && modified && (
+            <span className="zapret-hint">Установка приостановлена из-за правок в правилах</span>
           )}
         </div>
       </label>
       <div className="setting-row" role="group" aria-label="Сервисы">
-        <SettingLabel hint="Сервисы могут работать напрямую без VPN. В режиме «По правилам» SBP проверяет сайт и CDN и переключает новые соединения на активный профиль при сбое. Личные правила имеют приоритет. При прямом подключении сервис видит ваш IP. Голос Discord без домена идёт обычным маршрутом.">
+        <SettingLabel hint="В режиме «По правилам» доступные сервисы идут напрямую и видят ваш IP. При сбое новые соединения используют активный профиль. Личные правила важнее.">
           Сервисы
         </SettingLabel>
         <div className="zapret-options">
@@ -284,15 +321,15 @@ export function ZapretSettings({ draft, saved, onChange, task, busy }: Props) {
         </div>
       </div>
       <label className="setting-row">
-        <SettingLabel hint="После двух неудачных проверок SBP подключит выбранный профиль в режиме VPN устройства или системного прокси. При другом системном прокси запуск пропускается. Windows может запросить права администратора. После ручного отключения перезапустите Zapret в SBP App.">
+        <SettingLabel hint="После двух неудачных проверок подключает выбранный профиль. Если вы отключили VPN вручную, для возобновления автозапуска перезапустите Zapret.">
           Включать VPN при сбое
         </SettingLabel>
         <div className="zapret-options">
           <ToggleSwitch
             aria-label="Включать VPN при сбое"
-            checked={!!status?.auto_vpn}
+            checked={preferences.auto_vpn}
             disabled={locked || !status || (status.running && !status.owned)}
-            onChange={(e) => run("set_zapret_auto_vpn", e.target.checked)}
+            onChange={(e) => changePreference("auto_vpn", e.target.checked)}
           />
           <span className="zapret-hint">
             {status?.running && !status.owned
@@ -307,7 +344,7 @@ export function ZapretSettings({ draft, saved, onChange, task, busy }: Props) {
         </div>
       </label>
       <label className="setting-row">
-        <SettingLabel hint="Выбранная стратегия применяется при следующем запуске Zapret. Чтобы сменить её, остановите Zapret и запустите снова.">
+        <SettingLabel hint="Определяет способ обработки трафика. Изменения вступят в силу после перезапуска Zapret.">
           Стратегия
         </SettingLabel>
         <ServerSelect
@@ -334,7 +371,7 @@ export function ZapretSettings({ draft, saved, onChange, task, busy }: Props) {
         )}
       </label>
       <div className="setting-row">
-        <SettingLabel hint="В папке хранятся текстовые копии стратегий и списков доменов для справки. Изменения файлов не влияют на работу Zapret.">
+        <SettingLabel hint="При запуске Zapret читает выбранную стратегию и списки доменов из этой папки. Если изменили списки, переподключите VPN или прокси, чтобы обновить маршруты. Проверка обновлений покажет отличия от исходных файлов и предложит вернуть оригиналы.">
           Правила
         </SettingLabel>
         <div className="zapret-options">
@@ -347,7 +384,30 @@ export function ZapretSettings({ draft, saved, onChange, task, busy }: Props) {
             <FolderOpen size={14} />
             Открыть папку правил
           </button>
+          {modified && confirm !== "repair_zapret_rules" && (
+            <button
+              type="button"
+              className="button"
+              disabled={locked || status.running}
+              onClick={() => run("repair_zapret_rules")}
+            >
+              {pending === "repair_zapret_rules"
+                ? <LoaderCircle size={14} className="spin" /> : <Wrench size={14} />}
+              {pending === "repair_zapret_rules" ? "Восстанавливаем" : "Починить"}
+            </button>
+          )}
+          {modified && status.running && <span className="zapret-hint">Перед починкой остановите Zapret</span>}
+          {status?.rules_error && <span className="component-error">{errorText(status.rules_error)}</span>}
         </div>
+        {modified && (
+          <div className="zapret-files">
+            <span>Изменены или отсутствуют</span>
+            <ul aria-label="Изменённые и отсутствующие файлы">
+              {files.map(file => <li key={file}>{file}</li>)}
+            </ul>
+          </div>
+        )}
+        {modified && confirm === "repair_zapret_rules" && confirmation(confirm)}
       </div>
     </div>
   );

@@ -1,3 +1,4 @@
+import { OverlayScrollbar } from "./OverlayScrollbar";
 import { JournalRows } from "./JournalRows";
 import { localServiceId } from "./serviceRules";
 import { useJournal, type EngineEvent, type TrafficEvent, type Entry } from "./journal";
@@ -141,7 +142,6 @@ export function WindowBar({
             type="button"
             className="layout-toggle"
             aria-label={layoutLabel}
-            title={layoutLabel}
             disabled={resizing}
             onClick={onChangeLayout}
           >
@@ -175,7 +175,7 @@ export function WindowBar({
           </button>
           <button
             className="window-close"
-            aria-label="Закрыть окно"
+            aria-label={windows && !demoEnabled ? "Свернуть в трей" : "Закрыть окно"}
             onClick={() => void action("close")}
           >
             {windows ? (
@@ -195,10 +195,12 @@ export function WindowBar({
 const logStripHeight = 36;
 const logExpandedMinimum = 112;
 const logSnapThreshold = 96;
+const logFullSnap = 12;
 function fitLogHeight(value: number, maximum: number) {
   if (maximum < logExpandedMinimum || value < logSnapThreshold)
     return logStripHeight;
-  return Math.max(logExpandedMinimum, Math.min(value, maximum));
+  if (value >= maximum - logFullSnap) return maximum;
+  return Math.max(logExpandedMinimum, value);
 }
 export function ConnectionLog({
   mobileOpen,
@@ -249,7 +251,7 @@ export function ConnectionLog({
     ]));
   }, [profiles, labels]);
   const [level, setLevel] = useState<
-    "all" | "traffic" | "proxy" | "direct" | "byedpi" | "block" | "service" | Entry["level"]
+    "all" | "traffic" | "proxy" | "direct" | "byedpi" | "block" | "service" | "zapret" | Entry["level"]
   >("all");
   const gesture = useRef<{ y: number; height: number } | null>(null);
   const boundedHeight = (value: number) => fitLogHeight(value, maximum);
@@ -290,7 +292,7 @@ export function ConnectionLog({
           ),
       );
       const available = Math.max(
-        36,
+        logStripHeight,
         parent.clientHeight -
           other.reduce((n, e) => n + e.getBoundingClientRect().height, 0),
       );
@@ -511,6 +513,7 @@ export function ConnectionLog({
       (level === "all" || entry.level === level || entry.route === level ||
         (level === "proxy" && entry.route === "profile") ||
         (level === "traffic" && !!entry.route) ||
+        (level === "zapret" && /\bZapret\b/i.test(entry.text)) ||
         (level === "service" && !entry.route)) &&
       `${entry.time} ${entry.level} ${entry.text}`
         .toLocaleLowerCase()
@@ -568,7 +571,7 @@ export function ConnectionLog({
           <button
             className={`dock-tab ${pane === "logs" ? "active" : ""}`}
             data-unread={unread || undefined}
-            title={unread ? "Новые ошибки в логах" : undefined}
+            aria-description={unread ? "Новые ошибки в логах" : undefined}
             onClick={() => setPane("logs")}
           >
             Логи
@@ -581,7 +584,7 @@ export function ConnectionLog({
           </button>
           {pane === "connections" && !collapsed && (
             <input className="connections-search" type="search" aria-label="Фильтр соединений"
-              placeholder="Поиск по приложению, адресу или правилу"
+              placeholder="Приложение, адрес или правило"
               value={connectionQuery} onChange={(e) => setConnectionQuery(e.target.value)} />
           )}
           <div className="log-filters">
@@ -589,7 +592,7 @@ export function ConnectionLog({
               type="search"
               aria-label="Фильтр логов"
               placeholder="Поиск в логах"
-              title="Адрес, сервер или правило. Запросы в обход SBP здесь не видны."
+              aria-description="Адрес, сервер или правило. Запросы в обход SBP здесь не видны."
               value={query}
               onChange={(e) => setQuery(e.target.value)}
             />
@@ -605,14 +608,15 @@ export function ConnectionLog({
               {isAndroid && <option value="byedpi">ByeDPI</option>}
               <option value="block">Блокировки</option>
               <option value="service">Служебные</option>
+              {!isAndroid && <option value="zapret">Zapret</option>}
               <option value="info">Информация</option>
               <option value="warn">Предупреждения</option>
               <option value="error">Ошибки</option>
             </ServerSelect>
           </div>
-          <label className="follow-log" title="Автопрокрутка логов">
+          <label className="follow-log">
             <ToggleSwitch
-              title="Автопрокрутка логов"
+              aria-label="Автопрокрутка логов"
               checked={follow}
               onChange={(e) => setFollow(e.target.checked)}
             />
@@ -621,7 +625,7 @@ export function ConnectionLog({
           </label>
           <button
             className="icon-button"
-            title="Проверить DNS, HTTPS и доступ к YouTube через локальный прокси. Проверка не запускает видео. Для анализа потоков откройте Shorts перед проверкой."
+            aria-description="Проверить DNS, HTTPS и доступ к YouTube через локальный прокси. Проверка не запускает видео. Для анализа потоков откройте Shorts перед проверкой."
             aria-label="Диагностика подключения"
             disabled={checking || runtime.state !== "connected"}
             onClick={() => void diagnose()}
@@ -630,7 +634,7 @@ export function ConnectionLog({
           </button>
           <button
             className="icon-button"
-            title="Сохранить отчёт без адресов и учётных данных"
+            aria-description="Сохранить отчёт без адресов и учётных данных"
             aria-label="Экспорт диагностики"
             onClick={() =>
               void (async () => {
@@ -650,7 +654,7 @@ export function ConnectionLog({
           <button
             className="icon-button"
             aria-label="Скопировать логи"
-            title={copied ? "Скопировано" : "Скопировать логи с учётом фильтра"}
+            aria-description={copied ? "Скопировано" : "С учётом фильтра"}
             disabled={!visible.length}
             onClick={() => void copyLogs()}
           >
@@ -678,9 +682,8 @@ export function ConnectionLog({
           </div>
           <div className="log-content" hidden={pane !== "logs"}>
             <TrafficBackdrop points={traffic} />
-            <div className="log-lines" ref={list} role="log" aria-live="polite">
-              <JournalRows entries={visible} onInspect={pauseFollow} />
-              {!visible.length && (
+            <div className="log-lines" id="log-viewport" ref={list} role="log" aria-live="polite">
+              <JournalRows entries={visible} onInspect={pauseFollow}>
                 <span className="muted log-empty">
                   {entries.length ? "Нет событий по фильтру" : "Событий пока нет"}
                   {(query || level !== "all") && (
@@ -688,8 +691,9 @@ export function ConnectionLog({
                       onClick={() => { setQuery(""); setLevel("all"); }}>Сбросить фильтры</button>
                   )}
                 </span>
-              )}
+              </JournalRows>
             </div>
+            <OverlayScrollbar viewport={list} controls="log-viewport" label="Прокрутка логов" />
           </div>
         </div>
       </section>

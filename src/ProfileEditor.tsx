@@ -1,10 +1,11 @@
 import { useJournal } from "./journal";
+import { defaultProfileGroup, groupSuggestions } from "./profileGroups";
 import { useDialogFocus } from "./useDialogFocus";
 import { ServerChevron, ServerDisclosure } from "./ServerChevron";
 import { ServerSelect } from "./ServerSelect";
 import { SettingLabel } from "./SettingHint";
 import { useLayoutEffect, useRef, useState } from "react";
-import { ArrowDown, ArrowUp, Check, CircleAlert, CircleCheck, Eye, EyeOff, FileCode2, Info, ListChecks, LoaderCircle, Search, X } from "lucide-react";
+import { ArrowDown, ArrowUp, Check, CircleAlert, CircleCheck, Eye, EyeOff, FileCode2, Info, ListChecks, LoaderCircle, ListFilter, X } from "lucide-react";
 import "./ux-editors.css";
 import { checkMembers, isEntryOnly, memberLimit } from "./chainMembers";
 import {
@@ -20,6 +21,14 @@ const optionLabels: Record<string, Record<string, string>> = {
   security: { none: "Без защиты", tls: "TLS", reality: "Reality" },
   quic: { false: "Выключен", true: "Включён" },
   udp_relay_mode: { native: "UDP", quic: "QUIC" },
+};
+
+const policyStrategies: Record<string, { label: string; hint: string }> = {
+  leastPing: { label: "Наименьшая задержка", hint: "Сравнивает задержку узлов каждые 10 секунд." },
+  leastLoad: { label: "Наименьшая нагрузка", hint: "Оценивает нагрузку по серии замеров задержки." },
+  fallback: { label: "Первый доступный", hint: "Проверяет узлы по порядку до первого ответа." },
+  random: { label: "Случайный", hint: "Выбирает узел случайно для каждого подключения." },
+  roundRobin: { label: "По очереди", hint: "Передаёт новые подключения узлам по кругу." },
 };
 
 const fieldHints: Record<string, string> = {
@@ -259,13 +268,11 @@ export function ProfileEditor({
                     list="editor-groups"
                     onChange={(e) => change({ group: e.target.value })}
                   />
-                  {library.profiles.length > 0 && <ServerChevron />}
+                  <ServerChevron />
                 </span>
                 <datalist id="editor-groups">
-                  {[...new Set(library.profiles.map((p) => p.group))].map(
-                    (g) => (
-                      <option key={g}>{g}</option>
-                    ),
+                  {groupSuggestions(library.profiles, defaultProfileGroup(draft.protocol)).map(
+                    (g) => <option key={g} value={g} />,
                   )}
                 </datalist>
               </label>
@@ -274,16 +281,14 @@ export function ProfileEditor({
               <>
                 {draft.protocol === "policy" ? (
                   <label>
-                    <SettingLabel hint="Первый доступный использует список сверху вниз. По очереди распределяет новые подключения между узлами.">Выбор узла</SettingLabel>
+                    <SettingLabel hint={policyStrategies[draft.strategy]?.hint}>Выбор узла</SettingLabel>
                     <ServerSelect
                       value={draft.strategy}
                       onChange={(e) => change({ strategy: e.target.value })}
                     >
-                      <option value="leastPing">Наименьшая задержка</option>
-                      <option value="leastLoad">Наименьшая нагрузка</option>
-                      <option value="fallback">Первый доступный</option>
-                      <option value="random">Случайный</option>
-                      <option value="roundRobin">По очереди</option>
+                      {Object.entries(policyStrategies).map(([value, { label }]) => (
+                        <option key={value} value={value}>{label}</option>
+                      ))}
                     </ServerSelect>
                   </label>
                 ) : (
@@ -294,7 +299,7 @@ export function ProfileEditor({
                 <div className="member-order">
                   {draft.members.map((id, index) => (
                     <div key={id}>
-                      <span title={library.profiles.find(p => p.id === id)?.name}>
+                      <span aria-description={library.profiles.find(p => p.id === id)?.name}>
                         <b className="node-number">{index + 1}</b>
                         {library.profiles.find((p) => p.id === id)?.name ??
                           "Удалённый профиль"}
@@ -340,7 +345,7 @@ export function ProfileEditor({
                     onClick={() => change({members: reorder})}>Сделать первым</button>}
                 </div>}
                 <div className="member-filter">
-                  <Search size={14} aria-hidden="true" />
+                  <ListFilter size={14} aria-hidden="true" />
                   <input type="search" value={filter} placeholder="Поиск по профилям" aria-label="Поиск по профилям"
                     onChange={(e) => setFilter(e.target.value)}
                     onKeyDown={(e) => { if (e.key === "Enter") e.preventDefault(); }} />

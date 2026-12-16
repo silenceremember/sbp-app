@@ -1,36 +1,54 @@
 /* The narrow Windows window uses the mobile layout but keeps the desktop controls. */
-.app.android.compact-desktop .advanced-settings {
-  --ui-field-height: 32px;
-  --ui-font-size: 13px;
+.app.android.compact-desktop .advanced-settings,
+.app.android.compact-desktop .advanced-settings .settings-find,
+.app.android.compact-desktop .settings-page.advanced-settings .settings-tabs-list > .settings-find-trigger,
+.app.android.compact-desktop .settings-page.advanced-settings .setting-description {
   font-size: var(--ui-font-size);
 }
 .app.android.compact-desktop .settings-page .settings-tabs-list {
   display: grid;
   grid-template-columns: repeat(12, minmax(0, 1fr));
-  gap: 2px;
+  gap: var(--ui-gap-tiny);
 }
 .app.android.compact-desktop .settings-page .settings-tab:nth-child(n) {
   grid-column: span 3;
   min-width: 0;
-  min-height: 30px;
-  height: 30px;
-  padding-inline: 3px;
+  padding-inline: var(--ui-gap-tiny);
 }
 .app.android.compact-desktop .settings-page .settings-tab:nth-child(n+9) {
   grid-column: span 4;
 }
+.app.android.compact-desktop .advanced-settings .settings-reset {
+  height: var(--ui-control-height);
+  margin-top: var(--ui-gap-small);
+}
+.app.android.compact-desktop .settings-find [role="option"] {
+  min-height: var(--ui-setting-height);
+  padding-block: var(--ui-gap-small);
+}
 .app.android.compact-desktop .advanced-settings > :is(form, .embedded-updates) {
-  padding: 2px 10px 12px;
-  scroll-padding-bottom: 12px;
+  padding-block: var(--ui-gap-tiny) var(--ui-space);
+  scroll-padding-bottom: var(--ui-space);
 }
 .app.android.compact-desktop .advanced-settings :is(form, .embedded-updates) .setting-row {
-  min-height: 42px;
-  padding-block: 5px;
-  gap: 5px 8px;
+  min-height: var(--ui-setting-height);
+  padding-block: var(--ui-gap-tiny);
+  gap: var(--ui-gap-tiny) var(--ui-space);
+}
+/* The DNS controls span two sections. Keep their inputs on one shared rail. */
+.app.android.compact-desktop .advanced-settings #settings-form[data-section="dns"] .settings-section {
+  --setting-label-width: min(60%, 212px);
+}
+.app.android.compact-desktop #settings-form .setting-row > :is(.server-select, input:not([type="checkbox"], [type="radio"], [type="number"])) {
+  max-width: none;
+}
+.app.android.compact-desktop .advanced-settings .settings-section .setting-label > .setting-info {
+  min-width: var(--ui-compact-height);
+  height: var(--ui-compact-height);
 }
 .app.android.compact-desktop .advanced-settings .setting-row:has(> .proxy-port-field) {
   grid-template-columns: minmax(0, 1fr) auto;
-  row-gap: 2px;
+  row-gap: var(--ui-gap-tiny);
 }
 .app.android.compact-desktop .advanced-settings .setting-row > .proxy-port-field {
   display: contents;
@@ -38,24 +56,38 @@
 .app.android.compact-desktop .advanced-settings .proxy-port-status {
   grid-column: 1 / -1;
 }
+/* Once there is room for the port and its status, align all controls. */
+@media (min-width: 544px) {
+  .app.android.compact-desktop .advanced-settings :is(form, .embedded-updates) .setting-row:has(> input, > .proxy-port-field) {
+    grid-template-columns: var(--setting-label-width) minmax(0, 1fr);
+  }
+  .app.android.compact-desktop .advanced-settings .setting-row > .proxy-port-field {
+    display: flex;
+  }
+  .app.android.compact-desktop .advanced-settings .proxy-port-status {
+    justify-items: start;
+    text-align: left;
+  }
+}
 .app.android.compact-desktop .advanced-settings .button {
-  min-height: 32px;
-  padding: 5px 8px;
+  min-height: var(--ui-control-height);
+  padding: var(--ui-gap-tiny) var(--ui-space);
   white-space: normal;
-  line-height: 17px;
+  line-height: var(--ui-line-height);
 }
 .app.android.compact-desktop .advanced-settings .settings-actions {
-  gap: 7px;
-}
-.app.android.compact-desktop .routing-table td:first-child {
-  padding-inline: 0;
+  gap: var(--ui-gap);
 }
 .app.android.compact-desktop .routing-table button[draggable] {
   width: 100%;
 }
 .app.android.compact-desktop .advanced-settings .zapret-options {
-  gap: 5px 10px;
+  gap: var(--ui-gap-small) var(--ui-space);
 }
-.app.android.compact-desktop .advanced-settings form .zapret-settings .setting-row:has(> .ui-switch) {
-  grid-template-columns: minmax(0, 42%) minmax(0, 1fr);
+.app.android.compact-desktop .advanced-settings .zapret-options .button {
+  gap: var(--ui-gap-small);
+  padding-inline: var(--ui-gap);
+}
+.app.android.compact-desktop .advanced-settings form .zapret-settings .setting-row:has(> .zapret-options, > .server-select) {
+  grid-template-columns: minmax(0, 47%) minmax(0, 1fr);
 }

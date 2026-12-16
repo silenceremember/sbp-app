@@ -4,7 +4,9 @@
 
 ## Установка и запуск
 
-[Скачать бета-версию на GitHub](https://github.com/silenceremember/sbp-app/releases/tag/v0.3.0-beta.23)
+[Скачать для Windows x64](https://github.com/silenceremember/sbp-app/releases/tag/v0.3.0-beta.29)
+
+[Скачать для Android ARM64](https://github.com/silenceremember/sbp-app/releases/tag/v0.3.0-beta.23)
 
 - **Windows x64**. Для установки скачайте файл с окончанием `setup.exe`. Для запуска без установки распакуйте `portable.zip`.
 - **Android 8 и новее, ARM64**. Скачайте `android-arm64.apk` и подтвердите установку на телефоне. Обновляйте поверх старой подписанной версии, чтобы сохранить настройки. На лимитированной сети нажмите «Загрузить» в разделе «Обновления».

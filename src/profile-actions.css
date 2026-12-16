@@ -1,0 +1,62 @@
+/* Keep the subject visible while expanding a command on a short screen. */
+.app .profiles-page .profile-context {
+  max-width: calc(100vw - 12px);
+  max-height: calc(100dvh - 12px);
+}
+.profile-context .context-scope {
+  display: flex;
+  align-items: center;
+  gap: var(--ui-space);
+  padding: 4px var(--ui-space) 7px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--border);
+  line-height: var(--ui-line-height);
+  white-space: nowrap;
+}
+.profile-context .context-scope strong {
+  flex: 1;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.profile-context .context-scope span {
+  flex: none;
+  color: var(--muted);
+}
+.profile-context .delete-count {
+  padding: 0 5px;
+  background: color-mix(in srgb, currentColor 12%, transparent);
+  border-radius: var(--ui-item-radius);
+  font-variant-numeric: tabular-nums;
+}
+.app .modal.delete-profiles {
+  width: min(390px, 100%);
+  max-height: 100%;
+  overflow: auto;
+}
+.app .delete-profiles .deletion-list {
+  margin: 0;
+  padding: 0 var(--ui-space);
+  max-height: min(220px, 35dvh);
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--border);
+  border-radius: var(--ui-radius);
+}
+.app .delete-profiles .deletion-list li {
+  padding-block: 6px;
+  font-size: var(--ui-font-size);
+}
+.app .delete-profiles .deletion-list li + li {
+  border-top: 1px solid var(--border);
+}
+.app .delete-profiles .deletion-list li[data-protocol]::after {
+  content: attr(data-protocol);
+  white-space: nowrap;
+  margin-left: auto;
+  color: var(--muted);
+}
+.app .delete-profiles p {
+  margin: var(--ui-space) 0 0;
+  color: var(--muted);
+  font-size: var(--ui-font-size);
+}

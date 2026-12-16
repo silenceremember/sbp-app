@@ -135,21 +135,12 @@ pub struct SavedSubscription {
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
+#[derive(Default)]
 pub struct SubscriptionPreferences {
     pub name: String,
     pub refresh_seconds: u64,
     pub use_proxy: bool,
     pub ignore_routing: bool,
-}
-impl Default for SubscriptionPreferences {
-    fn default() -> Self {
-        Self {
-            name: String::new(),
-            refresh_seconds: 0,
-            use_proxy: false,
-            ignore_routing: false,
-        }
-    }
 }
 #[derive(Serialize)]
 pub struct SubscriptionSummary {
@@ -340,10 +331,10 @@ impl Manifest {
             ..Default::default()
         };
         routing.validate()?;
-        if let Some(previous) = previous {
-            if manifest.revision < previous.revision {
-                return Err("subscription_revision_rollback");
-            }
+        if let Some(previous) = previous
+            && manifest.revision < previous.revision
+        {
+            return Err("subscription_revision_rollback");
         }
         let generations: HashMap<_, _> = previous
             .into_iter()

@@ -1,16 +1,10 @@
 import { useLayoutEffect, useRef, type ReactNode } from "react";
-import { Activity, ArrowDown, ArrowLeftRight, ArrowUp, ChevronDown, ChevronUp, ListPlus, Power, Server } from "lucide-react";
+import { Activity, ArrowDown, ArrowLeftRight, ArrowUp, ListPlus, Power, Server } from "lucide-react";
 import type { TrafficPoint } from "./TrafficBackdrop";
+import { formatBytes } from "./trafficSize";
 
 import { createRingMotion, type Phase } from "./ringMotion";
 type SpectrumProps = { phase: Phase; points: TrafficPoint[]; large: boolean };
-
-export function speedLabel(bytes: number) {
-  const scale = bytes >= 1073741824 ? 3 : bytes >= 1048576 ? 2 : bytes >= 1024 ? 1 : 0;
-  const amount = Math.max(0, bytes) / 1024 ** scale;
-  return amount.toLocaleString("ru", { maximumFractionDigits: scale && amount < 100 ? 1 : 0 })
-    + " " + ["Б", "КБ", "МБ", "ГБ"][scale];
-}
 
 function Spectrum({ phase, points, large }: SpectrumProps) {
   const ref = useRef<HTMLCanvasElement>(null);
@@ -119,7 +113,7 @@ export function ConnectionOrb({ phase, large, points, label, disabled, onPress, 
   return (
     <div className={large ? "power-stage hero" : "power-stage mini"} data-phase={phase}>
       <Spectrum phase={phase} large={large} points={points} />
-      <button type="button" className="connection-orb" data-icon={icon} aria-label={label} title={label}
+      <button type="button" className="connection-orb" data-icon={icon} aria-label={label}
         disabled={disabled} onClick={onPress}>
         <Power className="orb-power" strokeWidth={large ? 1.65 : 2} aria-hidden="true" />
         <ArrowLeftRight className="orb-switch" strokeWidth={large ? 1.65 : 2} aria-hidden="true" />
@@ -132,9 +126,9 @@ export function ConnectionOrb({ phase, large, points, label, disabled, onPress, 
 export function TransferRates({ down, up, totals }: Pick<TrafficPoint, "up" | "down"> & { totals?: [string, string] }) {
   return <div className="home-rates" aria-label="Скорость передачи данных">
     {([["Получение", ArrowDown, down], ["Отправка", ArrowUp, up]] as const).map(([label, Icon, rate], i) =>
-      <div key={label} className="home-rate" role="group" aria-label={label} title={totals ? label + " за сеанс " + totals[i] : label}>
+      <div key={label} className="home-rate" role="group" aria-label={label} aria-description={totals ? label + " за сеанс " + totals[i] : label}>
         <Icon size={16} aria-hidden="true" />
-        <strong>{speedLabel(rate)}<small> в сек</small></strong>
+        <strong>{formatBytes(rate)}<small> в сек</small></strong>
       </div>
     )}
   </div>;
@@ -144,10 +138,32 @@ export function ProfileStrip({ open, onToggle, name, detail, latency, protocol }
   open: boolean; onToggle: () => void; name: string; detail?: string;
   latency?: number | null; protocol?: ReactNode;
 }) {
-  const Chevron = open ? ChevronDown : ChevronUp;
+  const start = useRef<{ x: number; y: number } | null>(null);
+  const swiped = useRef(false);
   return (
     <button type="button" className="profile-strip" aria-label="Профили"
-      aria-expanded={open} aria-controls="profile-drawer" onClick={onToggle}>
+      aria-expanded={open} aria-controls="profile-drawer"
+      onPointerDown={e => {
+        if (!e.isPrimary || e.button !== 0) return;
+        swiped.current = false;
+        start.current = { x: e.clientX, y: e.clientY };
+        e.currentTarget.setPointerCapture(e.pointerId);
+      }}
+      onPointerCancel={() => { start.current = null; }}
+      onPointerUp={e => {
+        if (!e.isPrimary || e.button !== 0) return;
+        const from = start.current;
+        start.current = null;
+        if (!from) return;
+        const dx = Math.abs(e.clientX - from.x);
+        const dy = e.clientY - from.y;
+        swiped.current = Math.max(dx, Math.abs(dy)) >= 12;
+        if (swiped.current && Math.abs(dy) > dx && (dy > 0) === open) onToggle();
+      }}
+      onClick={e => {
+        // A mouse drag emits an extra click, a touchscreen swipe may not.
+        if (!swiped.current || e.detail === 0) onToggle();
+      }}>
       <Server size={20} aria-hidden="true" />
       <span className="strip-server">
         <small>{open ? "Вернуться к подключению" : detail || "Профили"}</small>
@@ -155,7 +171,6 @@ export function ProfileStrip({ open, onToggle, name, detail, latency, protocol }
       </span>
       {protocol && <span className="strip-protocol">{protocol}</span>}
       {latency != null && <span className="strip-delay"><Activity size={13} />{latency} мс</span>}
-      <Chevron size={18} aria-hidden="true" />
     </button>
   );
 }

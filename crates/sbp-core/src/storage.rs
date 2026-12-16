@@ -92,8 +92,8 @@ pub struct Library {
     pub selected: Option<String>,
     #[serde(default)]
     pub subscriptions: Vec<crate::subscription::SavedSubscription>,
-    #[serde(default,skip_serializing_if="std::collections::BTreeMap::is_empty")]
-    pub wifi_services:std::collections::BTreeMap<String,crate::services::Services>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub wifi_services: std::collections::BTreeMap<String, crate::services::Services>,
 }
 
 #[derive(Serialize)]
@@ -107,21 +107,28 @@ pub struct LibraryView {
 impl Library {
     // Only a new Windows store gets this default. Older backups and previously
     // saved manual proxy preferences must not start changing Windows settings.
-    fn fresh() -> Self {
+    pub fn fresh() -> Self {
         let mut library = Self::default();
         library.settings.system_proxy = cfg!(windows);
-        if cfg!(target_os="android") { library.settings.connection_mode="vpn".into(); }
+        if cfg!(target_os = "android") {
+            library.settings.connection_mode = "vpn".into();
+        }
         library
     }
 
     fn select_imported(&mut self, start: usize) {
         let now = crate::subscription::now();
         if self.selected.as_ref().is_some_and(|id| {
-            self.profiles.iter().any(|p| &p.id == id && self.profile_available(p, now))
+            self.profiles
+                .iter()
+                .any(|p| &p.id == id && self.profile_available(p, now))
         }) {
             return;
         }
-        if let Some(first) = self.profiles[start..].iter().find(|p| self.profile_available(p, now)) {
+        if let Some(first) = self.profiles[start..]
+            .iter()
+            .find(|p| self.profile_available(p, now))
+        {
             self.selected = Some(first.id.clone());
         }
     }
@@ -208,8 +215,8 @@ impl Library {
                 .filter(|profile| profile.provider_supported())
                 .map(|profile| {
                     let mut summary = profile.summary();
-                    if let Some(source) = &profile.source {
-                        if let Some(device) = self
+                    if let Some(source) = &profile.source
+                        && let Some(device) = self
                             .subscriptions
                             .iter()
                             .find(|s| &s.id == source)
@@ -219,9 +226,8 @@ impl Library {
                                         == format!("{source}:{}:{}", d.binding_id, d.device_id)
                                 })
                             })
-                        {
-                            summary.server_label = device.server.clone();
-                        }
+                    {
+                        summary.server_label = device.server.clone();
                     }
                     summary
                 })
@@ -359,7 +365,11 @@ mod tests {
         assert_eq!(library.settings.proxy_port, 10808);
         assert_eq!(library.settings.connection_mode, "proxy");
         for saved in [r#"{}"#, r#"{"system_proxy":false}"#] {
-            assert!(!serde_json::from_str::<Settings>(saved).unwrap().system_proxy);
+            assert!(
+                !serde_json::from_str::<Settings>(saved)
+                    .unwrap()
+                    .system_proxy
+            );
         }
     }
 
@@ -376,19 +386,25 @@ mod tests {
         first.protocol = "bypass-retired".into();
         let mut second = profiles::import_link("trojan://two@example.test:443").unwrap();
         second.source = Some("a".into());
-        lib.replace_subscription(saved, vec![first, second.clone()]).unwrap();
+        lib.replace_subscription(saved, vec![first, second.clone()])
+            .unwrap();
         assert_eq!(lib.selected.as_ref(), Some(&second.id));
         lib.import("trojan://three@example.test:443", "").unwrap();
         assert_eq!(lib.selected.as_ref(), Some(&second.id));
         lib.subscriptions[0].manifest.active = false;
         lib.import("trojan://four@example.test:443", "").unwrap();
-        assert_eq!(lib.selected.as_ref(), Some(&lib.profiles.last().unwrap().id));
+        assert_eq!(
+            lib.selected.as_ref(),
+            Some(&lib.profiles.last().unwrap().id)
+        );
     }
 
     #[test]
     fn manual_connection_pins_one_profile_even_after_restoring_old_settings() {
-        let mut lib = Library::default();
-        lib.settings = serde_json::from_str(r#"{"auto_switch":true}"#).unwrap();
+        let mut lib = Library {
+            settings: serde_json::from_str(r#"{"auto_switch":true}"#).unwrap(),
+            ..Library::default()
+        };
         assert!(!lib.settings.auto_switch);
         assert!(
             serde_json::to_value(&lib.settings)

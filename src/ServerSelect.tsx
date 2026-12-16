@@ -28,16 +28,6 @@ export function ServerSelect(props: SelectHTMLAttributes<HTMLSelectElement>) {
         Array.from(list.querySelectorAll<HTMLElement>('[role="option"]')).some(
           (option) => option.textContent?.toLowerCase().includes(query),
         );
-      for (const label of host.current!.querySelectorAll<HTMLElement>(
-        ".ui-select-label, .ui-select-option",
-      )) {
-        const name = label.querySelector(".ui-select-value")?.textContent || "";
-        const detail = label.querySelector(".ui-select-detail")?.textContent;
-        const title = detail ? `${name}\n${detail}` : name;
-        label.title = title;
-        if (label.classList.contains("ui-select-label"))
-          label.parentElement!.title = title;
-      }
     };
     // Update the empty state before SBP measures and repositions the popup.
     search?.addEventListener("input", sync, true);

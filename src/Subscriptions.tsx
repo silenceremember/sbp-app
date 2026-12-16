@@ -1,7 +1,6 @@
 import { ToggleSwitch } from "./ToggleSwitch";
 import { subscriptionTarget, unwrapLink } from "./subscriptionLink";
 import { useDialogFocus } from "./useDialogFocus";
-import { SettingLabel } from "./SettingHint";
 import { ServerDisclosure } from "./ServerChevron";
 import { useId, useRef, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
@@ -385,7 +384,6 @@ export function SubscriptionAdd({
                   type="button"
                   className="icon-button"
                   aria-label={url ? "Очистить ссылку" : "Вставить ссылку из буфера обмена"}
-                  title={url ? "Очистить ссылку" : "Вставить ссылку из буфера обмена"}
                   disabled={pending}
                   onClick={editUrl}
                 >
@@ -496,9 +494,7 @@ export function SubscriptionOptions({
           />
         </label>
         <label>
-          <SettingLabel hint="Если указать 0, используется интервал с сервера.">
-            Интервал обновления, с
-          </SettingLabel>
+          Интервал обновления, с
           <input
             type="number"
             inputMode="numeric"
@@ -512,15 +508,10 @@ export function SubscriptionOptions({
             }
           />
         </label>
-        {intervalValid && (
-          <small id={intervalId} className="interval-caption">
-            {intervalCaption(preferences.refresh_seconds)}
-          </small>
-        )}
+        <small id={intervalId} className="interval-caption" role={intervalValid ? undefined : "alert"}>
+          {intervalValid ? intervalCaption(preferences.refresh_seconds) : "Целое число от 0 до 86 400"}
+        </small>
       </div>
-      {!intervalValid && <small id={intervalId} role="alert" className="subscription-issue">
-        <CircleAlert size={14} />Введите целое число от 0 до 86 400 секунд.
-      </small>}
       <label className="setting-row">
         <span>Автообновление через прокси</span>
         <ToggleSwitch

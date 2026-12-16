@@ -54,8 +54,10 @@ impl Runtime {
                 let session = self.operation.lock().await;
                 let requested = session_profiles(std::iter::once(profile));
                 let active = match session.as_ref() {
-                    Some(s) if !s.profile_ids.is_disjoint(&requested)
-                        || !s.awg_peers.is_disjoint(&peers) => {
+                    Some(s)
+                        if !s.profile_ids.is_disjoint(&requested)
+                            || !s.awg_peers.is_disjoint(&peers) =>
+                    {
                         let backend = s.endpoint.borrow();
                         let (_, endpoint) = backend
                             .as_ref()
@@ -103,12 +105,10 @@ impl Runtime {
                     (engine.endpoint.clone(), Some(engine))
                 };
                 if kind == "speed" {
-                    let proxy = reqwest::Proxy::all(format!(
-                        "socks5h://127.0.0.1:{}",
-                        endpoint.port
-                    ))
-                    .map_err(|_| "proxy_invalid")?
-                    .basic_auth(&endpoint.username, &endpoint.password);
+                    let proxy =
+                        reqwest::Proxy::all(format!("socks5h://127.0.0.1:{}", endpoint.port))
+                            .map_err(|_| "proxy_invalid")?
+                            .basic_auth(&endpoint.username, &endpoint.password);
                     let client = reqwest::Client::builder()
                         .no_proxy()
                         .proxy(proxy)

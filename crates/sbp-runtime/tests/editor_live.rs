@@ -23,9 +23,7 @@ async fn isolated_profile_tests_preserve_active_session() {
     let server_port = port().await;
     let _server=server(&root,"xray",json!({"log":{"loglevel":"none"},"inbounds":[{"listen":"127.0.0.1","port":server_port,"protocol":"vless","settings":{"clients":[{"id":ID}],"decryption":"none"}}],"outbounds":[{"protocol":"freedom"}]})).await;
     let p = draft("vless", server_port).build().unwrap();
-    let mut settings = Settings::default();
-    settings.proxy_port = port().await;
-    settings.auto_switch = false;
+    let settings = test_settings().await;
     let runtime = Runtime::new(root);
     runtime
         .connect(vec![p.clone()], settings.clone())
@@ -66,6 +64,14 @@ fn certificate() -> (String, String) {
     let cert = params.self_signed(&key).unwrap();
     (cert.pem(), key.serialize_pem())
 }
+async fn test_settings() -> Settings {
+    Settings {
+        proxy_port: port().await,
+        auto_switch: false,
+        ..Settings::default()
+    }
+}
+
 async fn port() -> u16 {
     TcpListener::bind("127.0.0.1:0")
         .await
@@ -614,9 +620,7 @@ async fn imported_subscriptions_routing_and_diagnostics_use_real_engines() {
     let profiles = sbp_core::profiles::import(&yaml).unwrap();
     assert_eq!(profiles.len(), 2);
     let runtime = Runtime::new(root);
-    let mut settings = Settings::default();
-    settings.proxy_port = port().await;
-    settings.auto_switch = false;
+    let mut settings = test_settings().await;
     for (index, profile) in profiles.into_iter().enumerate() {
         runtime.validate(&profile, &settings).await.unwrap();
         runtime
@@ -704,9 +708,7 @@ async fn settings_dns_hosts_and_engine_options_are_effective() {
     let http_port = http.local_addr().unwrap().port();
     let _server=server(&root,"xray",json!({"log":{"loglevel":"none"},"inbounds":[{"listen":"127.0.0.1","port":server_port,"protocol":"vless","settings":{"clients":[{"id":ID}],"decryption":"none"}}],"outbounds":[{"protocol":"freedom","settings":{"finalRules":[{"action":"allow","network":"tcp","ip":["127.0.0.1/32"],"port":http_port}]}}]})).await;
     let p = draft("vless", server_port).build().unwrap();
-    let mut settings = Settings::default();
-    settings.proxy_port = port().await;
-    settings.auto_switch = false;
+    let mut settings = test_settings().await;
     settings.advanced.network.dns_remote = "https://1.1.1.1/dns-query".into();
     settings.advanced.network.dns_hosts = "settings.sbp.invalid 127.0.0.1".into();
     settings.advanced.network.dns_block_https = true;
@@ -724,7 +726,13 @@ async fn settings_dns_hosts_and_engine_options_are_effective() {
         for _ in 0..3 {
             let (mut c, _) = http.accept().await.unwrap();
             let mut b = [0; 2048];
-            c.read(&mut b).await.unwrap();
+            let mut used = 0;
+            while !b[..used].windows(4).any(|s| s == b"\r\n\r\n") {
+                assert!(used < b.len(), "test request headers too large");
+                let count = c.read(&mut b[used..]).await.unwrap();
+                assert_ne!(count, 0, "test client closed before sending the headers");
+                used += count;
+            }
             c.write_all(
                 b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\nConnection: close\r\n\r\nsettings-ok",
             )
@@ -936,9 +944,7 @@ async fn compound_routes_connections_and_independent_exits() {
     let root = root();
     let (_a, pa, ha) = routing_fixture(&root, "exit-A").await;
     let (mut b, pb, hb) = routing_fixture(&root, "exit-B").await;
-    let mut settings = Settings::default();
-    settings.proxy_port = port().await;
-    settings.auto_switch = false;
+    let mut settings = test_settings().await;
     settings.advanced.rules = vec![
         compound_target(&pb.id, None),
         sbp_core::advanced::RouteRule {
@@ -970,11 +976,11 @@ async fn compound_routes_connections_and_independent_exits() {
     // The auxiliary worker starts independently; wait for it through actual traffic.
     let mut ready = false;
     for _ in 0..20 {
-        if let Ok(r) = client.get("http://198.51.100.10:18080/").send().await {
-            if r.text().await.unwrap_or_default() == "exit-B" {
-                ready = true;
-                break;
-            }
+        if let Ok(r) = client.get("http://198.51.100.10:18080/").send().await
+            && r.text().await.unwrap_or_default() == "exit-B"
+        {
+            ready = true;
+            break;
         }
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
@@ -1116,9 +1122,7 @@ async fn compound_process_rules_use_real_windows_tun() {
     let curl = PathBuf::from(std::env::var("SystemRoot").unwrap()).join("System32/curl.exe");
     let other = temp.path().join("sbp-rule-client.exe");
     std::fs::copy(&curl, &other).unwrap();
-    let mut settings = Settings::default();
-    settings.proxy_port = port().await;
-    settings.auto_switch = false;
+    let mut settings = test_settings().await;
     settings.connection_mode = "vpn".into();
     settings.advanced.rules = vec![compound_target(&pb.id, Some("sbp-rule-client.exe"))];
     let runtime = Runtime::new(root);

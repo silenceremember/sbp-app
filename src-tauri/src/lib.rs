@@ -14,6 +14,8 @@ mod qr;
 #[cfg(windows)]
 mod subscription_links;
 mod subscriptions;
+#[cfg(windows)]
+mod tray;
 mod updates;
 #[cfg(windows)]
 mod zapret;
@@ -31,6 +33,24 @@ struct AppState {
     path: PathBuf,
     runtime: sbp_runtime::Runtime,
     subscriptions: tokio::sync::Mutex<()>,
+}
+
+impl AppState {
+    fn new(path: PathBuf, engines: PathBuf) -> Self {
+        Self {
+            #[cfg(target_os = "android")]
+            background: std::sync::atomic::AtomicBool::new(false),
+            connection: tokio::sync::Mutex::new(()),
+            session_preview: Mutex::new(None),
+            profile_testing: Default::default(),
+            cancel_test: Default::default(),
+            profile_results: Default::default(),
+            store: Mutex::new(None),
+            path,
+            runtime: sbp_runtime::Runtime::new(engines),
+            subscriptions: tokio::sync::Mutex::new(()),
+        }
+    }
 }
 
 fn resolve_route_targets(
@@ -249,6 +269,32 @@ async fn connect_locked(
     result
 }
 
+// An explicit restart can restore the selected Windows proxy once. No profile
+// material is passed to the command line. Normal launches, URL handlers and
+// second instances must never initiate a connection.
+#[cfg(windows)]
+fn resume_proxy_id(
+    library: &sbp_core::storage::Library,
+    mut args: impl Iterator<Item = std::ffi::OsString>,
+) -> Option<String> {
+    if args.next()? != "--resume-system-proxy" || args.next().is_some() {
+        return None;
+    }
+    saved_proxy_id(library).map(str::to_owned)
+}
+
+#[cfg(windows)]
+fn saved_proxy_id(library: &sbp_core::storage::Library) -> Option<&str> {
+    if library.settings.connection_mode != "proxy" || !library.settings.system_proxy {
+        return None;
+    }
+    let id = library.selected.as_deref()?;
+    let profile = library.profiles.iter().find(|p| p.id == id)?;
+    library
+        .profile_available(profile, sbp_core::subscription::now())
+        .then_some(id)
+}
+
 #[tauri::command]
 async fn initialize(app: tauri::AppHandle) -> Result<LibraryView, String> {
     #[cfg(target_os = "android")]
@@ -259,7 +305,7 @@ async fn initialize(app: tauri::AppHandle) -> Result<LibraryView, String> {
         if guard.is_none() {
             let mut store = Store::open(
                 &state.path,
-                std::sync::Arc::new(protection::PlatformProtector(app.clone())),
+                std::sync::Arc::new(protection::PlatformProtector::new(&app)),
             )?;
             #[cfg(target_os = "android")]
             mobile::restore(&app, &mut store.library);
@@ -268,7 +314,35 @@ async fn initialize(app: tauri::AppHandle) -> Result<LibraryView, String> {
             for subscription in &mut store.library.subscriptions {
                 subscription.retry_at = sbp_core::subscription::now();
             }
+            #[cfg(windows)]
+            let resume = resume_proxy_id(&store.library, std::env::args_os().skip(1));
             *guard = Some(store);
+            #[cfg(windows)]
+            if let Some(id) = resume {
+                let handle = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    let state = handle.state::<AppState>();
+                    let _connection = state.connection.lock().await;
+                    if state.runtime.status().await.state != "disconnected" {
+                        return;
+                    }
+                    // A queued startup must not replace a newer choice of mode or profile.
+                    let unchanged = state.store.lock().is_ok_and(|guard| {
+                        guard
+                            .as_ref()
+                            .and_then(|store| saved_proxy_id(&store.library))
+                            == Some(id.as_str())
+                    });
+                    if !unchanged {
+                        return;
+                    }
+                    if let Err(code) =
+                        connect_locked(id.clone(), None, &state, handle.clone(), false).await
+                    {
+                        state.runtime.report_resume_failure(id, code).await;
+                    }
+                });
+            }
         }
         #[cfg(windows)]
         updates::acknowledge_startup(&app.state::<updates::Updater>());
@@ -437,6 +511,11 @@ async fn save_settings(
     Ok(store.library.view())
 }
 
+#[tauri::command]
+fn settings_defaults() -> Settings {
+    sbp_core::storage::Library::fresh().settings
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     if sbp_runtime::system_proxy_guardian() {
@@ -454,21 +533,20 @@ pub fn run() {
     };
     let builder = tauri::Builder::default();
     #[cfg(windows)]
-    let builder = builder.manage(subscription_links::PendingLinks::at_launch());
-    #[cfg(desktop)]
     let builder = builder
-        .plugin(desktop::plugin())
-        .plugin(tauri_plugin_dialog::init());
+        .manage(subscription_links::PendingLinks::at_launch())
+        .on_window_event(tray::window_event);
+    // Handle a second launch before initializing hotkeys or another tray.
     #[cfg(desktop)]
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _| {
         #[cfg(windows)]
         subscription_links::receive(app, &_args);
-        if let Some(window) = app.get_webview_window("main") {
-            let _ = window.show();
-            let _ = window.unminimize();
-            let _ = window.set_focus();
-        }
+        desktop::show_main(app);
     }));
+    #[cfg(desktop)]
+    let builder = builder
+        .plugin(desktop::plugin())
+        .plugin(tauri_plugin_dialog::init());
     builder
         .plugin(tauri_plugin_sbp_platform::init())
         .setup(|app| {
@@ -478,11 +556,11 @@ pub fn run() {
                 let portable = executable
                     .parent()
                     .filter(|p| p.join("portable.flag").exists());
-                let dir = match portable {
+
+                match portable {
                     Some(dir) => dir.join("data"),
                     None => app.path().app_data_dir()?,
-                };
-                dir
+                }
             };
             #[cfg(target_os = "android")]
             let dir = app.path().app_data_dir()?;
@@ -497,19 +575,7 @@ pub fn run() {
                 .unwrap_or(path);
             #[cfg(target_os = "android")]
             app.manage(mobile::Monitor::default());
-            app.manage(AppState {
-                #[cfg(target_os = "android")]
-                background: std::sync::atomic::AtomicBool::new(false),
-                connection: tokio::sync::Mutex::new(()),
-                session_preview: Mutex::new(None),
-                profile_testing: Default::default(),
-                cancel_test: Default::default(),
-                profile_results: Default::default(),
-                store: Mutex::new(None),
-                path,
-                runtime: sbp_runtime::Runtime::new(engines),
-                subscriptions: tokio::sync::Mutex::new(()),
-            });
+            app.manage(AppState::new(path, engines));
             // Tauri's Android app_data_dir is dataDir, while FileProvider's
             // files-path intentionally exposes only filesDir/updates.
             #[cfg(target_os = "android")]
@@ -523,53 +589,16 @@ pub fn run() {
             }
             #[cfg(windows)]
             {
+                sbp_runtime::zapret::set_rules_dir_provider(zapret::active_rules_dir);
+                if let Err(error) = tray::install(app.handle()) {
+                    eprintln!("SBP App tray unavailable: {error}");
+                }
                 tauri::async_runtime::spawn(zapret::maintain(app.handle().clone()));
             }
             tauri::async_runtime::spawn(updates::maintain(app.handle().clone()));
             tauri::async_runtime::spawn(subscriptions::maintain(app.handle().clone()));
             tauri::async_runtime::spawn(subscriptions::supervise(app.handle().clone()));
             Ok(())
-        })
-        .on_window_event(|window, event| {
-            // Handle both the caption button and Alt+F4. Never intercept an
-            // ordinary close unless installation on exit was explicitly saved.
-            #[cfg(windows)]
-            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                if window.label() != "main"
-                    || !window
-                        .state::<AppState>()
-                        .store
-                        .lock()
-                        .ok()
-                        .and_then(|store| {
-                            store
-                                .as_ref()
-                                .map(|s| s.library.settings.updates.install_on_exit)
-                        })
-                        .unwrap_or(false)
-                {
-                    return;
-                }
-                static CLOSING: std::sync::atomic::AtomicBool =
-                    std::sync::atomic::AtomicBool::new(false);
-                api.prevent_close();
-                if CLOSING.swap(true, std::sync::atomic::Ordering::AcqRel) {
-                    return;
-                }
-                let window = window.clone();
-                tauri::async_runtime::spawn(async move {
-                    let app = window.app_handle().clone();
-                    let scheduled = updates::install_update(
-                        app.clone(),
-                        app.state::<updates::Updater>(),
-                        Some(true),
-                    )
-                    .await;
-                    if !matches!(scheduled, Ok(true)) && window.destroy().is_err() {
-                        CLOSING.store(false, std::sync::atomic::Ordering::Release);
-                    }
-                });
-            }
         })
         .invoke_handler(tauri::generate_handler![
             profile_actions::profile_action,
@@ -601,6 +630,7 @@ pub fn run() {
             import_profiles,
             remove_profiles,
             update_profile,
+            settings_defaults,
             save_settings,
             runtime_status,
             desktop::pick_route_application,
@@ -621,6 +651,8 @@ pub fn run() {
             zapret::check_zapret_update,
             #[cfg(windows)]
             zapret::open_zapret_folder,
+            #[cfg(windows)]
+            zapret::repair_zapret_rules,
             #[cfg(windows)]
             zapret::automatic::set_zapret_auto_update,
             #[cfg(windows)]
@@ -657,4 +689,36 @@ pub fn run() {
         ])
         .run(context)
         .expect("SBP App runtime failed");
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn resume_only_explicitly_for_the_saved_system_proxy() {
+    use sbp_core::storage::Library;
+    fn resume(lib: &Library, args: &[&str]) -> Option<String> {
+        resume_proxy_id(lib, args.iter().copied().map(std::ffi::OsString::from))
+    }
+    let mut lib = Library::fresh();
+    let flag = "--resume-system-proxy";
+    assert!(resume(&lib, &[flag]).is_none());
+    lib.import("socks://127.0.0.1:19876#Local", "Local")
+        .unwrap();
+    assert!(lib.selected.is_some());
+    assert_eq!(resume(&lib, &[flag]), lib.selected);
+    assert!(resume(&lib, &[]).is_none());
+    assert!(resume(&lib, &["--import-subscription", flag]).is_none());
+    assert!(resume(&lib, &[flag, "other"]).is_none());
+    let pending = resume(&lib, &[flag]).unwrap();
+    lib.import("socks://127.0.0.1:19877#Other", "Local")
+        .unwrap();
+    lib.selected = Some(lib.profiles[1].id.clone());
+    assert_ne!(saved_proxy_id(&lib), Some(pending.as_str()));
+    lib.settings.connection_mode = "vpn".into();
+    assert!(resume(&lib, &[flag]).is_none());
+    lib.settings.connection_mode = "proxy".into();
+    lib.settings.system_proxy = false;
+    assert!(resume(&lib, &[flag]).is_none());
+    lib.settings.system_proxy = true;
+    lib.selected = Some("removed".into());
+    assert!(resume(&lib, &[flag]).is_none());
 }

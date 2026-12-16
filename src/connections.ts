@@ -1,4 +1,5 @@
 import type { Library, Profile, Runtime, Subscription, TestKind, TestResults } from "./api";
+import { formatMbps } from "./trafficSize";
 
 export function httpsDelay(
   id: string,
@@ -37,7 +38,7 @@ export function profileMeasurements(
     let value: string;
     if (unavailable) value = "Недоступно";
     else if (failed) value = live ? "Нет ответа" : "Ошибка";
-    else if (kind === "speed") value = reading.toFixed(1).replace(".", ",") + " Mbps";
+    else if (kind === "speed") value = formatMbps(reading);
     else value = reading + " мс";
     readings.push({
       kind,
@@ -56,8 +57,12 @@ export function compareDelay(left: number | null, right: number | null, reverse:
   return reverse ? right - left : left - right;
 }
 
-// Match the server's expiry/7-day warning logic; the date label never changes.
+// The panel reserves this exact RFC3339 timestamp for unlimited subscriptions.
+// Localizing it as a date would even roll into year 10000 east of UTC.
+const unlimitedSubscriptionExpiry = "9999-12-31T23:59:59Z";
+
 export function subscriptionExpiry(value: string, now = Date.now()) {
+  if (value === unlimitedSubscriptionExpiry) return { label: "Бессрочно", state: "" };
   const end = Date.parse(value);
   if (!Number.isFinite(end)) return { label: "", state: "" };
   return {
@@ -66,7 +71,55 @@ export function subscriptionExpiry(value: string, now = Date.now()) {
   };
 }
 export type ServerNode = { key: string; label: string; profiles: Profile[] };
-export function matchingProtocol(server: ServerNode, selected?: Profile): Profile {
+type ProtocolPick = Pick<Profile, "id" | "protocol" | "transport" | "tls">;
+export type ProtocolPicks = Record<string, ProtocolPick>;
+export const PICKS_STORAGE = "sbp.protocol-picks.v1";
+
+function protocolRank(p: Profile) {
+  if (p.protocol === "vless" && p.transport?.toLowerCase() === "xhttp") return 0;
+  if (p.protocol === "amneziawg") return 1;
+  if (p.protocol === "bypass-bitrix") return 2;
+  if (p.protocol === "bypass-telemost") return 3;
+  return 4;
+}
+
+// Avoid copying server names, hosts or subscription addresses into UI storage.
+function pickKey(server: ServerNode) {
+  let hash = 2166136261;
+  for (let i = 0; i < server.key.length; i++)
+    hash = Math.imul(hash ^ server.key.charCodeAt(i), 16777619);
+  return (hash >>> 0).toString(36);
+}
+
+export function readProtocolPicks(): ProtocolPicks {
+  try {
+    const data = JSON.parse(localStorage.getItem(PICKS_STORAGE) ?? "{}");
+    if (data && typeof data === "object" && !Array.isArray(data))
+      return Object.fromEntries(Object.entries(data).filter(([, p]) =>
+        p && typeof p === "object" && "id" in p && typeof p.id === "string" &&
+        "protocol" in p && typeof p.protocol === "string")) as ProtocolPicks;
+  } catch { /* Storage is optional. */ }
+  return {};
+}
+
+export function rememberProtocol(picks: ProtocolPicks, server: ServerNode, profile: Profile) {
+  const key = pickKey(server);
+  const { id, protocol, transport, tls } = profile;
+  const old = picks[key];
+  if (old?.id === id && old.protocol === protocol && old.transport === transport && old.tls === tls)
+    return picks;
+  return { ...picks, [key]: { id, protocol, transport, tls } };
+}
+
+export function preferredProtocol(server: ServerNode, picks: ProtocolPicks, selected?: string | null, active?: string | null) {
+  const pick = picks[pickKey(server)];
+  return server.profiles.find((p) => p.id === selected)
+    ?? server.profiles.find((p) => p.id === pick?.id)
+    ?? server.profiles.find((p) => p.id === active)
+    ?? matchingProtocol(server, pick);
+}
+
+export function matchingProtocol(server: ServerNode, selected?: ProtocolPick): Profile {
   const candidates = server.profiles.filter((p) => p.protocol === selected?.protocol);
   const sameTransport = candidates.filter((p) => p.transport === selected?.transport);
   return sameTransport.find((p) => p.tls === selected?.tls)
@@ -123,23 +176,26 @@ export function connectionSections(
       { key: "group:ungrouped", label: "Без группы", servers: [] },
     ],
   ]);
+  function personalGroup(profile: Profile) {
+    const name = profileGroup(profile);
+    let group = groups.get(name);
+    if (!group) {
+      // Keep persisted keys intact and reserve group:ungrouped for Без группы.
+      const key = name === "ungrouped" ? "named:ungrouped" : "group:" + name;
+      group = { key, label: name, servers: [] };
+      groups.set(name, group);
+    }
+    return group;
+  }
   const subscriptionIds = new Set(
     (library.subscriptions || []).map((s) => s.id),
   );
   for (const profile of library.profiles) {
     if (profile.source && subscriptionIds.has(profile.source)) continue;
-    const name = profileGroup(profile);
-    if (!groups.has(name))
-      groups.set(name, { key: "group:" + name, label: name, servers: [] });
+    personalGroup(profile);
   }
   for (const profile of profiles) {
-    let section = sections.find((s) => s.key === profile.source);
-    if (!section) {
-      const name = profileGroup(profile);
-      if (!groups.has(name))
-        groups.set(name, { key: "group:" + name, label: name, servers: [] });
-      section = groups.get(name)!;
-    }
+    const section = sections.find((s) => s.key === profile.source) ?? personalGroup(profile);
     const label = profile.server_label || profile.server || profile.name;
     const key = JSON.stringify([
       section.key,
@@ -157,6 +213,9 @@ export function connectionSections(
       (s) => s.key === "group:ungrouped" || s.servers.length,
     ),
   );
+  for (const section of sections)
+    for (const server of section.servers)
+      server.profiles.sort((a, b) => protocolRank(a) - protocolRank(b));
   return sections;
 }
 

@@ -72,7 +72,9 @@
   scroll-padding: 6px;
 }
 .app .modal.connection-editor form label { gap: 4px; color: var(--text); margin-bottom: 9px; }
-.app .modal.connection-editor .editor-grid { gap: 0 10px; }
+/* A longer hint must not stretch its neighbour or shift the password button. */
+.app .modal.connection-editor .editor-grid { align-items: start; gap: 0 10px; }
+.app .modal.connection-editor .editor-grid > label { line-height: var(--ui-line-height); }
 .app .modal.connection-editor .server-fields { grid-template-columns: minmax(0,1fr) 100px; }
 .app .modal.connection-editor .editor-grid :is(input, .server-select) { min-width: 0; width: 100%; }
 .app .modal :is(.editor-grid,.setting-row) span.editable-group {
@@ -115,7 +117,7 @@
 .app .connection-editor .editor-secret .reveal-field {
   position: absolute;
   inset: auto 1px 1px auto;
-  height: 26px;
+  height: calc(var(--ui-field-height) - 2px);
   width: 28px;
   padding: 0;
   display: grid;
@@ -189,7 +191,6 @@
     max-width: none;
   }
   .app:not(.android) .profiles-page .toolbar .configuration-options { top: 74px; }
-  .app .modal.connection-editor .editor-secret .reveal-field { height: 32px; }
   .app .modal.connection-editor .modal-actions .validation-result { flex-basis: 100%; font-size: 12px; }
   .app .modal.connection-editor .modal-actions .button { flex: 1 1 auto; }
 }
@@ -209,8 +210,6 @@
 .app.android .modal.connection-editor .editor-grid > label:has(input[aria-label="Публичный ключ Reality"]) {
   grid-column: 1 / -1;
 }
-.app.android .modal.connection-editor .editor-grid label { justify-content: flex-end; }
-.app.android .modal.connection-editor .editor-secret .reveal-field { height: 34px; }
 
 .app .modal.subscription-dialog .subscription-add-heading h2 { margin: 0; }
 .app .modal.subscription-dialog .subscription-link-field {
@@ -228,10 +227,11 @@
 .app .subscription-options .interval-caption {
   grid-column: -2 / -1;
   color: var(--muted);
-  font-size: 11px;
-  line-height: 1.4;
+  font-size: var(--ui-font-size);
+  line-height: var(--ui-line-height);
   font-variant-numeric: tabular-nums;
 }
+.app .subscription-options .interval-caption[role="alert"] { color: var(--danger); }
 .app .modal.subscription-dialog .subscription-add-form small { line-height: 1.5; font-size: 11px; }
 .app .modal.subscription-dialog .subscription-add-form .muted { color: var(--muted); }
 .app .modal.subscription-dialog .subscription-add-form input[aria-invalid="true"],
@@ -303,7 +303,13 @@
   min-width: 0;
   height: 28px;
 }
-.app .subscription-options details > summary { width: fit-content; min-height: 24px; }
+.app .subscription-options details > summary {
+  width: fit-content;
+  min-height: var(--ui-compact-row);
+  border-radius: var(--ui-item-radius);
+  padding-inline: var(--ui-gap-small);
+  margin-inline-start: calc(-1 * var(--ui-gap-small));
+}
 .app .subscription-routing > div {
   display: grid;
   grid-template-columns: auto minmax(0,1fr) auto;
@@ -336,7 +342,6 @@
 }
 @media (max-width: 390px) {
   .app .modal.subscription-dialog .subscription-add-actions .button { padding-inline: 6px; font-size: 12px; }
-  .app .subscription-inline-settings > .inline-actions .danger { margin-left: 0; }
 }
 
 .app .modal.connection-editor form[data-validation-error] :is(input, textarea):invalid {

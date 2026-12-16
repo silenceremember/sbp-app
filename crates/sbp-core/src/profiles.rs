@@ -203,7 +203,8 @@ pub fn import(text: &str) -> Result<Vec<Profile>, &'static str> {
     }
     if let Some(encoded) = text.strip_prefix("vpn://") {
         use std::io::Read;
-        let packed = general_purpose::URL_SAFE_NO_PAD.decode(encoded.trim_end_matches('='))
+        let packed = general_purpose::URL_SAFE_NO_PAD
+            .decode(encoded.trim_end_matches('='))
             .map_err(|_| "invalid_profile_link")?;
         let prefix = packed.get(..4).ok_or("invalid_profile_link")?;
         let size = u32::from_be_bytes(prefix.try_into().unwrap()) as usize;
@@ -211,8 +212,10 @@ pub fn import(text: &str) -> Result<Vec<Profile>, &'static str> {
             return Err("invalid_profile_link");
         }
         let mut ini = String::new();
-        flate2::read::ZlibDecoder::new(&packed[4..]).take((size + 1) as u64)
-            .read_to_string(&mut ini).map_err(|_| "invalid_profile_link")?;
+        flate2::read::ZlibDecoder::new(&packed[4..])
+            .take((size + 1) as u64)
+            .read_to_string(&mut ini)
+            .map_err(|_| "invalid_profile_link")?;
         if ini.len() != size || !ini.trim_start().starts_with("[Interface]") {
             return Err("invalid_profile_link");
         }

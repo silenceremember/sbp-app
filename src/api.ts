@@ -1,4 +1,5 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
+import { defaultProfileGroup } from "./profileGroups";
 
 export const demoEnabled =
   import.meta.env.DEV && import.meta.env.VITE_SBP_DEMO === "1";
@@ -82,6 +83,9 @@ export type ZapretStatus = {
   auto_update: boolean;
   auto_vpn: boolean;
   update_error: string | null;
+  rules_changed?: string[];
+  rules_restart?: boolean;
+  rules_error?: string | null;
   strategies: string[];
   latest: string | null;
   active_strategy: string | null;
@@ -254,6 +258,11 @@ const errors: Record<string, string> = {
   zapret_strategy_missing: "В установленной версии Zapret нет этой стратегии. Выберите другую на вкладке «Zapret».",
   zapret_control_failed: "Не удалось переключить маршрут Zapret. Проверьте подключение.",
   zapret_download_failed: "Не удалось загрузить Zapret. Проверьте доступ к GitHub и повторите попытку.",
+  zapret_rules_invalid: "Zapret не может применить правила. Проверьте формат файлов или верните исходные правила.",
+  zapret_rules_unavailable: "Не удалось прочитать правила Zapret. Проверьте доступ к папке правил.",
+  zapret_rules_busy: "Файлы правил Zapret заняты. Завершите редактирование и повторите попытку.",
+  zapret_rules_modified: "Правила Zapret изменились. Проверьте обновления ещё раз.",
+  zapret_rules_backup_failed: "Не удалось сохранить копию правил Zapret. Проверьте место на диске и права на запись.",
   zapret_package_invalid: "Загруженный пакет Zapret не прошёл проверку. Запуск отменён.",
   zapret_start_failed: "Не удалось запустить Zapret. Проверьте права администратора и повторите попытку.",
   zapret_cancelled: "Запуск Zapret отменён.",
@@ -577,7 +586,7 @@ export const protocols = [
 ] as const;
 export const newDraft = (
   protocol: string,
-  group = "Без группы",
+  group = defaultProfileGroup(protocol),
 ): ProfileDraft => ({
   id: null,
   name: "",

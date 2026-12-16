@@ -176,6 +176,7 @@
 .app.android .compact-home .ui-select-popup .ui-select-option { min-height: 38px; }
 .app.android .compact-home .android-connection-modes small { text-align: center; }
 .app.android .compact-home .local-stop-hint { padding: 12px; color: var(--muted); }
+.app.android :is(#profile-drawer, button.profile-strip) { background: var(--bg); }
 .app.android button.profile-strip {
   position: relative;
   flex: none;
@@ -188,22 +189,31 @@
   border: none;
   border-top: 1px solid var(--border);
   border-radius: 0;
-  background: var(--surface);
+  touch-action: pan-x pinch-zoom;
   color: var(--text);
   text-align: left;
   cursor: pointer;
 }
-.app.android .profile-strip::before { content: ""; position: absolute; top: 6px; left: 50%; width: 32px; height: 3px; border-radius: 4px; transform: translateX(-50%); background: var(--border); }
-.app.android button.profile-strip:hover { background: color-mix(in srgb, var(--surface) 75%, var(--hover)); }
-.app.android button.profile-strip[aria-expanded=true] { min-height: 62px; }
-.app .profile-strip > svg { color: var(--muted); flex: none; }
-.app .profile-strip > svg:first-child { color: var(--accent-ink); }
+.app.android .profile-strip::before {
+  content: "";
+  position: absolute;
+  top: 5px;
+  left: 50%;
+  width: 36px;
+  height: 3px;
+  border-radius: 4px;
+  transform: translateX(-50%);
+  background: color-mix(in srgb, var(--muted) 55%, var(--bg));
+}
+.app.android .profile-strip:is(:hover, :focus-visible)::before { background: var(--muted); }
+.app.android .profile-strip:active::before { background: var(--accent-ink); }
+.app .profile-strip > svg { color: var(--accent-ink); flex: none; }
 .app .strip-server { flex: 1; min-width: 0; }
 .app .strip-server :is(small,strong) { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; line-height: 20px; }
 .app .strip-server small { color: var(--muted); font-size: 11px; }
 .app .strip-server strong { font-weight: 600; font-size: 15px; }
 .app .strip-protocol { flex: none; color: var(--accent-ink); font-size: 11px; font-weight: 600; }
-.app .strip-delay { font-variant-numeric: tabular-nums; display: flex; gap: 4px; align-items: center; font-size: 12px; color: var(--muted); }
+.app .strip-delay { font-variant-numeric: tabular-nums; display: flex; gap: 4px; align-items: center; font-size: 12px; color: var(--muted); white-space: nowrap; }
 .app.android .profiles-page:not([hidden]) { animation: reveal-servers .21s cubic-bezier(.15,.7,.2,1); }
 @keyframes reveal-servers { from { transform: translateY(28px); opacity: .35; } }
 @media (max-height: 660px) {

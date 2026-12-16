@@ -422,7 +422,9 @@ mod tests {
         let local = attach(&mut router, &journal, 50100, 13);
         let direct = attach(&mut router, &journal, 50101, 42);
         router.observe("INFO[0001] [13 3ms] outbound/socks[sbpm-youtube-byedpi]: outbound connection to private.example:443");
-        router.observe("INFO[0001] [42 3ms] outbound/socks[proxy]: outbound connection to private.example:443");
+        router.observe(
+            "INFO[0001] [42 3ms] outbound/socks[proxy]: outbound connection to private.example:443",
+        );
         local.answered();
         direct.answered();
         let entries = journal.events(0);

@@ -1,0 +1,21 @@
+.press-feedback {
+  position: fixed;
+  pointer-events: none;
+  user-select: none;
+  overflow: hidden;
+  contain: strict;
+  z-index: 2147483646;
+}
+.press-feedback > span {
+  display: block;
+  position: absolute;
+  border-radius: 50%;
+  background: radial-gradient(closest-side,
+    color-mix(in srgb, currentColor 55%, transparent) 0%,
+    color-mix(in srgb, currentColor 68%, transparent) 74%,
+    currentColor 92%, transparent);
+  pointer-events: none;
+}
+.app :is(button, summary, .ui-switch, .ui-segmented-option, .server-entry) {
+  -webkit-tap-highlight-color: transparent;
+}

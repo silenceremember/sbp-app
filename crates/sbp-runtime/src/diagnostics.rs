@@ -336,7 +336,8 @@ pub(super) struct Readiness(std::sync::Arc<std::sync::atomic::AtomicU16>);
 impl Readiness {
     pub(super) fn note(&self, stream: &tokio::net::TcpStream) {
         if let Ok(addr) = stream.local_addr() {
-            self.0.store(addr.port(), std::sync::atomic::Ordering::Release);
+            self.0
+                .store(addr.port(), std::sync::atomic::Ordering::Release);
         }
     }
 
@@ -357,7 +358,10 @@ impl Readiness {
         };
         source.parse::<u16>() == Ok(port)
             && reason.trim_start() == "proxy/socks: failed to read request > EOF"
-            && self.0.compare_exchange(port, 0, Ordering::AcqRel, Ordering::Relaxed).is_ok()
+            && self
+                .0
+                .compare_exchange(port, 0, Ordering::AcqRel, Ordering::Relaxed)
+                .is_ok()
     }
 }
 pub async fn read_errors<R: tokio::io::AsyncRead + Unpin>(stream: R, engine: String) {
@@ -385,10 +389,7 @@ pub(super) async fn read_engine_errors<R: tokio::io::AsyncRead + Unpin>(
     };
     let mut chunk = [0; 4096];
     let mut line = Vec::new();
-    loop {
-        let Ok(size) = stream.read(&mut chunk).await else {
-            break;
-        };
+    while let Ok(size) = stream.read(&mut chunk).await {
         if size == 0 {
             break;
         }

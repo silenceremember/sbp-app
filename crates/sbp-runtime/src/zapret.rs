@@ -3,8 +3,12 @@
 use crate::{connections::Controller, diagnostics::Details};
 use sbp_core::{route_policy::Compiled, storage::Settings};
 use serde_json::json;
-use std::time::Duration;
+use std::{path::Path, time::Duration};
 use tokio::time::{Instant, sleep};
+
+#[path = "zapret_domains.rs"]
+mod domains;
+pub use domains::{parse_domains, set_rules_dir_provider};
 
 pub const DISCORD_DOMAINS: &[&str] = &[
     "discord.com",
@@ -39,27 +43,66 @@ pub fn external_proxy_active() -> bool {
 /// fallback. A network outage by itself must not trigger an elevation prompt.
 pub async fn direct_failed(discord: bool, youtube: bool) -> bool {
     let Ok(client) = reqwest::Client::builder()
-        .no_proxy().redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(5)).build() else { return false };
-    async fn ok(c:&reqwest::Client, url:&str, status:u16, mime:&str)->bool {
-        c.get(url).send().await.is_ok_and(|r|{
-            r.status().as_u16()==status && (mime.is_empty() || r.headers().get("content-type")
-                .and_then(|v|v.to_str().ok()).and_then(|v|v.split(';').next())==Some(mime))
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(5))
+        .build()
+    else {
+        return false;
+    };
+    async fn ok(c: &reqwest::Client, url: &str, status: u16, mime: &str) -> bool {
+        c.get(url).send().await.is_ok_and(|r| {
+            r.status().as_u16() == status
+                && (mime.is_empty()
+                    || r.headers()
+                        .get("content-type")
+                        .and_then(|v| v.to_str().ok())
+                        .and_then(|v| v.split(';').next())
+                        == Some(mime))
         })
     }
-    let (a,b)=tokio::join!(
-        async {if !discord{return true}
-            let (api,cdn)=tokio::join!(ok(&client,"https://discord.com/api/v10/gateway",200,"application/json"),
-                ok(&client,"https://cdn.discordapp.com/embed/avatars/0.png",200,"image/png")); api&&cdn},
-        async {if !youtube{return true}
-            let (site,cdn)=tokio::join!(ok(&client,"https://www.youtube.com/generate_204",204,""),
-                ok(&client,"https://redirector.googlevideo.com/generate_204",204,""));site&&cdn}
+    let (a, b) = tokio::join!(
+        async {
+            if !discord {
+                return true;
+            }
+            let (api, cdn) = tokio::join!(
+                ok(
+                    &client,
+                    "https://discord.com/api/v10/gateway",
+                    200,
+                    "application/json"
+                ),
+                ok(
+                    &client,
+                    "https://cdn.discordapp.com/embed/avatars/0.png",
+                    200,
+                    "image/png"
+                )
+            );
+            api && cdn
+        },
+        async {
+            if !youtube {
+                return true;
+            }
+            let (site, cdn) = tokio::join!(
+                ok(&client, "https://www.youtube.com/generate_204", 204, ""),
+                ok(
+                    &client,
+                    "https://redirector.googlevideo.com/generate_204",
+                    204,
+                    ""
+                )
+            );
+            site && cdn
+        }
     );
-    !(a&&b) && ok(&client,"https://cp.cloudflare.com/generate_204",204,"").await
+    !(a && b) && ok(&client, "https://cp.cloudflare.com/generate_204", 204, "").await
 }
 
-#[derive(Clone, Copy)]
-enum Service {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Service {
     Discord,
     YouTube,
 }
@@ -72,10 +115,14 @@ impl Service {
         }
     }
 
-    fn domains(self) -> &'static [&'static str] {
-        match self {
-            Self::Discord => DISCORD_DOMAINS,
-            Self::YouTube => YOUTUBE_DOMAINS,
+    fn domains(self, dir: Option<&Path>) -> Result<Vec<String>, &'static str> {
+        let (file, defaults) = match self {
+            Self::Discord => ("Discord.txt", DISCORD_DOMAINS),
+            Self::YouTube => ("YouTube.txt", YOUTUBE_DOMAINS),
+        };
+        match dir {
+            Some(dir) => domains::read(dir, file),
+            None => Ok(defaults.iter().map(|name| (*name).to_owned()).collect()),
         }
     }
 
@@ -111,13 +158,28 @@ fn tags(tun: bool) -> (&'static str, &'static str) {
 }
 
 pub(super) fn append_routes(settings: &Settings, compiled: &mut Compiled) {
+    if services(settings).next().is_some() {
+        append_routes_from(settings, compiled, domains::rules_dir().as_deref());
+    }
+}
+
+fn append_routes_from(settings: &Settings, compiled: &mut Compiled, dir: Option<&Path>) {
     let (profile, direct) = tags(settings.connection_mode == "vpn");
     // User, subscription, LAN and block rules have already been compiled.
     // Never exclude an entire process, a shared CDN prefix or a generic UDP port.
     for service in services(settings) {
+        let domains = match service.domains(dir) {
+            Ok(domains) => domains,
+            Err(error) => {
+                // A missing file must not create a port-only rule or silently
+                // restore an exception the user removed.
+                Details::default().warn(error);
+                continue;
+            }
+        };
         let tag = service.tag();
         compiled.rules.push(json!({
-            "domain_suffix": service.domains(), "port": [80,443],
+            "domain_suffix": domains, "port": [80,443],
             "action": "route", "outbound": tag,
         }));
         compiled.outbounds.push(json!({
@@ -128,6 +190,27 @@ pub(super) fn append_routes(settings: &Settings, compiled: &mut Compiled) {
             "interrupt_exist_connections": matches!(service, Service::YouTube),
         }));
     }
+}
+
+// Keep the exact selector set used to build this connection. The user can
+// edit a file while a Windows consent prompt or connection probe is open.
+pub(super) fn selectors(policy: &Compiled) -> Vec<Service> {
+    [Service::Discord, Service::YouTube]
+        .into_iter()
+        .filter(|s| policy.outbounds.iter().any(|out| out["tag"] == s.tag()))
+        .collect()
+}
+
+pub(super) fn handoff_key(mut key: String, policy: &Compiled) -> String {
+    for rule in &policy.rules {
+        if [Service::Discord, Service::YouTube]
+            .iter()
+            .any(|s| rule["outbound"] == s.tag())
+        {
+            key.push_str(&rule.to_string());
+        }
+    }
+    key
 }
 
 struct Router {
@@ -308,8 +391,12 @@ impl Drop for Watch {
 }
 
 pub(super) fn watch(settings: &Settings, controller: Option<Controller>) -> Option<Watch> {
-    services(settings).next()?;
-    let router = match Router::new(controller?, settings.connection_mode == "vpn") {
+    let controller = controller?;
+    let selected = controller.zapret_services.clone();
+    if selected.is_empty() {
+        return None;
+    }
+    let router = match Router::new(controller, settings.connection_mode == "vpn") {
         Ok(r) => std::sync::Arc::new(r),
         Err(_) => {
             Details::default().warn("zapret_control_failed");
@@ -320,7 +407,8 @@ pub(super) fn watch(settings: &Settings, controller: Option<Controller>) -> Opti
         Details::default().info("zapret_waiting");
     }
     Some(Watch(
-        services(settings)
+        selected
+            .into_iter()
             .map(|service| {
                 let router = router.clone();
                 tokio::spawn(async move { router.track(service).await })

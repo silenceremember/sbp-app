@@ -134,15 +134,14 @@ impl Advanced {
                         return Err("invalid_routing_rule");
                     }
                 }
-                "port" => {
+                "port"
                     if rule
                         .value
                         .parse::<u16>()
                         .map_err(|_| "invalid_routing_rule")?
-                        == 0
-                    {
-                        return Err("invalid_routing_rule");
-                    }
+                        == 0 =>
+                {
+                    return Err("invalid_routing_rule");
                 }
                 _ => {}
             }
@@ -158,15 +157,14 @@ impl Advanced {
                     return Err("invalid_json");
                 }
                 for key in ["outbounds", "endpoints"] {
-                    if let Some(items) = v.get(key) {
-                        if !items.is_array()
+                    if let Some(items) = v.get(key)
+                        && (!items.is_array()
                             || items.as_array().unwrap().iter().any(|v| {
                                 ["proxy", "local", "sbp-upstream"]
                                     .contains(&v["tag"].as_str().unwrap_or(""))
-                            })
-                        {
-                            return Err("reserved_template_tag");
-                        }
+                            }))
+                    {
+                        return Err("reserved_template_tag");
                     }
                 }
             }

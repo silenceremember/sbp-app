@@ -120,6 +120,7 @@ export function engineText(event: EngineEvent) {
   ].filter(Boolean);
   return (
     (source ? source + ": " : "") +
+    (code.startsWith("zapret_") && !errorText(code).includes("Zapret") ? "Zapret. " : "") +
     errorText(code) +
     (details.length ? ` (${details.join(", ")})` : "")
   );

@@ -1,5 +1,5 @@
 import {
-  newDraft,
+  newDraft, defaultNetwork, defaultAdvanced,
   type ProfileDraft,
   type Library,
   type Profile,
@@ -17,6 +17,7 @@ const emptyZapret = (): ZapretStatus => ({
   running: false, available: false, owned: false,
   auto_update: true, auto_vpn: false, update_error: null,
   version: "", latest: null, strategies: [], active_strategy: null,
+  rules_changed: [], rules_restart: false, rules_error: null,
 });
 const disconnected = (): Runtime => ({
   mode: "vpn",
@@ -174,6 +175,13 @@ export class DemoBackend {
   private library = seed();
   private runtime = disconnected();
   private zapret = emptyZapret();
+  editZapretRules(...files: string[]) {
+    this.zapret.rules_changed = files;
+    this.zapret.rules_restart = this.zapret.running && files.some(file =>
+      file === "general-" + this.zapret.active_strategy + ".txt" ||
+      (file === "Discord.txt" && this.zapret.active_discord) ||
+      (file === "YouTube.txt" && this.zapret.active_youtube));
+  }
   private serviceTested = false;
   private transitionAt = 0;
   private trafficAt = Date.now();
@@ -286,6 +294,15 @@ export class DemoBackend {
     args: Record<string, unknown> = {},
   ): Promise<unknown> {
     switch (command) {
+      case "settings_defaults":
+        return {
+          ...seed().settings,
+          connection_mode: "proxy", system_proxy: /Windows/i.test(navigator.userAgent),
+          speed_test_url: "https://speed.cloudflare.com/__down?bytes=10000000",
+          updates: { automatic: true, download_automatically: true, install_on_exit: false },
+          advanced: { ...defaultAdvanced, network: { ...defaultNetwork },
+            bypass_lan: false, block_ads: false, default_route: "proxy" },
+        } satisfies Settings;
       case "initialize":
       case "library":
         return this.view();
@@ -350,11 +367,16 @@ export class DemoBackend {
       case "check_zapret_update":
         this.zapret.latest = "2.0.1";
         return structuredClone(this.zapret);
+      case "repair_zapret_rules":
+        if (!this.zapret.available) throw new Error("zapret_rules_unavailable");
+        if (this.zapret.running) throw new Error("zapret_stop_first");
+        this.zapret = { ...this.zapret, rules_changed: [], rules_restart: false, rules_error: null };
+        return structuredClone(this.zapret);
       case "download_zapret":
         if (this.zapret.running) throw new Error("zapret_stop_first");
         this.zapret = {
           ...this.zapret, available: true, version: this.zapret.latest || "2.0.0",
-          strategies: ["ALT1", "ALT2", "ALT12"],
+          strategies: ["ALT1", "ALT2", "ALT12"], rules_changed: [], rules_restart: false, rules_error: null,
         };
         return structuredClone(this.zapret);
       case "open_zapret_folder":
@@ -366,13 +388,13 @@ export class DemoBackend {
         if (!this.zapret.strategies.includes(String(args.strategy)))
           throw new Error("zapret_strategy_missing");
         this.zapret = {
-          ...this.zapret, running: true, owned: true, active_strategy: String(args.strategy),
+          ...this.zapret, running: true, owned: true, rules_restart: false, active_strategy: String(args.strategy),
           active_discord: !!args.discord, active_youtube: !!args.youtube,
         };
         return structuredClone(this.zapret);
       case "stop_zapret":
         if (this.zapret.owned)
-          this.zapret = { ...this.zapret, running: false, owned: false, active_strategy: null, active_discord: false, active_youtube: false };
+          this.zapret = { ...this.zapret, running: false, owned: false, rules_restart: false, active_strategy: null, active_discord: false, active_youtube: false };
         return structuredClone(this.zapret);
       case "profile_action": {
         const ids = args.ids as string[],
@@ -475,15 +497,14 @@ export class DemoBackend {
       case "get_profile": {
         const p = this.library.profiles.find((p) => p.id === args.id);
         if (!p) throw new Error("profile_not_found");
-        return structuredClone(
-          this.drafts.get(p.id) ?? {
-            ...newDraft(p.protocol, p.group),
-            id: p.id,
-            name: p.name,
-            server: p.server,
-            port: p.port,
-          },
-        );
+        return structuredClone({
+          ...(this.drafts.get(p.id) ?? newDraft(p.protocol, p.group)),
+          id: p.id,
+          name: p.name,
+          group: p.group,
+          server: p.server,
+          port: p.port,
+        });
       }
       case "profile_configuration":
         return {

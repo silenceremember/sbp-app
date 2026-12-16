@@ -321,20 +321,36 @@ pub async fn probe(rule: ServiceRule, port: Option<u16>) -> (String, Option<u64>
 mod tests {
     use super::*;
     #[tokio::test]
-    #[ignore="Contacts public HTTPS endpoints without a proxy or cookies"]
+    #[ignore = "Contacts public HTTPS endpoints without a proxy or cookies"]
     async fn live_probe_diagnostics() {
         let mut jobs = tokio::task::JoinSet::new();
-        for id in ["telegram","discord","youtube","chatgpt","instagram","spotify"] {
-            jobs.spawn(probe(ServiceRule{id:id.into(),mode:"auto".into(),..Default::default()},None));
+        for id in [
+            "telegram",
+            "discord",
+            "youtube",
+            "chatgpt",
+            "instagram",
+            "spotify",
+        ] {
+            jobs.spawn(probe(
+                ServiceRule {
+                    id: id.into(),
+                    mode: "auto".into(),
+                    ..Default::default()
+                },
+                None,
+            ));
         }
-        let mut replies=0;
-        while let Some(result)=jobs.join_next().await {
-            let (id,latency,decision)=result.unwrap();
+        let mut replies = 0;
+        while let Some(result) = jobs.join_next().await {
+            let (id, latency, decision) = result.unwrap();
             println!("{id} {latency:?} {decision}");
-            assert_eq!(decision,if latency.is_some(){"direct"}else{"proxy"});
-            if latency.is_some(){replies+=1}
+            assert_eq!(decision, if latency.is_some() { "direct" } else { "proxy" });
+            if latency.is_some() {
+                replies += 1
+            }
         }
-        assert!(replies>0,"No endpoint responded, check connectivity");
+        assert!(replies > 0, "No endpoint responded, check connectivity");
     }
     #[test]
     fn no_flapping() {

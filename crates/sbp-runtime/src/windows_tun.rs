@@ -47,15 +47,21 @@ pub fn peer_ips<'a>(
                     }
                 }
             }
-        } else if protocol != "custom" && !protocol.starts_with("bypass-") {
-            if let Ok(ip) = server.trim_matches(['[', ']']).parse::<std::net::IpAddr>() {
-                ips.insert(ip);
-            }
+        } else if protocol != "custom"
+            && !protocol.starts_with("bypass-")
+            && let Ok(ip) = server.trim_matches(['[', ']']).parse::<std::net::IpAddr>()
+        {
+            ips.insert(ip);
         }
     }
     let mut ips = std::collections::BTreeSet::new();
     for profile in profiles {
-        collect(&profile.protocol, &profile.server, &profile.config, &mut ips);
+        collect(
+            &profile.protocol,
+            &profile.server,
+            &profile.config,
+            &mut ips,
+        );
     }
     ips.into_iter().collect()
 }
@@ -175,7 +181,7 @@ pub async fn wait_for_exit(control: &Control) -> &'static str {
 pub async fn start(
     root: &Path,
     settings: &sbp_core::storage::Settings,
-    targets: &std::collections::BTreeMap<String, serde_json::Value>,
+    compiled: &sbp_core::route_policy::Compiled,
     controller: &crate::connections::Controller,
 ) -> Result<Control, &'static str> {
     let executable = root.join("sbp-tun.exe");
@@ -213,7 +219,8 @@ pub async fn start(
     if result <= 32 {
         return Err("vpn_elevation_denied");
     }
-    let session = tokio::time::timeout(Duration::from_secs(120), async {
+
+    tokio::time::timeout(Duration::from_secs(120), async {
         loop {
             let (stream, _) = listener.accept().await.map_err(|_| "vpn_control_failed")?;
             let mut reader = BufReader::new(stream);
@@ -230,7 +237,6 @@ pub async fn start(
             if hello["nonce"].as_str() != Some(&nonce) {
                 continue;
             }
-            let compiled=super::windows_policy(settings,targets)?;
             let configuration=serde_json::json!({
                 "port":settings.proxy_port,"routing_mode":settings.advanced.routing_mode,"rules":[],
                 "dns":settings.dns,"dns_mode":settings.advanced.dns_mode,"dns_strategy":settings.advanced.dns_strategy,
@@ -263,8 +269,7 @@ pub async fn start(
         }
     })
     .await
-    .map_err(|_| "vpn_start_timeout")?;
-    session
+    .map_err(|_| "vpn_start_timeout")?
 }
 
 #[cfg(test)]
@@ -292,17 +297,24 @@ mod tests {
             {"protocol":"amneziawg","server":"192.0.2.1"},
             {"protocol":"vless","server":"192.0.2.2"}
         ]});
-        assert_eq!(peer_ips([&p, &p].into_iter()), vec![std::net::IpAddr::from([192,0,2,1])]);
+        assert_eq!(
+            peer_ips([&p, &p].into_iter()),
+            vec![std::net::IpAddr::from([192, 0, 2, 1])]
+        );
         p.protocol = "policy".into();
         assert_eq!(peer_ips([&p].into_iter()).len(), 2);
     }
 
     #[tokio::test]
     async fn peer_switch_is_acknowledged_and_can_clear_the_last_route() {
-        let (mut control, mut helper) = pair(serde_json::json!({"ready":true, "peer_routes":true})).await;
+        let (mut control, mut helper) =
+            pair(serde_json::json!({"ready":true, "peer_routes":true})).await;
         let task = tokio::spawn(async move {
             let mut line = String::new();
-            BufReader::new(&mut helper).read_line(&mut line).await.unwrap();
+            BufReader::new(&mut helper)
+                .read_line(&mut line)
+                .await
+                .unwrap();
             assert_eq!(line, "{\"peers\":[]}\n");
             helper.write_all(b"{\"peer_routes\":true}\n").await.unwrap();
         });
@@ -314,7 +326,7 @@ mod tests {
     async fn fresh_start_waits_for_the_previous_helper_to_finish() {
         let (control, mut helper) = pair(serde_json::json!({"ready":true})).await;
         let close = tokio::spawn(control.stop());
-        assert_eq!(helper.read(&mut [0]).await.unwrap(),0);
+        assert_eq!(helper.read(&mut [0]).await.unwrap(), 0);
         assert!(!close.is_finished());
         drop(helper);
         assert!(close.await.unwrap().is_ok());

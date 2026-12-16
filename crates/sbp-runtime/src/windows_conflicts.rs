@@ -214,7 +214,7 @@ fn active_tunnel_service() -> bool {
             // Only inspect the prefix. The suffix may be a profile name.
             let ptr = entry.lpServiceName;
             let offset = (ptr as usize).wrapping_sub(buf.as_ptr() as usize);
-            if offset >= SIZE || offset % 2 != 0 {
+            if offset >= SIZE || !offset.is_multiple_of(2) {
                 return false;
             }
             tunnel_service(&wide(std::slice::from_raw_parts(

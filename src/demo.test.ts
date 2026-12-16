@@ -88,6 +88,25 @@ test("Zapret download, update and strategy changes never start the demo process 
   expect(await demo.call("start_zapret", { ...options, strategy: "ALT2" })).toMatchObject({ active_strategy: "ALT2" });
 });
 
+test("Zapret rule changes survive checks and restarts until explicit repair", async () => {
+  const demo = new DemoBackend();
+  const options = { discord: true, youtube: false, strategy: "ALT12" };
+  await demo.call("download_zapret");
+  await demo.call("start_zapret", options);
+  demo.editZapretRules("YouTube.txt");
+  expect(await demo.call("zapret_status")).toMatchObject({ rules_restart: false });
+  demo.editZapretRules("Discord.txt", "general-ALT12.txt");
+  const changed = { rules_changed: ["Discord.txt", "general-ALT12.txt"] };
+  expect(await demo.call("check_zapret_update")).toMatchObject({ ...changed, rules_restart: true });
+  await expect(demo.call("repair_zapret_rules")).rejects.toThrow("zapret_stop_first");
+  await demo.call("stop_zapret");
+  expect(await demo.call("start_zapret", options)).toMatchObject({ ...changed, rules_restart: false });
+  await demo.call("stop_zapret");
+  expect(await demo.call("repair_zapret_rules")).toMatchObject({
+    rules_changed: [], rules_restart: false, version: "2.0.0", latest: "2.0.1",
+  });
+});
+
 test("production cannot enable the demo backend using the environment flag", async () => {
   vi.stubEnv("DEV", false);
   vi.stubEnv("VITE_SBP_DEMO", "1");

@@ -2,21 +2,26 @@ import "./ux-settings.css";
 import { ProxyPortField } from "./ProxyPortField";
 import { ToggleSwitch } from "./ToggleSwitch";
 import { connectionMode } from "./connectionModes";
-import { SettingHint, SettingLabel } from "./SettingHint";
+import { SettingLabel, useSettingsHelp } from "./SettingHint";
 import { RoutingRules } from "./RoutingRules";
 import { ZapretSettings } from "./ZapretSettings";
 import { NetworkControls } from "./NetworkControls";
 import { ServerSelect } from "./ServerSelect";
 import { Updates } from "./Updates";
 import { SettingsTabs } from "./SettingsTabs";
+import { resetSettingsSection } from "./settingsReset";
+import { settingsChanged } from "./settingsChanges";
+import { useZapret } from "./ZapretStatus";
 import {
+  useEffect,
+  useMemo,
   useLayoutEffect,
   useRef,
   useState,
   type Dispatch,
   type SetStateAction,
 } from "react";
-import { Search, X, SlidersHorizontal, Network, Globe, Archive, Boxes, CircleCheck, FolderOpen, Gauge, RotateCcw, ShieldCheck, RefreshCw, FileJson, Undo2, TriangleAlert } from "lucide-react";
+import { ListFilter, X, SlidersHorizontal, Network, Globe, Archive, Boxes, CircleCheck, FolderOpen, Gauge, RotateCcw, ShieldCheck, RefreshCw, FileJson, Undo2, TriangleAlert } from "lucide-react";
 import {
   call,
   defaultAdvanced,
@@ -29,6 +34,7 @@ import {
 } from "./api";
 type Props = {
   compact?: boolean;
+  automaticMode?: "system" | "vpn";
   servicesOnly?: boolean;
   tab: string;
   setTab: (id: string) => void;
@@ -43,6 +49,7 @@ type Props = {
 };
 export function SettingsPanel({
   compact = false,
+  automaticMode = "system",
   servicesOnly = false,
   tab,
   setTab,
@@ -71,6 +78,7 @@ export function SettingsPanel({
     [appQuery, setAppQuery] = useState("");
   const input = useRef<HTMLInputElement>(null);
   const panel = useRef<HTMLElement>(null);
+  const { help, activate } = useSettingsHelp(panel, tab);
   const trigger = useRef<HTMLButtonElement>(null);
   const [finding, setFinding] = useState(false);
   const [selected, setSelected] = useState<SearchHit | null>(null);
@@ -79,6 +87,38 @@ export function SettingsPanel({
   const change = (patch: Partial<AdvancedSettings>) =>
     set({ ...draft, advanced: { ...advanced, ...patch } });
   const windows = /Windows/i.test(navigator.userAgent);
+  const [factory, setFactory] = useState<Settings | null>(null);
+  const { resetPreferences, preferencesChanged } = useZapret();
+  useEffect(() => {
+    let mounted = true;
+    call<Settings>("settings_defaults").then(
+      value => { if (mounted) setFactory(value); },
+      () => { if (mounted) setNotice("Не удалось получить заводские настройки."); },
+    );
+    return () => { mounted = false; };
+  }, []);
+  const resetDraft = useMemo(
+    () => factory && resetSettingsSection(draft, tab, factory, isAndroid ? null : automaticMode),
+    [factory, draft, tab, automaticMode],
+  );
+  const changed = useMemo(() => resetDraft && settingsChanged(draft, resetDraft),
+    [resetDraft, draft]) || (tab === "zapret" && preferencesChanged);
+  const reset = resetDraft && (
+    <button
+      type="button"
+      className="settings-reset"
+      aria-label="Сбросить раздел"
+      disabled={busy || !changed}
+      onClick={() => {
+        if (tab === "zapret") resetPreferences();
+        set(resetDraft);
+      }}
+    >
+      <RotateCcw size={14} aria-hidden="true" />
+      Сбросить раздел
+    </button>
+  );
+  const narrow = isAndroid || compact;
   const splitSections = compact && windows && !isAndroid;
   const services = splitSections && servicesOnly;
   const sections = isAndroid ? [
@@ -164,9 +204,12 @@ export function SettingsPanel({
     <section
       ref={panel}
       className="settings-page advanced-settings ui-compact-form"
+      onFocusCapture={activate}
+      onClickCapture={activate}
     >
       <SettingsTabs
-        grid={isAndroid || compact}
+        grid={narrow}
+        reset={reset}
         finder={
           <button
             ref={trigger}
@@ -177,7 +220,7 @@ export function SettingsPanel({
             aria-keyshortcuts="Control+F"
             onClick={() => setFinding(!finding)}
           >
-            <Search size={14} aria-hidden="true" />
+            <ListFilter size={14} aria-hidden="true" />
             <span>Найти</span>
           </button>
         }
@@ -210,6 +253,7 @@ export function SettingsPanel({
       {tab === "updates" ? (
         <Updates
           embedded
+          reset={narrow && reset}
           library={{ ...library, settings: draft }}
           onPreferencesChange={(updates) => set({ ...draft, updates })}
           accept={accept}
@@ -236,7 +280,7 @@ export function SettingsPanel({
             <div className="settings-section settings-general">
               <h2 className="settings-title"><SlidersHorizontal size={14} /> Приложение</h2>
               {!isAndroid && <label className="setting-row">
-                <SettingLabel hint="После сохранения укажите адрес прокси в нужных приложениях. SBP примет подключения по HTTP и SOCKS5. Режимы VPN и системного прокси будут недоступны.">
+                <SettingLabel hint="Задайте прокси в каждом приложении. VPN и системный прокси будут недоступны.">
                   Локальный прокси вручную
                 </SettingLabel>
                 <ToggleSwitch
@@ -254,6 +298,7 @@ export function SettingsPanel({
               <label className="setting-row">
                 <SettingLabel>Тема</SettingLabel>
                 <ServerSelect
+                  aria-label="Тема"
                   value={draft.theme}
                   onChange={(e) => set({ ...draft, theme: e.target.value })}
                 >
@@ -264,7 +309,7 @@ export function SettingsPanel({
               </label>
               <h2 className="settings-title"><Gauge size={14} /> Проверка соединения</h2>
               <label className="setting-row">
-                <SettingLabel hint="После подключения SBP проверит, отвечает ли этот адрес через выбранный профиль.">Адрес проверки подключения</SettingLabel>
+                <SettingLabel hint="SBP проверит, отвечает ли этот адрес по HTTPS через выбранный профиль.">Адрес проверки подключения</SettingLabel>
                 <input
                   type="url"
                   aria-label="Адрес проверки подключения"
@@ -275,7 +320,7 @@ export function SettingsPanel({
               </label>
               <label className="setting-row">
                 <SettingLabel
-                  hint={`До ${network.speed_test_mib} МиБ на профиль.`}
+                  hint={`С этого адреса SBP скачает до ${network.speed_test_mib} МиБ для каждого профиля.`}
                 >
                   Адрес теста скорости
                 </SettingLabel>
@@ -320,16 +365,17 @@ export function SettingsPanel({
                 />
               </label>
               <label className="setting-row">
-                <SettingLabel hint="Используется список GeoSite category-ads-all.">
+                <SettingLabel hint="Блокировать соединения с рекламными доменами из списка GeoSite category-ads-all.">
                   Блокировать рекламу
                 </SettingLabel>
                 <ToggleSwitch
+                  aria-label="Блокировать рекламу"
                   checked={!!advanced.block_ads}
                   onChange={(e) => change({ block_ads: e.target.checked })}
                 />
               </label>
               <label className="setting-row">
-                <SettingLabel hint="Действует, если запрос не подходит ни под одно правило.">Маршрут по умолчанию</SettingLabel>
+                <SettingLabel hint="Используется, если не подошло ни одно правило.">Маршрут по умолчанию</SettingLabel>
                 <ServerSelect
                   aria-label="Маршрут по умолчанию"
                   value={advanced.default_route || "proxy"}
@@ -352,7 +398,7 @@ export function SettingsPanel({
                 heading={
                   <SettingLabel hint={isAndroid
                     ? "Первое совпадение определяет маршрут. Личные правила действуют раньше правил подписки. Выбрать приложения для VPN можно на вкладке «Приложения» в разделе «Сервисы»."
-                    : "Первое совпадение определяет маршрут. Правила приложений действуют в режиме VPN устройства. Личные исключения применяются раньше правил подписки и готовых настроек. GeoSite и GeoIP обновляются раз в сутки при работающем движке."}>
+                    : "Срабатывает первое подходящее правило. Личные правила важнее правил подписки. Для выбора приложений включите «VPN устройства»."}>
                     Личные правила
                   </SettingLabel>
                 }
@@ -389,6 +435,7 @@ export function SettingsPanel({
               <label className="setting-row">
                 <SettingLabel>Разрешение имён</SettingLabel>
                 <ServerSelect
+                  aria-label="Разрешение имён"
                   value={advanced.dns_mode}
                   onChange={(e) => change({ dns_mode: e.target.value })}
                 >
@@ -400,7 +447,7 @@ export function SettingsPanel({
                 </ServerSelect>
               </label>
               <label className="setting-row">
-                <SettingLabel hint="Введите IP-адреса через запятую. Используется первый адрес, а Xray получает весь список.">
+                <SettingLabel hint="Введите IP-адреса через запятую. Xray берёт весь список, остальные движки только первый адрес.">
                   DNS-серверы
                 </SettingLabel>
                 <input
@@ -416,7 +463,7 @@ export function SettingsPanel({
                 />
               </label>
               <label className="setting-row">
-                <SettingLabel hint="Приоритет оставляет запасной вариант. Режим «Только» ограничивает ответы выбранной версией IP.">Версия IP</SettingLabel>
+                <SettingLabel hint="«Предпочитать» разрешает вторую версию IP, если адрес нужного типа недоступен.">Версия IP</SettingLabel>
                 <ServerSelect
                   aria-label="Версия IP"
                   value={advanced.dns_strategy}
@@ -441,7 +488,7 @@ export function SettingsPanel({
           {tab === "templates" && (
             <div className="settings-section">
               <label>
-                <SettingLabel hint="Шаблон дополняет обычные профили выбранного движка. Входящие порты принадлежат приложению; исходящие подключения из шаблона добавляются к профилю. Теги proxy, local и sbp-upstream зарезервированы. Custom config использует собственный JSON.">
+                <SettingLabel hint="Дополняет обычные профили Xray. Вставьте JSON с исходящими подключениями. Входящие порты задаёт SBP. Теги proxy, local и sbp-upstream зарезервированы.">
                   Шаблон Xray
                 </SettingLabel>
                 <textarea
@@ -454,7 +501,7 @@ export function SettingsPanel({
                 />
               </label>
               <label>
-                <SettingLabel hint="Шаблон дополняет обычные профили выбранного движка. Входящие порты принадлежат приложению; исходящие подключения из шаблона добавляются к профилю. Теги proxy, local и sbp-upstream зарезервированы. Custom config использует собственный JSON.">
+                <SettingLabel hint="Добавляет исходящие подключения и конечные точки к профилям sing-box. Вставьте JSON без зарезервированных тегов proxy, local и sbp-upstream.">
                   Шаблон sing-box
                 </SettingLabel>
                 <textarea
@@ -471,7 +518,7 @@ export function SettingsPanel({
           {tab === "hotkeys" && (
             <div className="settings-section">
               <label className="setting-row">
-                <SettingLabel hint="Сочетание подключает и отключает выбранный профиль даже вне окна SBP App. Пустое поле отключает сочетание.">
+                <SettingLabel hint="Переключает подключение из любого приложения. Пустое поле отключает сочетание.">
                   Подключение
                 </SettingLabel>
                 <input
@@ -482,7 +529,7 @@ export function SettingsPanel({
                 />
               </label>
               <label className="setting-row">
-                <SettingLabel hint="Открывает SBP App поверх других окон. Оставьте поле пустым, чтобы отключить сочетание.">
+                <SettingLabel hint="Показывает окно SBP App, даже если оно свёрнуто в трей.">
                   Показать SBP App
                 </SettingLabel>
                 <input
@@ -497,35 +544,37 @@ export function SettingsPanel({
           {tab === "backup" && (
             <div className="settings-section">
               <div className="toolbar settings-actions">
-                <span className="settings-action">
-                  <button
-                    type="button"
-                    className="button secondary"
-                    disabled={busy}
-                    onClick={() =>
-                      void task(async () => {
-                        if (await call<boolean>("export_backup"))
-                          setNotice("Резервная копия сохранена.");
-                      })
-                    }
-                  >
-                    <Archive size={14} />
-                    Создать резервную копию
-                  </button>
-                  <SettingHint>
-                    Копия содержит профили, ключи доступа, подписки и настройки.
-                    Сохраните файл в защищённом месте.
-                  </SettingHint>
-                </span>
-                <button
-                  type="button"
-                  className="button secondary"
-                  disabled={busy}
-                  onClick={() => input.current?.click()}
-                >
-                  <FolderOpen size={14} />
-                  Выбрать копию для восстановления
-                </button>
+                <div className="settings-action">
+                  <SettingLabel hint="В файл попадут профили, ключи доступа, подписки и настройки. Храните его в защищённом месте.">
+                    <button
+                      type="button"
+                      className="button secondary"
+                      disabled={busy}
+                      onClick={() =>
+                        void task(async () => {
+                          if (await call<boolean>("export_backup"))
+                            setNotice("Резервная копия сохранена.");
+                        })
+                      }
+                    >
+                      <Archive size={14} />
+                      Создать резервную копию
+                    </button>
+                  </SettingLabel>
+                </div>
+                <div className="settings-action">
+                  <SettingLabel hint="Сначала проверьте число профилей и подписок. Данные на устройстве изменятся только после вашего подтверждения.">
+                    <button
+                      type="button"
+                      className="button secondary"
+                      disabled={busy}
+                      onClick={() => input.current?.click()}
+                    >
+                      <FolderOpen size={14} />
+                      Выбрать копию для восстановления
+                    </button>
+                  </SettingLabel>
+                </div>
               </div>
               <input
                 hidden
@@ -615,53 +664,65 @@ export function SettingsPanel({
           {tab === "system" && (
             <div className="settings-section">
               <div className="toolbar settings-actions">
-                <button
-                  type="button"
-                  className="button secondary"
-                  disabled={busy}
-                  onClick={() =>
-                    void task(async () => {
-                      await call("clear_statistics");
-                      setNotice("Счётчики текущего подключения обнулены.");
-                    })
-                  }
-                >
-                  <RotateCcw size={14} />
-                  Сбросить статистику
-                </button>
-                <button
-                  type="button"
-                  className="button secondary"
-                  disabled={busy}
-                  onClick={() =>
-                    void task(async () => {
-                      await call("open_storage");
-                    })
-                  }
-                >
-                  <FolderOpen size={14} />
-                  Папка данных
-                </button>
-                <button
-                  type="button"
-                  className="button secondary"
-                  disabled={busy}
-                  onClick={() =>
-                    void task(async () => {
-                      await call("restart_as_admin");
-                    })
-                  }
-                >
-                  <ShieldCheck size={14} />
-                  Перезапустить от администратора
-                </button>
+                <div className="settings-action">
+                  <SettingLabel hint="Обнуляет счётчики текущего подключения на этом устройстве. Лимит подписки на сервере не изменится.">
+                    <button
+                      type="button"
+                      className="button secondary"
+                      disabled={busy}
+                      onClick={() =>
+                        void task(async () => {
+                          await call("clear_statistics");
+                          setNotice("Счётчики текущего подключения обнулены.");
+                        })
+                      }
+                    >
+                      <RotateCcw size={14} />
+                      Сбросить статистику
+                    </button>
+                  </SettingLabel>
+                </div>
+                <div className="settings-action">
+                  <SettingLabel hint="Открывает в Проводнике каталог, где SBP App хранит данные приложения.">
+                    <button
+                      type="button"
+                      className="button secondary"
+                      disabled={busy}
+                      onClick={() =>
+                        void task(async () => {
+                          await call("open_storage");
+                        })
+                      }
+                    >
+                      <FolderOpen size={14} />
+                      Папка данных
+                    </button>
+                  </SettingLabel>
+                </div>
+                <div className="settings-action">
+                  <SettingLabel hint="Windows запросит подтверждение. Текущее подключение прервётся при перезапуске приложения.">
+                    <button
+                      type="button"
+                      className="button secondary"
+                      disabled={busy}
+                      onClick={() =>
+                        void task(async () => {
+                          await call("restart_as_admin");
+                        })
+                      }
+                    >
+                      <ShieldCheck size={14} />
+                      Перезапустить от администратора
+                    </button>
+                  </SettingLabel>
+                </div>
               </div>
-              <h2 className="settings-title">
+              <div className="settings-action uwp-heading">
                 <Boxes size={14} />
-                <SettingLabel hint="Разрешите UWP Loopback, чтобы приложения Microsoft Store могли использовать локальный прокси. Windows запросит подтверждение.">
+                <SettingLabel hint="Разрешите выбранным приложениям использовать локальный прокси. Windows запросит подтверждение.">
                   Приложения Microsoft Store
                 </SettingLabel>
-              </h2>
+              </div>
 
               <div className="toolbar uwp-tools">
                 <input
@@ -724,7 +785,14 @@ export function SettingsPanel({
               </div>
             </div>
           )}
+          {narrow && reset}
         </form>
+      )}
+      {help && !narrow && (
+        <aside className="settings-help-panel" aria-label="Описание настройки" aria-live="polite">
+          <h2>{help.name}</h2>
+          <p>{help.text}</p>
+        </aside>
       )}
     </section>
   );
@@ -806,7 +874,7 @@ function searchIndex(tabs: string[][], lan: boolean, windows: boolean): SearchHi
       ["Сервисы", "discord дискорд youtube ютуб"],
       ["Включать VPN при сбое", "резерв"],
       ["Стратегия", "запрет"],
-      ["Правила", "папка"],
+      ["Правила", "запрет папка файлы домены починить восстановить"],
     ],
   };
   return tabs.flatMap(([tab, section]) =>
@@ -892,7 +960,7 @@ function SettingsSearch({ tabs, lan, windows, choose, close }: {
       }}
     >
       <div className="settings-find-bar">
-        <Search size={15} aria-hidden="true" />
+        <ListFilter size={15} aria-hidden="true" />
         <input
           autoFocus
           role="combobox"

@@ -3,14 +3,14 @@ pub mod connections;
 pub mod diagnostics;
 mod profile_tests;
 pub use profile_tests::TestResult;
-mod proxy;
-mod routing;
-#[cfg(any(test,target_os="android"))]
-pub mod mobile_services;
-pub mod subscriptions;
-mod traffic;
 #[cfg(test)]
 mod composed_loopback;
+#[cfg(any(test, target_os = "android"))]
+pub mod mobile_services;
+mod proxy;
+mod routing;
+pub mod subscriptions;
+mod traffic;
 #[cfg(test)]
 mod traffic_live;
 pub use traffic::TrafficEvent;
@@ -19,9 +19,9 @@ mod system_proxy;
 #[cfg(windows)]
 pub use system_proxy::exclusions as windows_proxy_exclusions;
 #[cfg(windows)]
-mod windows_job;
-#[cfg(windows)]
 mod windows_conflicts;
+#[cfg(windows)]
+mod windows_job;
 #[cfg(windows)]
 mod windows_tun;
 #[cfg(windows)]
@@ -29,7 +29,7 @@ pub mod zapret;
 pub fn system_proxy_guardian() -> bool {
     #[cfg(windows)]
     {
-        return system_proxy::guardian();
+        system_proxy::guardian()
     }
     #[cfg(not(windows))]
     {
@@ -156,10 +156,10 @@ impl Session {
             Details::default().warn(error);
         }
         #[cfg(windows)]
-        if let Some(proxy) = self.os_proxy.take() {
-            if let Err(error) = proxy.stop().await {
-                Details::default().warn(error);
-            }
+        if let Some(proxy) = self.os_proxy.take()
+            && let Err(error) = proxy.stop().await
+        {
+            Details::default().warn(error);
         }
     }
 }
@@ -249,7 +249,7 @@ async fn reserve_proxy(
     match bind_proxy(port).await {
         Ok(listener) => return Ok(Some(listener)),
         Err(e)
-            if cfg!(any(windows,target_os="android"))
+            if cfg!(any(windows, target_os = "android"))
                 && (settings.connection_mode == "vpn" || settings.system_proxy)
                 && matches!(
                     e.kind(),
@@ -276,10 +276,12 @@ fn session_targets(
     mut targets: Vec<Profile>,
 ) -> Result<Vec<Profile>, &'static str> {
     let mut required = HashSet::new();
-    #[cfg(any(test,target_os="android"))]
-    if settings.advanced.routing_mode=="rules" {
+    #[cfg(any(test, target_os = "android"))]
+    if settings.advanced.routing_mode == "rules" {
         for r in &settings.advanced.services.rules {
-            if r.mode=="profile"{required.insert(r.target.as_str());}
+            if r.mode == "profile" {
+                required.insert(r.target.as_str());
+            }
         }
     }
     for rule in &mut settings.advanced.rules {
@@ -320,16 +322,16 @@ impl Runtime {
         let mut status = self.status.read().await.clone();
         status.sent = self.counters.sent.load(Ordering::Relaxed);
         status.received = self.counters.received.load(Ordering::Relaxed);
-        if let Ok(session) = self.operation.try_lock() {
-            if let Some(session) = session.as_ref() {
-                for target in &session.targets {
-                    let state = target.status.read().await;
-                    status.route_targets.push(RouteStatus {
-                        profile_id: state.profile_id.clone(),
-                        state: state.state.clone(),
-                        error: state.error.clone(),
-                    });
-                }
+        if let Ok(session) = self.operation.try_lock()
+            && let Some(session) = session.as_ref()
+        {
+            for target in &session.targets {
+                let state = target.status.read().await;
+                status.route_targets.push(RouteStatus {
+                    profile_id: state.profile_id.clone(),
+                    state: state.state.clone(),
+                    error: state.error.clone(),
+                });
             }
         }
         status
@@ -380,8 +382,8 @@ impl Runtime {
             None => Ok(Vec::new()),
         }
     }
-    #[cfg(any(test,target_os="android"))]
-    pub async fn service_controller(&self)->Option<connections::Controller>{
+    #[cfg(any(test, target_os = "android"))]
+    pub async fn service_controller(&self) -> Option<connections::Controller> {
         self.monitor.read().await.clone()
     }
     pub async fn close_connection(&self, id: &str) -> Result<(), &'static str> {
@@ -401,6 +403,19 @@ impl Runtime {
         *self.monitor.write().await = None;
         *self.status.write().await = Status::default();
     }
+
+    /// An explicit proxy restart has no waiting UI command to report an error
+    /// that occurred before the connection worker could publish its own status.
+    #[cfg(windows)]
+    pub async fn report_resume_failure(&self, profile_id: String, code: String) {
+        let mut status = self.status.write().await;
+        if status.state == "disconnected" {
+            status.state = "failed".into();
+            status.profile_id = Some(profile_id);
+            status.error = Some(code);
+        }
+    }
+
     /// Syntax validation by the packaged engines, without opening a tunnel.
     pub async fn validate(
         &self,
@@ -515,7 +530,8 @@ impl Runtime {
         settings: Settings,
         targets: Vec<Profile>,
     ) -> Result<(), &'static str> {
-        self.connect_inner(profiles, settings, targets, None, true).await
+        self.connect_inner(profiles, settings, targets, None, true)
+            .await
     }
 
     async fn connect_inner(
@@ -527,10 +543,10 @@ impl Runtime {
         _primary: bool,
     ) -> Result<(), &'static str> {
         settings.validate()?;
-        #[cfg(any(test,target_os="android"))]
+        #[cfg(any(test, target_os = "android"))]
         for r in &mut settings.advanced.services.rules {
-            if r.mode=="profile" && profiles.iter().any(|p|p.id==r.target) {
-                r.mode="proxy".into();
+            if r.mode == "profile" && profiles.iter().any(|p| p.id == r.target) {
+                r.mode = "proxy".into();
                 r.target.clear();
             }
         }
@@ -561,7 +577,7 @@ impl Runtime {
             isolated.proxy_port = port;
             isolated.advanced.rules.clear();
             isolated.advanced.zapret = Default::default();
-            isolated.advanced.services=Default::default();
+            isolated.advanced.services = Default::default();
             isolated.advanced.routing_mode = "rules".into();
             isolated.advanced.default_route = "proxy".into();
             isolated.advanced.bypass_lan = false;
@@ -600,6 +616,15 @@ impl Runtime {
         let mut inherited_vpn = None;
         let mut inherited_monitor = None;
         let vpn_settings = vpn_settings_key(&settings);
+        // Build once before replacing the current connection. The handoff
+        // decision, controller and TUN helper must all see the same rule files.
+        #[cfg(windows)]
+        let (vpn_settings, mut tun_policy) = if settings.connection_mode == "vpn" {
+            let policy = windows_policy(&settings, &target_outputs)?;
+            (zapret::handoff_key(vpn_settings, &policy), Some(policy))
+        } else {
+            (vpn_settings, None)
+        };
         if let Some(mut previous) = session.take() {
             if target_outputs.is_empty()
                 && previous.targets.is_empty()
@@ -639,15 +664,10 @@ impl Runtime {
         let (endpoint, receiver) = watch::channel(None);
         let root = self.root.read().await.clone();
         #[cfg(windows)]
-        let tun_monitor = if settings.connection_mode == "vpn" {
+        let tun_monitor = if let Some(policy) = &mut tun_policy {
             match inherited_monitor {
                 Some(c) => Some(c),
-                None => Some(
-                    connections::Controller::reserve(
-                        windows_policy(&settings, &target_outputs)?.labels,
-                    )
-                    .await?,
-                ),
+                None => Some(connections::Controller::for_policy(policy).await?),
             }
         } else {
             None
@@ -655,7 +675,7 @@ impl Runtime {
         #[cfg(not(windows))]
         let tun_monitor = inherited_monitor;
         #[cfg(windows)]
-        let mut vpn = if settings.connection_mode == "vpn" {
+        let mut vpn = if let Some(policy) = &tun_policy {
             match inherited_vpn {
                 Some(mut control) => {
                     // The previous worker and its SOCKS UDP relay have stopped.
@@ -667,13 +687,8 @@ impl Runtime {
                     Some(control)
                 }
                 None => Some(Arc::new(
-                    windows_tun::start(
-                        &root,
-                        &settings,
-                        &target_outputs,
-                        tun_monitor.as_ref().unwrap(),
-                    )
-                    .await?,
+                    windows_tun::start(&root, &settings, policy, tun_monitor.as_ref().unwrap())
+                        .await?,
                 )),
             }
         } else {
@@ -702,8 +717,14 @@ impl Runtime {
         let bootstrap = vpn.as_ref().and_then(|v| v.bootstrap.clone()).or(bootstrap);
         for (runtime, target, isolated, reserved) in pending_targets {
             drop(reserved);
-            Box::pin(runtime.connect_inner(vec![target], isolated, Vec::new(), bootstrap.clone(), false))
-                .await?;
+            Box::pin(runtime.connect_inner(
+                vec![target],
+                isolated,
+                Vec::new(),
+                bootstrap.clone(),
+                false,
+            ))
+            .await?;
             target_sessions.push(runtime);
         }
         let traffic = (routing::needed(&settings) && settings.advanced.network.log_level != "none")
@@ -809,8 +830,8 @@ impl Runtime {
 }
 
 struct EngineSession {
-    #[cfg(target_os="android")]
-    _local_proxy:Option<Child>,
+    #[cfg(target_os = "android")]
+    _local_proxy: Option<Child>,
     controller: Option<connections::Controller>,
     registry: Option<traffic::Registry>,
     #[cfg(windows)]
@@ -1112,13 +1133,13 @@ async fn connection_loop(
                             tokio::time::sleep(Duration::from_millis(100)).await;
                         }
                     }
-                    #[cfg(target_os="android")]
-                    if profile.id=="sbp.android.local" {
+                    #[cfg(target_os = "android")]
+                    if profile.id == "sbp.android.local" {
                         // Local rules have no VPN exit. The local authenticated
                         // listener must work even when a remote probe URL is blocked.
                         loop {
                             engine.check_alive()?;
-                            if proxy::open_authenticated(&check).await.is_ok(){
+                            if proxy::open_authenticated(&check).await.is_ok() {
                                 return Ok(started_at.elapsed().as_millis() as u64);
                             }
                             tokio::time::sleep(Duration::from_millis(100)).await;
@@ -1128,8 +1149,8 @@ async fn connection_loop(
                 };
                 let multiple = settings.auto_switch && profiles.len() > 1;
                 let budget = match profile.engine {
-                    #[cfg(target_os="android")]
-                    Engine::SingBox if profile.id=="sbp.android.local"=>Some(12),
+                    #[cfg(target_os = "android")]
+                    Engine::SingBox if profile.id == "sbp.android.local" => Some(12),
                     Engine::Xray if multiple => Some(6),
                     Engine::AmneziaWg if multiple => Some(12),
                     Engine::Bypass if multiple => Some(35),
@@ -1196,7 +1217,8 @@ async fn connection_loop(
                             let mut current = status.write().await;
                             current.state = "connected".into();
                             current.error = None;
-                            current.latency_ms = (profile.id!="sbp.android.local").then_some(latency);
+                            current.latency_ms =
+                                (profile.id != "sbp.android.local").then_some(latency);
                         }
                         let failover = multiple
                             || (profile.protocol == "policy"
@@ -1210,8 +1232,10 @@ async fn connection_loop(
                                 last_error = error;
                                 break;
                             }
-                            #[cfg(target_os="android")]
-                            if profile.id=="sbp.android.local" {continue}
+                            #[cfg(target_os = "android")]
+                            if profile.id == "sbp.android.local" {
+                                continue;
+                            }
                             let result = check_connection(&check, &settings.test_url, false).await;
                             let transition = health.update(result.is_ok(), failover);
                             status.write().await.latency_ms = result.as_ref().ok().map(|r| r.ms);
@@ -1497,7 +1521,8 @@ fn vpn_settings_key(settings: &Settings) -> String {
         "network": a.network,
         // A strategy is a launch option for Zapret, not an adapter setting.
         "zapret": [a.zapret.discord, a.zapret.youtube],
-    }).to_string()
+    })
+    .to_string()
 }
 
 fn credential(len: usize) -> String {
@@ -1531,21 +1556,35 @@ async fn start_routed(
     if !routing::needed(settings) {
         return Ok(child);
     }
-    #[cfg(target_os="android")]
-    let mut local_proxy=if settings.advanced.routing_mode=="rules" && settings.advanced.services.rules.iter().any(|r|!r.voice()&&matches!(r.mode.as_str(),"auto"|"byedpi")){
+    #[cfg(target_os = "android")]
+    let mut local_proxy = if settings.advanced.routing_mode == "rules"
+        && settings
+            .advanced
+            .services
+            .rules
+            .iter()
+            .any(|r| !r.voice() && matches!(r.mode.as_str(), "auto" | "byedpi"))
+    {
         mobile_services::start_local(&root.root).await
-    }else{None};
-    #[cfg(target_os="android")]
-    let local_port=local_proxy.as_ref().map(|(p,_)|*p);
-    #[cfg(target_os="android")]
-    let local_targets= {
-        let mut map=targets.clone();
-        if let Some(port)=local_port{map.insert("sbpm-byedpi".into(),json!({"type":"socks","server":"127.0.0.1","server_port":port,"version":"5"}));}
+    } else {
+        None
+    };
+    #[cfg(target_os = "android")]
+    let local_port = local_proxy.as_ref().map(|(p, _)| *p);
+    #[cfg(target_os = "android")]
+    let local_targets = {
+        let mut map = targets.clone();
+        if let Some(port) = local_port {
+            map.insert(
+                "sbpm-byedpi".into(),
+                json!({"type":"socks","server":"127.0.0.1","server_port":port,"version":"5"}),
+            );
+        }
         map
     };
-    #[cfg(target_os="android")]
-    let targets=&local_targets;
-    let (router, compiled) = routing::build(profile, settings, &child.endpoint, targets)?;
+    #[cfg(target_os = "android")]
+    let targets = &local_targets;
+    let (router, mut compiled) = routing::build(profile, settings, &child.endpoint, targets)?;
     if router.config["route"]["rule_set"]
         .as_array()
         .is_some_and(|s| !s.is_empty())
@@ -1568,18 +1607,24 @@ async fn start_routed(
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     }
-    let controller = connections::Controller::reserve(compiled.labels).await?;
-    #[cfg(any(test,target_os="android"))]
+    let controller = connections::Controller::for_policy(&mut compiled).await?;
+    #[cfg(any(test, target_os = "android"))]
     let controller = {
-        let mut c=controller;
-        #[cfg(target_os="android")]
-        {c.local_port=local_port;}
-        if settings.advanced.routing_mode=="rules" {c.services=settings.advanced.services.rules.clone();}
+        let mut c = controller;
+        #[cfg(target_os = "android")]
+        {
+            c.local_port = local_port;
+        }
+        if settings.advanced.routing_mode == "rules" {
+            c.services = settings.advanced.services.rules.clone();
+        }
         c
     };
     let mut session = start_leaf(root, &router, settings, None, Some(controller)).await?;
-    #[cfg(target_os="android")]
-    {session._local_proxy=local_proxy.take().map(|(_,child)|child);}
+    #[cfg(target_os = "android")]
+    {
+        session._local_proxy = local_proxy.take().map(|(_, child)| child);
+    }
     session.metrics = child.metrics.clone();
     session.children.push(child);
     Ok(session)
@@ -1622,16 +1667,14 @@ fn start_composed<'a>(
             for member in &members {
                 if let Ok(mut child) =
                     start_composed(root, member, settings, upstream, depth + 1).await
-                {
-                    if tokio::time::timeout(
+                    && tokio::time::timeout(
                         Duration::from_secs(12),
                         wait_healthy(&mut child, &settings.test_url),
                     )
                     .await
                     .is_ok_and(|r| r.is_ok())
-                    {
-                        return Ok(child);
-                    }
+                {
+                    return Ok(child);
                 }
             }
             return Err("no_available_profile");
@@ -1867,8 +1910,8 @@ async fn start_leaf(
         }
     });
     Ok(EngineSession {
-        #[cfg(target_os="android")]
-        _local_proxy:None,
+        #[cfg(target_os = "android")]
+        _local_proxy: None,
         controller,
         registry,
         #[cfg(windows)]
@@ -1899,14 +1942,14 @@ fn engine_config(
             if profile.protocol != "custom" {
                 base["inbounds"][0]["sniffing"] = json!({"enabled":n.sniff,"destOverride":["http","tls","quic"],"routeOnly":true});
                 for security in ["tlsSettings", "realitySettings"] {
-                    if let Some(tls) = base["outbounds"][0]["streamSettings"].get_mut(security) {
-                        if tls.get("fingerprint").is_none() {
-                            tls["fingerprint"] = json!(if n.tls_fingerprint.is_empty() {
-                                "chrome"
-                            } else {
-                                &n.tls_fingerprint
-                            });
-                        }
+                    if let Some(tls) = base["outbounds"][0]["streamSettings"].get_mut(security)
+                        && tls.get("fingerprint").is_none()
+                    {
+                        tls["fingerprint"] = json!(if n.tls_fingerprint.is_empty() {
+                            "chrome"
+                        } else {
+                            &n.tls_fingerprint
+                        });
                     }
                 }
             }
@@ -1921,12 +1964,10 @@ fn engine_config(
                 profile.protocol.as_str(),
                 "vless" | "vmess" | "trojan" | "http" | "socks" | "anytls"
             ) && !n.tls_fingerprint.is_empty()
+                && let Some(tls) = base["outbounds"][0].get_mut("tls")
+                && tls.get("utls").is_none()
             {
-                if let Some(tls) = base["outbounds"][0].get_mut("tls") {
-                    if tls.get("utls").is_none() {
-                        tls["utls"] = json!({"enabled":true,"fingerprint":n.tls_fingerprint});
-                    }
-                }
+                tls["utls"] = json!({"enabled":true,"fingerprint":n.tls_fingerprint});
             }
         }
         _ => {}
@@ -2094,12 +2135,18 @@ mod settings_tests {
         metrics.insert("dns_failed".into(), 1);
         assert_eq!(awg_startup_failure(failed, &metrics), failed);
         metrics.insert("awg_handshake".into(), 0);
-        assert_eq!(awg_startup_failure(failed, &metrics), "awg_handshake_timeout");
+        assert_eq!(
+            awg_startup_failure(failed, &metrics),
+            "awg_handshake_timeout"
+        );
         metrics.insert("awg_handshake".into(), 1);
         assert_eq!(awg_startup_failure(failed, &metrics), "awg_dns_failed");
         metrics.insert("dns_ready".into(), 1);
         assert_eq!(awg_startup_failure(failed, &metrics), "awg_https_failed");
-        assert_eq!(awg_startup_failure("engine_exited", &metrics), "engine_exited");
+        assert_eq!(
+            awg_startup_failure("engine_exited", &metrics),
+            "engine_exited"
+        );
     }
 
     #[test]
@@ -2174,6 +2221,35 @@ mod settings_tests {
         }
     }
 
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn early_resume_failure_reaches_the_journal_without_replacing_a_session() {
+        let runtime = Runtime::new(PathBuf::new());
+        runtime
+            .report_resume_failure("saved".into(), "routing_target_not_found".into())
+            .await;
+        let status = runtime.status().await;
+        assert_eq!(status.state, "failed");
+        assert_eq!(status.profile_id.as_deref(), Some("saved"));
+        assert_eq!(status.error.as_deref(), Some("routing_target_not_found"));
+        assert!(!status.session_active);
+        assert!(status.port.is_none());
+
+        *runtime.status.write().await = Status {
+            state: "connecting".into(),
+            profile_id: Some("manual".into()),
+            session_active: true,
+            ..Status::default()
+        };
+        runtime
+            .report_resume_failure("saved".into(), "proxy_port_unavailable".into())
+            .await;
+        let status = runtime.status().await;
+        assert_eq!(status.state, "connecting");
+        assert_eq!(status.profile_id.as_deref(), Some("manual"));
+        assert!(status.error.is_none());
+    }
+
     #[tokio::test]
     async fn manual_checks_reuse_active_endpoint_and_never_rejoin_a_member() {
         let empty = tempfile::tempdir().unwrap();
@@ -2195,7 +2271,10 @@ mod settings_tests {
             password: "test".into(),
         };
         let backend = proxy::Backend {
-            endpoint: Endpoint { port: 0, ..endpoint.clone() },
+            endpoint: Endpoint {
+                port: 0,
+                ..endpoint.clone()
+            },
             registry: None,
             probe: Some((active.id.clone(), endpoint)),
         };

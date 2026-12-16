@@ -148,7 +148,7 @@ impl Draft {
                 let (server, port) = outbound_address(&config);
                 let base = profiles::fresh(
                     &self.protocol,
-                    engine.clone(),
+                    engine,
                     server,
                     port,
                     self.name.clone(),

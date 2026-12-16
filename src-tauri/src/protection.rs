@@ -2,7 +2,10 @@ use sbp_core::storage::SecretProtector;
 #[cfg(target_os = "android")]
 use tauri::Manager;
 
-pub struct PlatformProtector(pub tauri::AppHandle);
+pub struct PlatformProtector {
+    #[cfg(target_os = "android")]
+    app: tauri::AppHandle,
+}
 impl SecretProtector for PlatformProtector {
     fn protect(&self, plain: &[u8]) -> Result<Vec<u8>, &'static str> {
         self.transform(plain, false)
@@ -12,6 +15,13 @@ impl SecretProtector for PlatformProtector {
     }
 }
 impl PlatformProtector {
+    pub fn new(_app: &tauri::AppHandle) -> Self {
+        Self {
+            #[cfg(target_os = "android")]
+            app: _app.clone(),
+        }
+    }
+
     fn transform(&self, data: &[u8], decrypt: bool) -> Result<Vec<u8>, &'static str> {
         #[cfg(windows)]
         {
@@ -25,7 +35,7 @@ impl PlatformProtector {
         #[cfg(target_os = "android")]
         {
             return self
-                .0
+                .app
                 .state::<tauri_plugin_sbp_platform::Platform<tauri::Wry>>()
                 .protect(data, decrypt)
                 .map_err(|_| "settings_protection_failed");

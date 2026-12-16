@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { zapretIndicator } from "./ZapretStatus";
+import { zapretEvents, zapretIndicator } from "./ZapretStatus";
 import {
   defaultAdvanced,
   defaultNetwork,
@@ -94,6 +94,23 @@ test("only known changes to the managed process need a restart", () => {
       selected,
     ),
   ).toBe(false);
+});
+
+test("modified rules stay usable and announce changes once per state", () => {
+  const files = ["Discord.txt", "general-ALT12.txt"];
+  const modified = { ...installed, rules_changed: files };
+  const running = { ...modified, running: true, owned: true };
+  const outdated = { ...running, rules_restart: true };
+  expect(zapretAction(modified, selected)).toEqual({ command: "start_zapret", disabled: false });
+  expect(zapretNeedsRestart(running, selected)).toBe(false);
+  expect(zapretNeedsRestart(outdated, selected)).toBe(true);
+  expect(zapretNeedsRestart({ ...outdated, owned: false }, selected)).toBe(false);
+  expect(zapretEvents(installed, modified)).toEqual([expect.stringContaining("Discord.txt")]);
+  expect(zapretEvents(running, outdated)).toEqual([expect.stringContaining("Перезапустите Zapret")]);
+  const invalid = { ...outdated, rules_error: "zapret_rules_invalid" };
+  expect(zapretEvents(running, invalid)).toEqual([]);
+  expect(zapretEvents(invalid, outdated)).toEqual([expect.stringContaining("Перезапустите Zapret")]);
+  expect(zapretEvents(outdated, { ...outdated, rules_changed: files.slice().reverse() })).toEqual([]);
 });
 
 test("Zapret controls never manage an external or unknown process", () => {

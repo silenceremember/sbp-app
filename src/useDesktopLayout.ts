@@ -5,6 +5,7 @@ import {
 } from "@tauri-apps/api/window";
 
 const storageKey = "sbp.desktop.layout";
+export const narrowViewport = "(max-width: 700px)";
 const desktop = !/Android|iPhone|iPad/i.test(navigator.userAgent);
 type Bounds = { x: number; y: number; width: number; height: number };
 type Frame = Bounds & { scale: number; maximized: boolean };
@@ -36,11 +37,23 @@ function savedCompact() {
 }
 
 export function useDesktopLayout(onError: (message: string) => void) {
-  const [compact, setCompact] = useState(savedCompact);
+  const [manualCompact, setManualCompact] = useState(savedCompact);
+  const [autoCompact, setAutoCompact] = useState(() => desktop && window.matchMedia(narrowViewport).matches);
   const [resizing, setResizing] = useState(false);
   const regular = useRef<Frame | null>(null);
   const applied = useRef(false);
   const busy = useRef(false);
+
+  // Only react to crossing the breakpoint. A user can ask for the full
+  // table in a narrow window until they widen it and narrow it again.
+  useLayoutEffect(() => {
+    if (!desktop) return;
+    const media = window.matchMedia(narrowViewport);
+    const update = () => setAutoCompact(media.matches);
+    media.addEventListener("change", update);
+    update();
+    return () => media.removeEventListener("change", update);
+  }, []);
 
   async function resize(next: boolean) {
     const win = getCurrentWindow();
@@ -65,7 +78,11 @@ export function useDesktopLayout(onError: (message: string) => void) {
 
   function change(next: boolean) {
     if (!desktop || busy.current) return;
-    setCompact(next);
+    if (!next) {
+      setAutoCompact(false);
+      if (!manualCompact) return;
+    }
+    setManualCompact(next);
     try { localStorage.setItem(storageKey, next ? "compact" : "regular"); } catch {}
     if (!isTauri()) return;
     busy.current = true;
@@ -81,8 +98,13 @@ export function useDesktopLayout(onError: (message: string) => void) {
   useLayoutEffect(() => {
     if (applied.current) return;
     applied.current = true;
-    if (compact) change(true);
+    if (manualCompact) change(true);
   }, []);
 
-  return { compact, resizing, change };
+  return {
+    compact: manualCompact || autoCompact,
+    automatic: !manualCompact && autoCompact,
+    resizing,
+    change,
+  };
 }

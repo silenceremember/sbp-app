@@ -3529,7 +3529,7 @@ dependencies = [
 
 [[package]]
 name = "sbp-app"
-version = "0.3.0-beta.23"
+version = "0.3.0-beta.29"
 dependencies = [
  "base64 0.22.1",
  "image",
@@ -3561,7 +3561,6 @@ dependencies = [
  "base64 0.22.1",
  "flate2",
  "percent-encoding",
- "rand 0.8.8",
  "regex",
  "ring",
  "semver",
@@ -3577,7 +3576,7 @@ dependencies = [
 
 [[package]]
 name = "sbp-portable"
-version = "0.3.0-beta.23"
+version = "0.3.0-beta.29"
 dependencies = [
  "embed-resource",
  "flate2",
@@ -3587,7 +3586,7 @@ dependencies = [
 
 [[package]]
 name = "sbp-runtime"
-version = "0.3.0-beta.23"
+version = "0.3.0-beta.29"
 dependencies = [
  "base64 0.22.1",
  "rand 0.8.8",

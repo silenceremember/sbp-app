@@ -75,12 +75,10 @@ export function UpdateAction({ task, busy, compact = false }: ActionProps & { co
   const action = downloading ? "Загрузка обновления" : ready
     ? (compact ? "Обновить и перезапустить" : "Установить обновление")
     : (compact ? "Скачать обновление" : "Загрузить");
-  const title = ready && dirty ? "Сначала сохраните или отмените изменения настроек"
-    : action + (view.version ? " " + view.version : "");
   const Icon = downloading || ready ? RefreshCw : Download;
   return (
     <button type="button" className={compact ? "title-update" : "button primary"}
-      aria-label={action} title={title} disabled={busy || downloading || (ready && dirty)}
+      aria-label={action} disabled={busy || downloading || (ready && dirty)}
       onClick={() => void task(async () => {
         if (ready) {
           await call("install_update");
@@ -96,8 +94,9 @@ export function UpdateAction({ task, busy, compact = false }: ActionProps & { co
 }
 
 export function Updates({
-  library, accept, task, busy, embedded = false, onPreferencesChange,
+  library, accept, task, busy, embedded = false, onPreferencesChange, reset,
 }: ActionProps & {
+  reset?: ReactNode;
   onPreferencesChange?: (preferences: Library["settings"]["updates"]) => void;
   library: Library;
   accept: (v: Library) => void;
@@ -221,7 +220,7 @@ export function Updates({
         </label>
         {!android && (
           <label className="setting-row">
-            <SettingLabel hint="При закрытии SBP App установит уже загруженную и проверенную версию. Приложение останется закрытым.">
+            <SettingLabel hint="Выберите «Выйти» в трее для установки. Крестик только скрывает окно.">
               Устанавливать при выходе
             </SettingLabel>
             <ToggleSwitch
@@ -233,6 +232,7 @@ export function Updates({
           </label>
         )}
       </div>
+      {reset}
     </section>
   );
 }

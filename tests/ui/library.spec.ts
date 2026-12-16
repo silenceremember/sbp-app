@@ -13,6 +13,11 @@ test.beforeEach(async ({ page }) => {
       dns: ["1.1.1.1"],
       ...JSON.parse(sessionStorage.getItem("sbp-test-settings") ?? "{}"),
     };
+    const defaults = structuredClone(settings);
+    let zapret = {available: false, running: false, version: "", owned: false,
+      strategies: [] as string[], latest: null as string | null, auto_update: true, auto_vpn: false,
+      rules_changed: [] as string[], rules_restart: false, rules_error: null as string | null,
+      update_error: null as string | null, active_strategy: null as string | null, active_discord: false, active_youtube: false};
     const profiles = [
       {
         id: "one",
@@ -70,6 +75,7 @@ test.beforeEach(async ({ page }) => {
       value: {
         connections,
         connectionSettings,
+        zapretFiles: (change: Partial<typeof zapret>) => { zapret = { ...zapret, ...change }; },
         liveConnections: (rows: any[]) => {
           activeConnections = rows;
         },
@@ -109,6 +115,27 @@ test.beforeEach(async ({ page }) => {
             command.startsWith("plugin:event|")
           )
             return false;
+          if (command === "settings_defaults") return structuredClone(defaults);
+          if (command === "zapret_status" || command === "check_zapret_update")
+            return structuredClone(zapret);
+          if (command === "repair_zapret_rules" || command === "download_zapret") {
+            if (zapret.running) throw "zapret_stop_first";
+            const version = command === "repair_zapret_rules" ? zapret.version : zapret.latest || "2.0.0";
+            zapret = {...zapret, available: true, version, strategies: ["ALT12", "ALT1"],
+              rules_changed: [], rules_error: null, rules_restart: false};
+            return structuredClone(zapret);
+          }
+          if (command === "start_zapret" || command === "stop_zapret") {
+            const on = command === "start_zapret";
+            zapret = {...zapret, running: on, owned: on, rules_restart: false, active_strategy: on ? args.strategy : null,
+              active_discord: on && args.discord, active_youtube: on && args.youtube};
+            return structuredClone(zapret);
+          }
+          if (command === "set_zapret_auto_update" || command === "set_zapret_auto_vpn") {
+            if (command === "set_zapret_auto_vpn") zapret.auto_vpn = args.enabled;
+            else zapret.auto_update = args.enabled;
+            return structuredClone(zapret);
+          }
           if (command === "initialize" || command === "library")
             return structuredClone(view);
           if (command === "runtime_status") return runtime;
@@ -271,6 +298,16 @@ async function mockLayoutWindow(page: Page) {
   });
 }
 
+// These geometry checks also cover the desktop view a user can choose in a narrow window.
+async function setRegularViewport(page: Page, width: number, height: number) {
+  const enteringNarrow = page.viewportSize()!.width > 700 && width <= 700;
+  await page.setViewportSize({ width, height });
+  if (enteringNarrow) {
+    await page.getByRole("button", { name: "Обычный вид", exact: true }).click();
+  }
+  await expect(page.getByRole("button", { name: "Компактный вид", exact: true })).toBeEnabled();
+}
+
 test("removed proxy tab falls back to general and compact services stay on one line", async ({page}) => {
   await page.evaluate(() => sessionStorage.setItem("sbp.settings-tab", "telegram"));
   await page.reload();
@@ -294,17 +331,136 @@ test("removed proxy tab falls back to general and compact services stay on one l
   await expect(button("Zapret")).toHaveAttribute("aria-current","page");
 });
 
-test("column guides follow actual columns, not the rows for groups", async ({page}) => {
+test("headers and data stay aligned while group bands and events span the table", async ({page}) => {
   const server = page.locator(".server-entry").first();
   await expect(server).toBeVisible();
   const column = server.locator("td").nth(1);
-  await expect(column).toHaveCSS("background-image", /linear-gradient/);
-  await expect(page.locator(".profiles-page th").nth(1)).toHaveCSS("background-image", /linear-gradient/);
-  await expect(server.locator("td").first()).toHaveCSS("background-image", "none");
-  await expect(page.locator(".journal-service time").first()).toHaveCSS("box-shadow", /inset/);
+  const heading = page.locator(".profiles-page th").nth(1);
+  await expect(column).toHaveCSS("border-inline-start-width", "1px");
+  await expect(heading).toHaveCSS("border-inline-start-width", "1px");
+  await expect(heading).toHaveCSS("border-top-width", "1px");
+  await expect(server.locator("td").first()).toHaveCSS("border-inline-start-width", "0px");
+  await expect(page.locator(".subscription-row td").first()).toHaveCSS("border-inline-start-width", "0px");
+  await expect(page.locator(".journal-service .journal-category").first()).toHaveCSS("border-inline-start-width", "1px");
+  for (const width of [1220, 820, 701, 620, 610, 501, 500, 420, 1500]) {
+    await setRegularViewport(page, width, 900);
+    const grid = await page.locator(".profiles-page .table-wrap").evaluate(list => {
+      const row = (selector: string) => Array.from(list.querySelector(selector)!.children)
+        .filter(cell => cell.getBoundingClientRect().width)
+        .map(cell => [cell.getBoundingClientRect().left, getComputedStyle(cell).borderInlineStartWidth]);
+      return {
+        headers: row("thead tr"),
+        group: row(".subscription-row"),
+        span: list.querySelector<HTMLTableCellElement>(".subscription-row td")!.colSpan,
+        groupWidth: list.querySelector(".subscription-row td")!.getBoundingClientRect().width,
+        profile: row(".server-entry"),
+        blank: row(".table-blank"),
+        bottom: list.querySelector(".table-blank")!.getBoundingClientRect().bottom,
+        limit: list.getBoundingClientRect().bottom,
+        overflow: list.scrollWidth - list.clientWidth,
+      };
+    });
+    expect(grid.headers).toHaveLength(width > 700 ? 9 : 3);
+    expect(grid.headers.slice(1).every(([, border]) => border === "1px")).toBe(true);
+    expect(grid.group).toEqual(grid.headers.slice(0, 1));
+    expect(grid.span).toBe(grid.headers.length);
+    expect(grid.groupWidth).toBeCloseTo(width, 0);
+    if (width > 700) {
+      const titles = page.locator(".subscription-row .tree-toggle strong");
+      for (const title of await titles.all()) {
+        const bounds = await title.boundingBox();
+        expect(bounds?.width).toBeGreaterThan(0);
+        expect(bounds?.height).toBeLessThanOrEqual(32);
+      }
+      const dock = page.locator(".bottom-connection");
+      expect((await dock.boundingBox())!.height).toBeLessThanOrEqual(60);
+    }
+    expect(grid.profile).toEqual(grid.headers);
+    expect(grid.blank).toEqual(grid.headers);
+    expect(grid.bottom).toBeCloseTo(grid.limit, 0);
+    expect(grid.overflow).toBe(0);
+    const journal = await page.locator(".journal-rows").evaluate(list => {
+      const tracks = (selector: string) => Array.from(list.querySelector(selector)!.children)
+        .filter(cell => cell.getBoundingClientRect().width)
+        .map(cell => [cell.getBoundingClientRect().left, getComputedStyle(cell).borderInlineStartWidth]);
+      return {
+        headers: tracks("header"),
+        service: tracks(".journal-service"),
+        rightGap: list.getBoundingClientRect().right - list.querySelector(".journal-category")!.getBoundingClientRect().right,
+        width: list.clientWidth,
+      };
+    });
+    expect(journal.headers).toHaveLength(journal.width <= 500 ? 3 : journal.width <= 610 ? 4 : 5);
+    expect(journal.rightGap).toBe(0);
+    expect(journal.service).toEqual(journal.headers.slice(0, 2));
+  }
+  await expect(page.locator(".journal-guides")).toHaveCount(0);
   const first = await column.boundingBox();
+  expect((await heading.boundingBox())!.x).toBe(first!.x);
   await server.hover();
   expect(await column.boundingBox()).toEqual(first);
+});
+
+test("protocols fold only on overflow and remember the choice independently on each server", async ({page}) => {
+  const populate = () => page.evaluate(() => {
+    const t = (window as any).__sbpTest;
+    const base = t.view().profiles[1];
+    for (const [id, protocol, transport, port] of [
+      ["room", "bypass-telemost", "webrtc", 444],
+      ["call", "bypass-bitrix", "webrtc", 445],
+      ["x", "vless", "xhttp", 446],
+      ["ss", "shadowsocks", "tcp", 447],
+      ["vm", "vmess", "tcp", 448],
+    ]) t.add({...base, name: String(id), id, protocol, transport, port});
+  });
+  const expected = ["XHTTP", "AWG", "BITRIX", "TELEMOST", "SHADOWSOCKS", "VMESS"];
+  const row = page.locator(".server-entry").filter({hasText: "nl.example.test"});
+  const chips = row.locator("[data-protocol-id]");
+  const picker = row.getByRole("combobox", { name: "Выбрать протокол для nl.example.test" });
+  await page.setViewportSize({width: 1700, height: 800});
+  await populate();
+  await expect(chips).toHaveText(expected, {timeout: 10000});
+  await expect(picker).toHaveCount(0);
+  const height = (await row.boundingBox())!.height;
+  await page.setViewportSize({width: 820, height: 800});
+  await expect(picker).toBeVisible();
+  expect((await row.boundingBox())!.height).toEqual(height);
+  await expect(chips).toHaveText(["XHTTP"]);
+  expect((await picker.boundingBox())!.height).toBeGreaterThanOrEqual(height - 2);
+  await picker.click();
+  const options = row.getByRole("option");
+  await expect(options).toHaveText(expected);
+  await options.nth(2).click();
+  await expect(chips).toHaveText(["BITRIX"]);
+  await expect(row.locator(".port-column")).toHaveText("445");
+  await expect(page.locator("#connection-protocol")).toHaveValue("call");
+  const server = page.locator(".bottom-connection").getByRole("combobox", { name: "Сервер", exact: true });
+  const changeServer = async (name: string) => {
+    await server.click();
+    await page.getByRole("option", {name, exact: true}).click();
+  };
+  await changeServer("bg.example.test");
+  await expect(chips).toHaveText(["BITRIX"]);
+  const search = page.locator(".profiles-page .toolbar input").first();
+  await search.fill("telemost");
+  await expect(chips).toHaveText(["TELEMOST"]);
+  await expect(picker).toHaveCount(0);
+  await search.fill("");
+  await expect(chips).toHaveText(["BITRIX"]);
+  await page.setViewportSize({width: 1700, height: 800});
+  await expect(chips).toHaveText(expected);
+  await chips.nth(1).click({button: "right"});
+  await page.keyboard.press("Escape");
+  await page.setViewportSize({width: 820, height: 800});
+  await expect(chips).toHaveText(["BITRIX"]);
+  expect(await page.evaluate(() => (window as any).__sbpTest.connections)).toEqual([]);
+  await page.reload();
+  await expect(page.locator('[data-protocol-id="one"]')).toBeVisible();
+  await populate();
+  await expect(chips).toHaveText(["BITRIX"], {timeout: 10000});
+  await changeServer("nl.example.test");
+  await expect(page.locator("#connection-protocol")).toHaveValue("call");
+  expect(await page.evaluate(() => (window as any).__sbpTest.connections)).toEqual([]);
 });
 
 test("compact desktop preserves the live profile, draft and normal window bounds", async ({ page }) => {
@@ -533,7 +689,7 @@ test("compact spectrum follows receive and send counters independently", async (
   await expect(page.locator(".home-rate strong")).toHaveText([/^0 Б/, /^0 Б/]);
 });
 
-test("compact desktop keeps range selection and lets the journal follow running tests", async ({ page }) => {
+test("Escape clears the compact selection while the journal follows running tests", async ({ page }) => {
   await mockLayoutWindow(page);
   const button = (name: string) => page.getByRole("button", { name, exact: true });
   await button("Компактный вид").click();
@@ -569,8 +725,80 @@ test("compact desktop keeps range selection and lets the journal follow running 
   expect(await page.evaluate(() => (window as any).__sbpTest.cancelled)).toBe(false);
   await button("Назад").click();
   await button("Профили").click();
-  await expect(page.locator('.server-entry[aria-selected="true"]')).toHaveCount(3);
+  await expect(page.locator('.server-entry[aria-selected="true"]')).toHaveCount(0);
   expect(await page.evaluate(() => localStorage.getItem("sbp.desktop.layout"))).toBe("compact");
+});
+
+test("the compact profile handle matches the sheet and accepts a click, a swipe and the keyboard", async ({page}) => {
+  const strip = page.locator(".profile-strip");
+  const sheet = page.locator("#profile-drawer");
+  const check = async (open: boolean) => {
+    await expect(strip).toHaveAttribute("aria-expanded", String(open));
+    await expect(sheet).toBeVisible({ visible: open });
+    await expect(strip.locator(":scope > svg")).toHaveCount(1);
+    await expect(strip).toHaveCSS("background-color", await sheet.evaluate(el => getComputedStyle(el).backgroundColor));
+    const handle = await strip.evaluate(el => {
+      const style = getComputedStyle(el, "::before");
+      return { w: parseFloat(style.width), h: parseFloat(style.height) };
+    });
+    expect(handle.w).toBeGreaterThan(20);
+    expect(handle.h).toBeGreaterThan(1);
+  };
+  for (const width of [360, 420, 700]) {
+    await page.setViewportSize({width, height: 600});
+    await check(false);
+    const rect = (await strip.boundingBox())!;
+    const x = rect.x + rect.width / 2;
+    await page.mouse.move(x, rect.y + 6);
+    await page.mouse.down();
+    await page.mouse.move(x, rect.y - 80, {steps: 4});
+    await page.mouse.up();
+    await check(true);
+    expect((await strip.boundingBox())!.y).toBeCloseTo(rect.y, 0);
+    await strip.press("Enter");
+    await check(false);
+    await strip.click();
+    await check(true);
+    await page.mouse.move(x, rect.y + 6);
+    await page.mouse.down();
+    await page.mouse.move(x, rect.y + 40, {steps: 4});
+    await page.mouse.up();
+    await check(false);
+  }
+});
+
+test("touch swipes move the compact profile sheet only in the intended direction", async ({page}) => {
+  await page.setViewportSize({width: 360, height: 610});
+  const strip = page.locator(".profile-strip");
+  await expect(strip).toBeVisible();
+  const { y } = (await strip.boundingBox())!;
+  const cdp = await page.context().newCDPSession(page);
+  const swipe = async (dx: number, dy: number, open: boolean) => {
+    const point = {x: 180, y: y + 6};
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [point] });
+    await cdp.send("Input.dispatchTouchEvent", {
+      type: "touchMove", touchPoints: [{x: point.x + dx, y: point.y + dy}],
+    });
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await expect(strip).toHaveAttribute("aria-expanded", String(open));
+  };
+  await swipe(80, 2, false);
+  await swipe(0, 30, false);
+  await swipe(0, -100, true);
+  await swipe(0, -100, true);
+  await swipe(0, 30, false);
+});
+
+test("an open add menu does not survive when the table is hidden by a narrower window", async ({page}) => {
+  const menu = page.locator("details.configuration-menu");
+  await menu.locator("summary").click();
+  await expect(menu).toHaveAttribute("open", "");
+  await page.setViewportSize({width: 420, height: 700});
+  await expect(page.locator(".compact-home")).toBeVisible();
+  await expect(menu).not.toHaveAttribute("open", "");
+  await page.locator(".profile-strip").click();
+  await expect(menu.locator("summary")).toBeVisible();
+  await expect(menu.locator(".configuration-options")).not.toBeVisible();
 });
 
 test("update actions persist outside settings, guard edits and keep the window controls reachable", async ({ page }) => {
@@ -591,7 +819,7 @@ test("update actions persist outside settings, guard edits and keep the window c
   expect(await page.evaluate(() => (window as any).__sbpTest.view().settings.updates.install_on_exit)).toBe(true);
   await page.getByRole("button", { name: "Профили", exact: true }).click();
   for (const width of [1220, 861, 710, 620, 420, 360]) {
-    await page.setViewportSize({ width, height: 720 });
+    await setRegularViewport(page, width, 720);
     await expect(action).toBeVisible();
     const gap = await page.evaluate(() => document.querySelector(".settings-floating-actions")!.getBoundingClientRect().left -
       document.querySelector(".title-update")!.getBoundingClientRect().right);
@@ -636,8 +864,26 @@ test("an empty server search stays above its dock and resets on reopen", async (
   await expect(popup.getByRole("option").first()).toBeVisible();
 });
 
+test("the add menu suggests editable groups only for composite profiles", async ({ page }) => {
+  const menu = page.locator(".configuration-options");
+  const dialog = page.getByRole("dialog");
+  for (const [command, group] of [
+    ["Цепочка прокси", "Chains"], ["Группа с автовыбором", "Policy Groups"],
+    ["Конфигурация JSON", "Configs"], ["VLESS", "Без группы"],
+  ]) {
+    await page.locator(".configuration-menu summary").click();
+    await menu.getByRole("button", { name: command, exact: true }).click();
+    const input = dialog.locator('input[list="editor-groups"]');
+    await expect(input).toHaveValue(group);
+    await input.fill("Мои подключения");
+    await expect(input).toHaveValue("Мои подключения");
+    await dialog.getByRole("button", {name: "Закрыть редактор"}).click();
+  }
+  await expect(page.locator(".subscription-row .tree-toggle")).toHaveCount(3);
+});
+
 test("creation menu remains reachable after the toolbar wraps", async ({ page }) => {
-  await page.setViewportSize({ width: 640, height: 600 });
+  await setRegularViewport(page, 640, 600);
   await page.locator(".configuration-menu summary").click();
   const menu = page.locator(".configuration-options");
   const bounds = await menu.boundingBox();
@@ -747,7 +993,7 @@ test("engine warnings carry details and obey filters, copying and clearing", asy
 });
 
 test("settings remember their tab and start a different section at the top", async ({page}) => {
-  await page.setViewportSize({width:640,height:480});
+  await setRegularViewport(page, 640, 480);
   await page.getByRole("button", {name:"Настройки",exact:true}).click();
   await page.locator(".settings-tabs").getByRole("button",{name:"DNS",exact:true}).click();
   await page.locator("#settings-form").evaluate(el=>el.scrollTop=el.scrollHeight);
@@ -761,7 +1007,7 @@ test("settings remember their tab and start a different section at the top", asy
   await page.setViewportSize({width:1220,height:780});
   const backupTab = page.locator(".settings-tabs").getByRole("button",{name:"Резервные копии",exact:true});
   await backupTab.click();
-  await page.setViewportSize({width:480,height:600});
+  await setRegularViewport(page, 480, 600);
   await expect.poll(async () => {
     const box = (await backupTab.boundingBox())!;
     return box.x >= 0 && box.x + box.width <= 480;
@@ -769,20 +1015,37 @@ test("settings remember their tab and start a different section at the top", asy
   await expect(page.getByRole("button",{name:"Создать резервную копию",exact:true})).toBeVisible();
 });
 
-test("overflowing settings tabs have navigation without changing the active page", async ({ page }) => {
-  await page.setViewportSize({ width: 480, height: 600 });
+for (const width of [360, 480, 701, 961]) test(`overflowing settings tabs show complete labels without changing the active page at ${width}px`, async ({ page }) => {
+  await setRegularViewport(page, width, 600);
   await page.getByRole("button", { name: "Настройки", exact: true }).click();
   const next = page.getByRole("button", { name: "Следующие разделы настроек", exact: true });
   const previous = page.getByRole("button", { name: "Предыдущие разделы настроек", exact: true });
   await expect(previous).toBeDisabled();
-  await next.click();
-  await next.click();
+  const tabs = page.locator(".settings-tabs-list .settings-tab");
+  const visible = new Set<string>();
+  for (let i = 0; i <= 6; i++) {
+    const captions = await tabs.evaluateAll(items => {
+      const box = items[0].closest(".settings-tabs-viewport")!.getBoundingClientRect();
+      return items.flatMap(item => {
+        const r = item.getBoundingClientRect();
+        const left = Math.max(box.left, r.left), right = Math.min(box.right, r.right);
+        if (right - left < 1 || !item.contains(document.elementFromPoint((left + right) / 2, r.top + r.height / 2))) return [];
+        return [{ label: item.textContent!, clipped: r.width - (right - left) }];
+      });
+    });
+    for (const {label, clipped} of captions) {
+      expect(clipped, label).toBeLessThanOrEqual(1);
+      visible.add(label);
+    }
+    if (await next.isDisabled()) break;
+    await next.click();
+  }
+  expect([...visible]).toEqual(await tabs.allTextContents());
   await expect(next).toBeDisabled();
   const updates = page.locator(".settings-tabs").getByRole("button", { name: "Обновления", exact: true });
   await expect(updates).toBeInViewport({ ratio: 1 });
   await updates.click();
-  await previous.click();
-  await previous.click();
+  for (let i = 0; i < 5 && await previous.isEnabled(); i++) await previous.click();
   await expect(previous).toBeDisabled();
   await expect(page.locator(".settings-tabs").getByRole("button", { name: "Основные", exact: true })).toBeInViewport({ ratio: 1 });
   await expect(updates).toHaveAttribute("aria-current", "page");
@@ -824,7 +1087,7 @@ test("an empty profile search has a direct reset action", async ({page}) => {
 
 test("settings keep one vertical flow, a full width tab strip and final fields clear of the log overlay", async ({ page }) => {
   for (const width of [1220, 800, 480]) {
-    await page.setViewportSize({ width, height: 600 });
+    await setRegularViewport(page, width, 600);
     await page.getByRole("button", { name: "Настройки", exact: true }).click();
     await page.locator(".settings-tabs").getByRole("button", { name: "Основные", exact: true }).click();
     const rows = await page.locator(".settings-general > .setting-row").evaluateAll(elements => elements.map(element => {
@@ -868,6 +1131,42 @@ test("recovery keeps an error once and permits another identical failure", async
   await expect(page.getByRole("alert")).toHaveCount(0);
 });
 
+test("filtered actions never target a hidden selection or change the connection picker", async ({ page }) => {
+  const search = page.getByRole("searchbox", { name: "Поиск профилей" });
+  const actions = page.getByRole("button", { name: "Действия", exact: true });
+  const clone = page.getByRole("menuitem", { name: "Клонировать выбранные" });
+  const first = page.locator('[data-profile-id="one"]');
+  await first.locator(".server-cell").click();
+  await search.fill("Amsterdam");
+  await actions.click();
+  await clone.click();
+  await expect(page.locator('[data-protocol-id="twocopy"]')).toBeVisible();
+  await search.fill("no-such-profile");
+  await actions.click();
+  await expect(page.getByRole("menu")).toBeVisible();
+  await expect(clone).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await search.fill("");
+  await expect(first).toHaveAttribute("aria-selected", "false");
+  await expect(page.locator('[data-protocol-id="onecopy"]')).toHaveCount(0);
+  await expect(page.locator("#connection-protocol")).toHaveValue("one");
+});
+
+test("folding groups removes only hidden targets from keyboard actions", async ({ page }) => {
+  const first = page.locator('[data-profile-id="one"]');
+  await first.locator(".server-cell").click();
+  await page.locator('[data-profile-id="three"] .server-cell').click({ modifiers: ["Control"] });
+  await page.getByRole("button", { name: "Свернуть SBP", exact: true }).click();
+  await page.keyboard.press("Delete");
+  const confirmation = page.getByRole("dialog", { name: "Удалить 1 профиль?" });
+  await expect(confirmation.locator(".deletion-list li")).toHaveText(["Telemost"]);
+  await confirmation.getByRole("button", { name: "Отмена", exact: true }).click();
+  await page.getByRole("button", { name: "Развернуть SBP", exact: true }).click();
+  await expect(first).toHaveAttribute("aria-selected", "false");
+  await expect(page.locator('[data-profile-id="three"]')).toHaveAttribute("aria-selected", "true");
+  await expect(page.locator("#connection-protocol")).toHaveValue("one");
+});
+
 test("context deletion confirms the selected profiles and cancellation preserves them", async ({ page }) => {
   await page.getByRole("searchbox", { name: "Поиск профилей" }).fill("sofia");
   await expect(page.locator("[data-profile-id]")).toHaveCount(1);
@@ -875,7 +1174,7 @@ test("context deletion confirms the selected profiles and cancellation preserves
   await row.click();
   await row.click({ button: "right" });
   await page.getByRole("menuitem", { name: "Удалить выбранные" }).click();
-  const confirmation = page.getByRole("dialog", { name: "Удалить профили?" });
+  const confirmation = page.getByRole("dialog", { name: "Удалить 1 профиль?" });
   await expect(confirmation).toBeVisible();
   await expect(confirmation.locator(".deletion-list li")).toHaveText(["Sofia · основной"]);
   expect(await page.evaluate(() => (window as any).__sbpTest.view().profiles.length)).toBe(3);
@@ -903,7 +1202,7 @@ test("selecting servers keeps toolbar controls and geometry unchanged", async ({
     return { text: element.textContent, x, y, width, height };
   }));
   for (const width of [1220, 640]) {
-    await page.setViewportSize({ width, height: 780 });
+    await setRegularViewport(page, width, 780);
     await page.getByLabel("Свободная область списка").click();
     const originalControls = await controls();
     const originalBounds = await toolbar.boundingBox();
@@ -946,7 +1245,10 @@ test("desktop layout is compact and connection remains truthful", async ({
   expect(
     (await page.locator(".profiles-page .toolbar").boundingBox())!.height,
   ).toBeLessThanOrEqual(36);
-  expect((await page.locator(".search").boundingBox())!.height).toBe(28);
+  const search = page.locator(".search");
+  const compact = await search.evaluate(el => getComputedStyle(el).getPropertyValue("--ui-compact-row").trim());
+  await expect(search).toHaveCSS("height", compact);
+  expect(parseFloat(compact)).toBeLessThanOrEqual(24);
   await page.setViewportSize({ width: 1220, height: 780 });
   await expect(page.getByText("Не подключено", { exact: true })).toBeVisible();
   const row = await page.locator("[data-profile-id]").first().boundingBox();
@@ -1401,7 +1703,7 @@ test("logs filter by text and severity without discarding history", async ({
   expect(copied).not.toContain("Отключено");
   await expect(
     page.getByRole("button", { name: "Скопировать логи", exact: true }),
-  ).toHaveAttribute("title", "Скопировано");
+  ).toHaveAttribute("aria-description", "Скопировано");
   await page
     .getByRole("combobox", { name: "Уровень логов", exact: true })
     .click();
@@ -1674,9 +1976,10 @@ test("logs compress without inherited padding and expand over the whole list; se
   const grip = (await separator.boundingBox())!;
   await page.mouse.move(grip.x + 600, grip.y + 3);
   await page.mouse.down();
-  await page.mouse.move(grip.x + 600, 0, { steps: 15 });
+  await page.mouse.move(grip.x + 600, workspace.y + 5, { steps: 15 });
   await page.mouse.up();
   expect((await panel.boundingBox())!.height).toBeGreaterThan(600);
+  expect((await panel.boundingBox())!.y).toBeCloseTo(workspace.y, 0);
   expect(await page.locator(".profiles-page").boundingBox()).toEqual(workspace);
   await expect(
     page.getByRole("button", { name: "Подключить", exact: true }),
@@ -1878,7 +2181,7 @@ test("wheel scrolling reaches the final server above expanded logs on desktop an
   for (let i = 0; i < 4; i++) await separator.press("ArrowUp");
   expect((await panel.boundingBox())!.height).toBeGreaterThan(before);
   await scrollToLastServer();
-  await page.setViewportSize({ width: 480, height: 600 });
+  await setRegularViewport(page, 480, 600);
   await scrollToLastServer();
 });
 
@@ -1927,14 +2230,19 @@ test("overlay scrollbar preserves full-width server rows and columns when logs i
     })).toBe("one");
   }
   await expectFullWidthRow();
-  for (let i = 0; i < 4; i++) await separator.press("ArrowUp");
+  // Compact rows leave more room. Resize until the list actually overflows.
+  let steps = 0;
+  while (steps < 20 && await list.evaluate(e => e.scrollHeight <= e.clientHeight + 1)) {
+    await separator.press("ArrowUp");
+    steps++;
+  }
   await expect.poll(() => list.evaluate(e => e.scrollHeight - e.clientHeight)).toBeGreaterThan(1);
   await expect(scrollbar).toBeVisible();
   await expect(scrollbar.locator(".overlay-scrollbar-thumb")).toBeVisible();
   expect(await columns()).toEqual(initialColumns);
   expect((await list.locator("table").boundingBox())!.width).toBe(initialWidth);
   await expectFullWidthRow();
-  for (let i = 0; i < 8; i++) await separator.press("ArrowDown");
+  for (let i = 0; i < steps; i++) await separator.press("ArrowDown");
   await expect(scrollbar).toBeHidden();
   expect(await columns()).toEqual(initialColumns);
   expect((await list.locator("table").boundingBox())!.width).toBe(initialWidth);
@@ -2571,7 +2879,7 @@ test("compound rules retain conditions and choose a real profile id", async ({
   ]);
   expect(r.target).toBe("two");
   expect(r.action).toBe("profile");
-  await page.setViewportSize({ width: 640, height: 600 });
+  await setRegularViewport(page, 640, 600);
   const outputHeader = page.locator(".routing-table").getByRole("columnheader", { name: "Выход", exact: true });
   await expect(outputHeader).toBeVisible();
   const outputBounds = await outputHeader.boundingBox();
@@ -2642,7 +2950,7 @@ test("dock tabs preserve expanded and collapsed geometry and server scroll", asy
   page,
 }) => {
   for (const width of [1220, 390]) {
-    await page.setViewportSize({ width, height: 780 });
+    await setRegularViewport(page, width, 780);
     const panel = page.getByRole("region", { name: "Логи подключения" });
     const grip = page.getByRole("separator", { name: "Высота логов" });
     for (const mode of ["expanded", "collapsed", "maximized"]) {
@@ -2742,8 +3050,10 @@ test("hover preserves typography and shared select supports keyboard", async ({
   await expect(theme).toHaveCSS("font-size", mainFont);
   await expect(port).toHaveCSS("font-size", mainFont);
   await expect(port.locator("xpath=ancestor::label[1]").locator(".setting-label")).toHaveCSS("font-size", mainFont);
-  expect((await theme.boundingBox())!.height).toBe(28);
-  expect((await port.boundingBox())!.height).toBe(28);
+  const height = await theme.evaluate(el => getComputedStyle(el).getPropertyValue("--ui-control-height").trim());
+  expect(parseFloat(height)).toBeLessThanOrEqual(26);
+  await expect(theme).toHaveCSS("height", height);
+  await expect(port).toHaveCSS("height", height);
   await theme.click();
   await expect(page.locator(".ui-select-popup:popover-open").getByRole("option").first())
     .toHaveCSS("font-size", mainFont);
@@ -2781,9 +3091,11 @@ test("protocol forms share fields and select popups stay inside their frame", as
             weight: getComputedStyle(e).fontWeight,
           })),
       );
-    expect(controls.every((e) => e.height === 28 && e.weight === "400")).toBe(
-      true,
-    );
+    const fieldHeight = await dialog.evaluate(el => parseFloat(getComputedStyle(el).getPropertyValue("--ui-field-height")));
+    expect(controls.length).toBeGreaterThan(0);
+    for (const control of controls) {
+      expect(control, protocol).toEqual({ height: fieldHeight, weight: "400" });
+    }
     const combo = dialog
       .getByRole("combobox")
       .filter({ has: page.locator("svg") })
@@ -2873,6 +3185,33 @@ test("settings search jumps to a control and keeps unsaved changes", async ({ pa
   await expect(page.getByRole("button", {name: "Сохранить настройки", exact:true})).toBeEnabled();
 });
 
+test("settings help follows actions and search across the narrow breakpoint", async ({page}) => {
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  const panel = page.getByRole("complementary", {name: "Описание настройки"});
+  await page.setViewportSize({width: 1220, height: 720});
+  await button("Настройки").click();
+  await button("Резервные копии").click();
+  await expect(panel).toContainText("ключи доступа");
+  await button("Выбрать копию для восстановления").focus();
+  await expect(panel).toContainText("подтверждения");
+  await page.keyboard.press("Control+f");
+  const search = page.getByRole("combobox", { name: "Поиск по настройкам" });
+  await search.fill("личные правила");
+  await search.press("Enter");
+  await expect(page.getByRole("searchbox", {name: "Поиск правил"})).toBeFocused();
+  await expect(panel).toContainText("первое подходящее правило");
+  await page.setViewportSize({width: 960, height: 720});
+  const info = page.locator(".routing-heading .setting-info");
+  await expect(panel).toBeHidden();
+  await info.focus();
+  await info.press("Enter");
+  await expect(page.locator(".routing-heading .setting-description")).toBeVisible();
+  await page.setViewportSize({width: 961, height: 720});
+  await expect(info).toBeHidden();
+  await expect(page.locator(".routing-heading .setting-description")).toBeHidden();
+  await expect(panel).toContainText("первое подходящее правило");
+});
+
 test("empty log filter clears text and severity without losing entries", async ({ page }) => {
   const input = page.getByRole("searchbox", {name: "Фильтр логов"});
   await expect(page.getByRole("log")).toContainText("Отключено");
@@ -2884,7 +3223,7 @@ test("empty log filter clears text and severity without losing entries", async (
   await expect(page.getByRole("log")).toContainText("Отключено");
 });
 
-test("setting hints work by hover keyboard and click without changing values", async ({
+test("static setting descriptions replace hover hints without changing the controls", async ({
   page,
 }) => {
   await page.getByRole("button", { name: "Настройки", exact: true }).click();
@@ -2898,7 +3237,7 @@ test("setting hints work by hover keyboard and click without changing values", a
         exact: true,
       }),
     });
-  const hint = row.getByRole("button", { name: "Справка", exact: true });
+  const hint = page.locator("aside.settings-help-panel");
   const toggle = page.getByRole("switch", {
     name: "Локальные имена напрямую",
     exact: true,
@@ -2917,29 +3256,23 @@ test("setting hints work by hover keyboard and click without changing values", a
   await expect(toggle).not.toBeChecked();
   await toggle.press("Space");
   await expect(toggle).toBeChecked();
+  await expect(hint).toBeVisible();
+  await expect(hint).toContainText("<local>");
   await hint.hover();
-  await expect(page.getByRole("tooltip")).toContainText("<local>");
-  await page.mouse.move(0, 0);
-  await expect(page.getByRole("tooltip")).toHaveCount(0);
-  await hint.focus();
-  await expect(page.getByRole("tooltip")).toBeVisible();
-  await hint.press("Escape");
-  await expect(page.getByRole("tooltip")).toHaveCount(0);
-  await hint.press("Space");
-  await expect(page.getByRole("tooltip")).toBeVisible();
-  await hint.press("Escape");
-  await hint.click();
-  await expect(page.getByRole("tooltip")).toBeVisible();
+  await expect(page.locator('[title]:visible, [role=tooltip]')).toHaveCount(0);
+  await expect(hint).not.toContainText(/[—·]/);
+  await page.setViewportSize({ width: 900, height: 720 });
+  await expect(hint).toBeHidden();
+  const info = row.getByRole("button", { name: "Справка", exact: true });
+  await info.hover();
+  await expect(row.locator(".setting-description")).toBeHidden();
+  await info.click();
   await expect(toggle).toBeChecked();
-  await expect(
-    page.getByRole("button", { name: "Сохранить настройки", exact: true }),
-  ).toBeDisabled();
-  await page.setViewportSize({ width: 390, height: 780 });
-  await hint.click();
-  const r = (await page.getByRole("tooltip").boundingBox())!;
-  expect(r.x).toBeGreaterThanOrEqual(0);
-  expect(r.x + r.width).toBeLessThanOrEqual(390);
-  expect(await page.getByRole("tooltip").innerText()).not.toMatch(/[—·]/);
+  await expect(row.locator(".setting-description")).toBeVisible();
+  await expect(row.locator(".setting-description")).toContainText("<local>");
+  await info.click();
+  await expect(row.locator(".setting-description")).toBeHidden();
+  await expect(toggle).toBeChecked();
 });
 
 test("draft follows both pages, previews without saving and cancels the real connection parameters", async ({
@@ -3007,7 +3340,7 @@ test("draft follows both pages, previews without saving and cancels the real con
 });
 
 test("route filters fit at the minimum window width and show only matching connections", async ({ page }) => {
-  await page.setViewportSize({ width: 360, height: 580 });
+  await setRegularViewport(page, 360, 580);
   await page.evaluate(() => {
     const tauri = (window as any).__TAURI_INTERNALS__;
     const invoke = tauri.invoke;
@@ -3033,7 +3366,7 @@ test("route filters fit at the minimum window width and show only matching conne
   await logs.getByLabel("Соединений: 2", { exact: true }).click();
   const select = page.getByRole("combobox", { name: "Уровень логов", exact: true });
   for (const width of [360, 390, 520, 530, 680, 1220]) {
-    await page.setViewportSize({ width, height: 580 });
+    await setRegularViewport(page, width, 580);
     const bounds = (await select.boundingBox())!;
     expect(bounds.width).toBeGreaterThanOrEqual(100);
     expect(bounds.x + bounds.width).toBeLessThanOrEqual(width);
@@ -3322,4 +3655,295 @@ test("connections use the executable name when the engine did not provide a path
   await expect.poll(() => page.evaluate(() =>
     (window as any).__sbpTest.view().settings.advanced.rules[0]?.conditions[0],
   )).toMatchObject({ kind: "process_name", values: ["browser.exe"] });
+});
+
+test("feedback originates at the pointer, leaves layout in place and respects reduced motion", async ({ page }) => {
+  const button = page.getByRole("button", { name: "Настройки", exact: true });
+  // Focusing the next button blurs the previous one during the same pointerdown.
+  await page.getByRole("button", { name: "Профили", exact: true }).focus();
+  const box = (await button.boundingBox())!;
+  await page.mouse.move(box.x + 12, box.y + 10);
+  await page.mouse.down();
+  const response = await page.evaluate(() => {
+    const layer = document.querySelector<HTMLElement>(".press-feedback")!;
+    const circle = layer.children[0].getBoundingClientRect();
+    return { top: layer.offsetTop, left: layer.offsetLeft, width: layer.offsetWidth,
+      x: Math.round(circle.x + circle.width / 2), y: Math.round(circle.y + circle.height / 2),
+      interactive: getComputedStyle(layer).pointerEvents, animations: layer.children[0].getAnimations().length };
+  });
+  expect(response).toEqual({ top: Math.round(box.y), left: Math.round(box.x), width: Math.round(box.width),
+    x: Math.round(box.x + 12), y: Math.round(box.y + 10), interactive: "none", animations: 2 });
+  await page.mouse.up();
+  await expect(page.locator(".press-feedback")).toHaveCount(0);
+  await expect(button).toHaveAttribute("aria-current","page");
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  expect(await button.evaluate(el => {
+    el.dispatchEvent(new PointerEvent("pointerdown", {isPrimary:true, button:0, bubbles:true}));
+    return document.querySelector(".press-feedback span")?.getAnimations().length;
+  })).toBe(1);
+  await page.evaluate(() => window.dispatchEvent(new Event("blur")));
+  await expect(page.locator(".press-feedback")).toHaveCount(0);
+});
+
+test("Zapret checks offer local repair only for edited files, even when offline", async ({ page }) => {
+  const button = (name:string) => page.getByRole("button", { name, exact:true });
+  await button("Настройки").click();
+  await button("Zapret").click();
+  await button("Загрузить").click();
+  const panel = page.locator(".zapret-settings");
+  const repair = button("Починить");
+  await expect(repair).toHaveCount(0);
+  await page.evaluate(() => (window as any).__sbpTest.zapretFiles({
+    rules_changed: ["Discord.txt", "general-ALT12.txt"], update_error: "zapret_update_failed"
+  }));
+  await button("Проверить обновления").click();
+  await expect(panel).toContainText("Не удалось проверить обновления Zapret");
+  await expect(panel).toContainText("Установка приостановлена");
+  await expect(panel.getByRole("listitem")).toHaveText(["Discord.txt", "general-ALT12.txt"]);
+  await button("Проверить обновления").click();
+  await expect(page.getByRole("log").getByText(/Файлы Zapret отличаются/)).toHaveCount(1);
+  await repair.click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(panel).toContainText("rules-backup");
+  await button("Отмена").click();
+  await expect(repair).toBeEnabled();
+  await repair.click();
+  await button("Вернуть оригиналы").click();
+  await expect(repair).toHaveCount(0);
+  await expect(panel.getByRole("listitem")).toHaveCount(0);
+  await expect(page.getByRole("log")).toContainText("Исходные правила Zapret восстановлены");
+  await expect(panel).not.toContainText("Установка приостановлена");
+  await expect(panel).toContainText("2.0.0");
+});
+
+test("Zapret keeps local rules until a stopped session and explicit update", async ({ page }) => {
+  const button = (name:string) => page.getByRole("button", { name, exact:true });
+  await button("Настройки").click();
+  await button("Zapret").click();
+  await button("Загрузить").click();
+  await page.getByRole("switch", { name: "Discord", exact: true }).click();
+  await button("Запустить Zapret").click();
+  await page.evaluate(() => (window as any).__sbpTest.zapretFiles({
+    rules_changed: ["Discord.txt"], rules_restart: true, latest: "2.0.1"
+  }));
+  const panel = page.locator(".zapret-settings");
+  const update = button("Обновить до 2.0.1");
+  await button("Проверить обновления").click();
+  await expect(panel).toContainText("перезапустите Zapret");
+  await expect(update).toBeDisabled();
+  await expect(button("Починить")).toBeDisabled();
+  await button("Остановить Zapret").click();
+  await update.click();
+  await expect(panel).toContainText("папке прежней версии");
+  await button("Отмена").click();
+  await expect(panel).toContainText("Discord.txt");
+  await expect(button("Запустить Zapret")).toBeEnabled();
+  await update.click();
+  await button("Установить обновление").click();
+  await expect(update).toHaveCount(0);
+  await expect(button("Починить")).toHaveCount(0);
+  await expect(panel).toContainText("2.0.1");
+  await expect(panel).not.toContainText("Discord.txt");
+});
+
+test("Zapret appears only after installation, records changes and resets separately", async ({ page }) => {
+  const button = (name:string) => page.getByRole("button", { name, exact:true });
+  await expect(page.locator(".component-indicators")).toHaveCount(0);
+  await button("Настройки").click();
+  await button("Zapret").click();
+  await button("Загрузить").click();
+  await expect(page.locator(".bottom-connection .zapret-indicator")).toBeVisible();
+  await expect(button("Восстановить")).toHaveCount(0);
+  await expect(page.getByRole("log")).toContainText("Zapret установлен");
+  const auto = page.getByRole("switch", {name:"Автообновление Zapret", exact:true});
+  await auto.click();
+  await button("Отменить изменения настроек").click();
+  await expect(auto).toBeChecked();
+  await auto.click();
+  await button("Сохранить настройки").click();
+  await expect(page.getByRole("log")).toContainText("Автообновление Zapret выключено");
+  await button("Сбросить раздел").click();
+  await expect(auto).toBeChecked();
+  await button("Сохранить настройки").click();
+  await expect(page.getByRole("log")).toContainText("Автообновление Zapret включено");
+  await page.getByRole("switch", { name: "Discord", exact: true }).click();
+  await button("Запустить Zapret").click();
+  await expect(page.getByRole("log")).toContainText("Zapret запущен, стратегия ALT12");
+  await button("Остановить Zapret").click();
+  await expect(page.getByRole("log")).toContainText("Zapret остановлен");
+  await page.locator(".log-heading .ui-select-trigger").click();
+  await page.getByRole("option", {name:"Zapret", exact:true}).click();
+  await expect(page.getByRole("log")).not.toContainText("Отключено");
+  await expect(page.getByRole("log")).toContainText("Zapret остановлен");
+  await expect(page.locator("[title]:visible")).toHaveCount(0);
+});
+
+test("selection deletion follows the context and Escape closes one layer at a time", async ({ page }) => {
+  const a = page.locator('[data-profile-id="one"] .server-cell');
+  const b = page.locator('[data-profile-id="two"] .server-cell');
+  const selected = page.locator('.server-entry[aria-selected="true"]');
+  await a.click();
+  await b.click({ modifiers: ["Control"] });
+  await a.click({ button: "right" });
+  await expect(page.locator(".context-scope")).toContainText("2 профиля");
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".profile-context")).toHaveCount(0);
+  await expect(selected).toHaveCount(2);
+  await page.locator('[data-protocol-id="one"]').click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Удалить выбранные" }).click();
+  await expect(page.getByRole("dialog", { name: "Удалить 1 профиль?" })).toBeVisible();
+  await expect(page.locator(".deletion-list li")).toHaveCount(1);
+  await page.keyboard.press("Escape");
+  await expect(selected).toHaveCount(2);
+  await page.keyboard.press("Delete");
+  await expect(page.getByRole("dialog", { name: "Удалить 2 профиля?" })).toBeVisible();
+  await expect(page.locator(".deletion-list li")).toHaveCount(2);
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Escape");
+  await expect(selected).toHaveCount(0);
+  await page.keyboard.press("Delete");
+  await expect(page.locator(".deletion-list")).toHaveCount(0);
+  await expect(page.locator(".server-entry")).toHaveCount(3);
+});
+
+test("column resizing stays aligned, survives reload and resets independently", async ({ page }) => {
+  await page.setViewportSize({ width: 1220, height: 740 });
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  const profiles = ".profiles-page th";
+  const logs = ".journal-rows header > span";
+  const connections = ".connection-table th";
+  const width = async (selector: string) => (await page.locator(selector).first().boundingBox())!.width;
+  const drag = async (selector: string) => {
+    const handle = page.locator(selector).first().locator(".column-grip");
+    const grip = (await handle.boundingBox())!;
+    const original = await width(selector);
+    const x = grip.x + grip.width / 2, y = grip.y + grip.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + 36, y, { steps: 4 });
+    await page.mouse.up();
+    expect(await width(selector)).toBeCloseTo(original + 36, 0);
+    return original;
+  };
+  await expect(page.locator(".server-entry").first()).toBeVisible();
+  const base = await drag(profiles);
+  await expect(page.locator(profiles).first()).toHaveAttribute("aria-sort", "none");
+  expect(await width(".server-entry > td")).toBeCloseTo(base + 36, 0);
+  const time = await drag(logs);
+  expect(await width(".journal-service time")).toBeCloseTo(time + 36, 0);
+  await button("Соединения").click();
+  const flow = await drag(connections);
+  await button("Логи").click();
+  expect(await width(logs)).toBeCloseTo(time + 36, 0);
+  await page.reload();
+  await expect(page.locator(".server-entry").first()).toBeVisible();
+  expect(await width(profiles)).toBeCloseTo(base + 36, 0);
+  await setRegularViewport(page, 420, 650);
+  await expect(page.locator(".profiles-page .column-grip:visible")).toHaveCount(1);
+  await page.setViewportSize({ width: 1220, height: 740 });
+  await expect.poll(() => width(profiles)).toBeCloseTo(base + 36, 0);
+  await page.locator(profiles).first().locator(".column-grip").dblclick();
+  expect(await width(profiles)).toBeCloseTo(base, 0);
+  expect(await width(logs)).toBeCloseTo(time + 36, 0);
+  await button("Соединения").click();
+  expect(await width(connections)).toBeCloseTo(flow + 36, 0);
+  const handle = page.locator(connections).first().locator(".column-grip");
+  await handle.press("ArrowLeft");
+  expect(await width(connections)).toBeCloseTo(flow + 28, 0);
+  await handle.press("Home");
+  expect(await width(connections)).toBeCloseTo(flow, 0);
+});
+
+test("automatic compact layout follows the viewport without resizing or switching the session", async ({ page }) => {
+  await mockLayoutWindow(page);
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  const resize = (width: number) => page.setViewportSize({ width, height: 680 });
+  const home = page.locator(".compact-home");
+  const saved = () => page.evaluate(() => localStorage.getItem("sbp.desktop.layout"));
+  const original = await saved();
+  await button("Подключить").click();
+  await expect(button("Отключить")).toBeVisible();
+  await resize(701);
+  await expect(home).toHaveCount(0);
+  for (const w of [700, 599, 420, 360]) {
+    await resize(w);
+    await expect(home).toBeVisible();
+    await expect(button("Отключить")).toBeVisible();
+    await expect(button("Профили")).toHaveAttribute("aria-expanded", "false");
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(w);
+  }
+  await button("Журнал").click();
+  await button("Соединения").click();
+  await resize(701);
+  await expect(button("Компактный вид")).toBeVisible();
+  await expect(page.locator(".profiles-page")).toBeVisible();
+  await expect(page.locator(".connection-log.connections-mode")).toBeVisible();
+  await expect(button("Отключить")).toBeVisible();
+  expect(await saved()).toBe(original);
+  expect(await page.evaluate(() => (window as any).__sbpTest.frames)).toEqual([]);
+  expect(await page.evaluate(() => (window as any).__sbpTest.connections)).toEqual(["one"]);
+});
+
+test("automatic compact mode preserves a draft, services tab, search and selection", async ({ page }) => {
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  const resize = (width: number) => page.setViewportSize({ width, height: 700 });
+  const field = page.getByLabel("Порт локального прокси", { exact: true });
+  await button("Настройки").click();
+  await field.fill("11083");
+  await resize(420);
+  await expect(button("Обычный вид")).toBeVisible();
+  await expect(field).toHaveValue("11083");
+  await resize(900);
+  await expect(button("Компактный вид")).toBeVisible();
+  await expect(field).toHaveValue("11083");
+  await button("Zapret").click();
+  await resize(500);
+  await expect(button("Сервисы")).toHaveAttribute("aria-current", "page");
+  await expect(button("Zapret")).toHaveAttribute("aria-current", "page");
+  await resize(900);
+  await expect(button("Настройки")).toHaveAttribute("aria-current", "page");
+  await expect(button("Zapret")).toHaveAttribute("aria-current", "page");
+  await button("Основные").click();
+  await expect(field).toHaveValue("11083");
+  await button("Профили").click();
+  const search = page.getByRole("searchbox", { name: "Поиск профилей" });
+  await search.fill("sofia");
+  const row = page.locator('[data-profile-id="one"]');
+  await row.locator(".server-cell").click();
+  for (const w of [440, 900]) {
+    await resize(w);
+    await expect(button(w === 440 ? "Обычный вид" : "Компактный вид")).toBeVisible();
+    await expect(search).toBeVisible();
+    await expect(search).toHaveValue("sofia");
+    await expect(row).toHaveAttribute("aria-selected", "true");
+  }
+});
+
+test("narrow launch, temporary full table and pinned compact mode are independent", async ({ page }) => {
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  const resize = (width: number) => page.setViewportSize({ width, height: 690 });
+  const home = page.locator(".compact-home");
+  await page.evaluate(() => localStorage.setItem("sbp.desktop.layout", "regular"));
+  await resize(450);
+  await page.reload();
+  await expect(home).toBeVisible();
+  await mockLayoutWindow(page);
+  await button("Обычный вид").click();
+  await resize(500);
+  await expect(page.locator(".profiles-page")).toBeVisible();
+  await expect(button("Компактный вид")).toBeVisible();
+  await resize(900);
+  await page.waitForFunction(() => window.innerWidth === 900);
+  await resize(600);
+  await expect(home).toBeVisible();
+  await resize(900);
+  await expect(button("Компактный вид")).toBeVisible();
+  expect(await page.evaluate(() => (window as any).__sbpTest.frames)).toEqual([]);
+  expect(await page.evaluate(() => localStorage.getItem("sbp.desktop.layout"))).toBe("regular");
+  await button("Компактный вид").click();
+  await expect(button("Обычный вид")).toBeEnabled();
+  await resize(420);
+  await resize(960);
+  await expect(home).toBeVisible();
+  expect(await page.evaluate(() => localStorage.getItem("sbp.desktop.layout"))).toBe("compact");
 });

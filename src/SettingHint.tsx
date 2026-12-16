@@ -1,143 +1,106 @@
 import { Info } from "lucide-react";
-import { createPortal } from "react-dom";
-import {
-  useEffect,
-  useId,
-  useLayoutEffect,
-  useRef,
-  useState,
-  type ReactNode,
-} from "react";
+import { useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject, type SyntheticEvent } from "react";
 
-export function SettingHint({ children }: { children: ReactNode }) {
+// Descriptions are readable without a mouse and never spawn a floating layer.
+export function SettingHint({ children, id }: { children: ReactNode; id?: string }) {
+  return (
+    <span
+      className="setting-description"
+      id={id}
+      onClick={event => {
+        // Selecting explanatory text inside a label must not toggle the field.
+        event.preventDefault();
+        event.stopPropagation();
+      }}
+    >{children}</span>
+  );
+}
+
+const descriptions: Record<string, string> = {
+  "MTU": "Размер пакета в байтах, от 1280 до 9000. Начните с 1280.",
+  "Сетевой стек": "В режиме Mixed система обрабатывает TCP, а gVisor отвечает за UDP.",
+  "DNS для прямых подключений": "Ищет адреса сайтов, для которых выбран прямой маршрут.",
+  "Отключить DNS-кэш": "Каждый раз запрашивать адрес заново. Сайты могут открываться медленнее.",
+  "Таймаут теста скорости, с": "Сколько секунд ждать результата для одного профиля.",
+  "Тема": "Системная тема меняется вместе с оформлением устройства.",
+  "Разрешение имён": "Отправлять DNS-запросы через профиль, напрямую или по настройкам движка.",
+  "Логин LAN-прокси": "Имя для подключения с другого устройства. Двоеточие использовать нельзя.",
+  "Пароль LAN-прокси": "Этот пароль понадобится на каждом устройстве, подключённом к прокси.",
+};
+
+export function SettingLabel({ children, hint }: { children: ReactNode; hint?: ReactNode }) {
   const id = useId();
-  const anchor = useRef<HTMLSpanElement>(null);
-  const tip = useRef<HTMLSpanElement>(null);
-  const [open, setOpen] = useState(false);
-  const [position, setPosition] = useState({ left: 8, top: 8 });
-  useLayoutEffect(() => {
-    if (!open || !anchor.current || !tip.current) return;
-    const a = anchor.current.getBoundingClientRect(),
-      t = tip.current.getBoundingClientRect();
-    setPosition({
-      left: Math.max(8, Math.min(a.left, innerWidth - t.width - 8)),
-      top:
-        a.top >= t.height + 16
-          ? a.top - t.height - 6
-          : Math.min(a.bottom + 6, innerHeight - t.height - 8),
-    });
-  }, [open, children]);
-  useEffect(() => {
-    if (!open) return;
-    const close = () => setOpen(false);
-    const key = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        e.stopPropagation();
-        close();
-      }
-    };
-    const outside = (e: PointerEvent) => {
-      if (!anchor.current?.contains(e.target as Node)) close();
-    };
-    window.addEventListener("keydown", key, true);
-    window.addEventListener("resize", close);
-    document.addEventListener("scroll", close, true);
-    document.addEventListener("pointerdown", outside);
-    return () => {
-      window.removeEventListener("keydown", key, true);
-      window.removeEventListener("resize", close);
-      document.removeEventListener("scroll", close, true);
-      document.removeEventListener("pointerdown", outside);
-    };
-  }, [open]);
+  const [expanded, setExpanded] = useState(false);
+  if (typeof children === "string") hint ??= descriptions[children];
   return (
     <>
-      {/* A native button inside a label would become its associated control.
-          Keep the setting input associated and provide keyboard activation. */}
-      <span
-        ref={anchor}
-        role="button"
-        tabIndex={0}
-        className="setting-hint"
-        aria-label="Справка"
-        aria-describedby={open ? id : undefined}
-        onMouseEnter={() => setOpen(true)}
-        onMouseLeave={() => {
-          if (document.activeElement !== anchor.current) setOpen(false);
-        }}
-        onFocus={() => setOpen(true)}
-        onBlur={() => setOpen(false)}
-        onKeyDown={(e) => {
-          if (e.key === "Enter" || e.key === " ") {
-            e.preventDefault();
-            e.stopPropagation();
-            setOpen(true);
-          }
-        }}
-        onClick={(e) => {
-          e.preventDefault();
-          e.stopPropagation();
-          setOpen(true);
-        }}
-      >
-        <Info size={13} aria-hidden="true" />
-      </span>
-      {open &&
-        createPortal(
+      <span className="setting-label">
+        <span>{children}</span>
+        {hint && (
           <span
-            id={id}
-            role="tooltip"
-            ref={tip}
-            className="setting-tooltip"
-            style={position}
-          >
-            {children}
-          </span>,
-          document.body,
+            className="setting-info"
+            role="button"
+            tabIndex={0}
+            aria-label="Справка"
+            aria-expanded={expanded}
+            aria-controls={id}
+            onClick={event => {
+              event.preventDefault();
+              event.stopPropagation();
+              setExpanded(open => !open);
+            }}
+            onKeyDown={event => {
+              if (event.key === "Escape") setExpanded(false);
+              else if (event.key === "Enter" || event.key === " ") {
+                event.preventDefault();
+                event.stopPropagation();
+                if (!event.repeat) setExpanded(open => !open);
+              }
+            }}
+          ><Info size={14} aria-hidden="true" /></span>
         )}
+      </span>
+      {hint && <SettingHint id={id}>{hint}</SettingHint>}
     </>
   );
 }
 
-const fieldHints: Record<string, string> = {
-  "MTU": "Максимальный размер пакета в байтах. Допустимы значения от 1280 до 9000.",
-  "Сетевой стек": "Определяет, как VPN обрабатывает пакеты. Если соединение работает стабильно, оставьте текущее значение.",
-  "Уровень журнала": "Отладка показывает подробности работы движка. Для повседневной работы достаточно предупреждений и ошибок.",
-  "DNS для прямых подключений": "Сервер, к которому приложение обращается за адресами сайтов при подключении напрямую.",
-  "Отключить DNS-кэш": "Запрашивать адреса заново, даже если ответ уже получен. Это может замедлить открытие сайтов.",
-  "Таймаут теста скорости, с": "Сколько секунд ждать результата проверки одного профиля.",
-};
-
-export function SettingLabel({
-  children,
-  hint,
-}: {
-  children: ReactNode;
-  hint?: ReactNode;
-}) {
-  if (typeof children === "string") hint ??= fieldHints[children];
-  const words =
-    typeof children === "string" && hint ? children.trim().split(/\s+/) : null;
-  const tail = words?.pop();
-  return (
-    <span className="setting-label">
-      <span>
-        {words ? (
-          <>
-            {words.length ? `${words.join(" ")} ` : ""}
-            <span className="setting-label-tail">
-              {tail}
-              <SettingHint>{hint}</SettingHint>
-            </span>
-          </>
-        ) : (
-          <>
-            {children}
-            {hint && <SettingHint>{hint}</SettingHint>}
-          </>
-        )}
-      </span>
-    </span>
-  );
+// The active row is shared with the keyboard, native form controls, and
+// search. Read the rendered description so conditional wording stays current.
+export function useSettingsHelp(panel: RefObject<HTMLElement | null>, tab: string) {
+  const active = useRef<HTMLElement | null>(null);
+  const rows = ".settings-section > :is(.setting-row, label), .routing-heading, .settings-action:has(> .setting-label)";
+  const [help, setHelp] = useState<{ name: string; text: string } | null>(null);
+  const select = (row: HTMLElement | null) => {
+    const name = row?.querySelector(":scope > .setting-label > span")?.textContent?.trim();
+    const text = row?.querySelector(":scope > .setting-description")?.textContent?.trim();
+    if (active.current !== row) {
+      active.current?.removeAttribute("data-help-selected");
+      active.current = row;
+      if (text) row?.setAttribute("data-help-selected", "");
+    }
+    if (name && text) {
+      if (name !== help?.name || text !== help?.text) setHelp({ name, text });
+    } else if (help) setHelp(null);
+  };
+  useLayoutEffect(() => {
+    active.current?.removeAttribute("data-help-selected");
+    active.current = null;
+  }, [tab]);
+  useLayoutEffect(() => {
+    const root = panel.current;
+    if (!root) return;
+    if (active.current && root.contains(active.current)) select(active.current);
+    else select(root.querySelector<HTMLElement>(`:is(${rows}):has(> .setting-description)`));
+  });
+  const activate = (event: SyntheticEvent) => {
+    if (!(event.target instanceof Element) || event.target.closest(".modal")) return;
+    const target = event.target;
+    const row = target.closest<HTMLElement>(rows)
+      ?? target.closest(".routing-rules")?.querySelector<HTMLElement>(".routing-heading")
+      ?? target.closest(".uwp-tools, .uwp-list")?.parentElement?.querySelector<HTMLElement>(".uwp-heading")
+      ?? target.closest(".proxy-import")?.previousElementSibling;
+    if (row instanceof HTMLElement && row.querySelector(":scope > .setting-description")) select(row);
+  };
+  return { help, activate };
 }

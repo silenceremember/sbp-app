@@ -9,6 +9,8 @@ pub struct Controller {
     pub port: u16,
     pub secret: String,
     pub labels: BTreeMap<String, RuleInfo>,
+    #[cfg(windows)]
+    pub(super) zapret_services: Vec<crate::zapret::Service>,
     #[cfg(any(test, target_os = "android"))]
     pub services: Vec<sbp_core::services::ServiceRule>,
     #[cfg(any(test, target_os = "android"))]
@@ -30,6 +32,18 @@ pub struct Connection {
     pub target: String,
 }
 impl Controller {
+    pub(super) async fn for_policy(
+        policy: &mut sbp_core::route_policy::Compiled,
+    ) -> Result<Self, &'static str> {
+        let controller = Self::reserve(std::mem::take(&mut policy.labels)).await?;
+        #[cfg(windows)]
+        let controller = Self {
+            zapret_services: crate::zapret::selectors(policy),
+            ..controller
+        };
+        Ok(controller)
+    }
+
     pub async fn reserve(labels: BTreeMap<String, RuleInfo>) -> Result<Self, &'static str> {
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
@@ -41,6 +55,8 @@ impl Controller {
                 .port(),
             secret: super::credential(48),
             labels,
+            #[cfg(windows)]
+            zapret_services: Vec::new(),
             #[cfg(any(test, target_os = "android"))]
             services: Vec::new(),
             #[cfg(any(test, target_os = "android"))]
