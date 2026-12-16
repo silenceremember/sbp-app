@@ -62,6 +62,10 @@ func main() {
 		_ = encoder.Encode(map[string]string{"error": "vpn_configuration_failed"})
 		return
 	}
+	// Snapshot Windows' original default routes before installing our own.
+	peers := newPeerRoutes(config.Network == nil || config.Network.AutoRoute)
+	defer peers.close()
+	dnsFallback := adaptDNS(configuration, peers.ipv4Only)
 	data, _ := json.Marshal(configuration)
 	ctx, cancel := context.WithCancel(include.Context(context.Background()))
 	defer cancel()
@@ -92,7 +96,7 @@ func main() {
 		_ = encoder.Encode(map[string]string{"error": "vpn_configuration_failed"})
 		return
 	}
-	ready := map[string]any{"ready": true, "dns_reset": reset != nil}
+	ready := map[string]any{"ready": true, "dns_reset": reset != nil, "peer_routes": true, "dns_ipv4_only": dnsFallback}
 	if config.BootstrapDNS != "" {
 		bootstrap, stop, err := startBootstrap(ctx, config.BootstrapDNS)
 		if err != nil {
@@ -105,10 +109,22 @@ func main() {
 	if encoder.Encode(ready) != nil {
 		return
 	}
-	serveControl(input, encoder, reset)
+	serveControl(input, encoder, reset, peers.replace)
 }
 
 const deviceIPv4 = "172.29.255.1"
+
+// Keep IPv6 capture enabled to avoid routing around the adapter. When Windows
+// only had a v4 default route, don't advertise AAAA answers to applications
+// under the default IPv4 preference. Never change explicit IPv6 preferences.
+func adaptDNS(configuration map[string]any, ipv4Only bool) bool {
+	dns, _ := configuration["dns"].(map[string]any)
+	if !ipv4Only || dns["strategy"] != "prefer_ipv4" {
+		return false
+	}
+	dns["strategy"] = "ipv4_only"
+	return true
+}
 
 func waitForDevice(manager adapter.NetworkManager, deadline time.Time) bool {
 	ip := netip.MustParseAddr(deviceIPv4)
@@ -167,13 +183,24 @@ func dnsReset(ctx context.Context, configuration map[string]any) (func(), error)
 
 // Only the already authenticated parent may ask for a reset. EOF and protocol
 // errors always tear down the helper and its routes as before.
-func serveControl(input *bufio.Scanner, output *json.Encoder, reset func()) {
+func serveControl(input *bufio.Scanner, output *json.Encoder, reset func(), replace func([]string) error) {
 	for input.Scan() {
-		if reset == nil || input.Text() != "reset_dns" {
+		if input.Text() == "reset_dns" && reset != nil {
+			reset()
+			if output.Encode(map[string]bool{"dns_reset": true}) != nil {
+				return
+			}
+			continue
+		}
+		var request struct {
+			Peers []string `json:"peers"`
+		}
+		if replace == nil || len(input.Bytes()) > 8192 || json.Unmarshal(input.Bytes(), &request) != nil ||
+			request.Peers == nil || len(request.Peers) > 128 {
 			return
 		}
-		reset()
-		if output.Encode(map[string]bool{"dns_reset": true}) != nil {
+		ok := replace(request.Peers) == nil
+		if output.Encode(map[string]bool{"peer_routes": ok}) != nil || !ok {
 			return
 		}
 	}

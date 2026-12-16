@@ -1,0 +1,102 @@
+/* Keep the caption controls and the draggable region separate from navigation. */
+.app:not(.android) .settings-floating-actions { right: 182px; }
+.app .window-bar > .layout-toggle:hover { color: var(--accent-ink); }
+.app .window-bar > .layout-toggle:disabled { cursor: progress; }
+@media (max-width: 700px) {
+  .app:not(.android) .settings-floating-actions { right: 134px; }
+}
+@media (max-width: 440px) {
+  .app:not(.android) .window-bar nav .nav span { display: none; }
+  .app:not(.android) .window-bar nav .nav { width: 35px; justify-content: center; }
+}
+.app.android.compact-desktop .window-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  min-height: 0;
+  border-bottom: 0;
+}
+.app.android.compact-desktop .window-drag {
+  display: block;
+  min-width: 24px;
+  height: 29px;
+}
+.app.android.compact-desktop .window-bar nav {
+  flex: 0 0 100%;
+  order: 1;
+  border-block: 1px solid var(--border);
+  background: var(--bg);
+}
+.app.android.compact-desktop .window-bar nav .nav {
+  flex: 1 1 0;
+  min-height: 36px;
+  height: 36px;
+  font-size: 12px;
+  gap: 4px;
+}
+.app.android.compact-desktop .window-bar nav .nav span { display: inline; }
+.app.android.compact-desktop .window-bar nav .nav svg { width: 14px; height: 14px; }
+.app.android.compact-desktop .window-bar nav .title-update { margin: 0 4px; padding: 0 5px; }
+.app.android.compact-desktop .settings-floating-actions {
+  position: absolute;
+  top: 3px;
+  right: auto;
+  left: 4px;
+  padding: 0;
+  border: none;
+  gap: 4px;
+  background: transparent;
+}
+.app.android.compact-desktop .settings-floating-actions .button {
+  flex: none;
+  width: auto;
+  padding: 0 6px;
+  min-height: 23px;
+  height: 23px;
+  font-size: 11px;
+  gap: 4px;
+}
+.app.android.compact-desktop .profiles-page .toolbar { padding: 6px 8px; }
+/* The narrow table hides the separate TCP, HTTPS and speed columns. */
+.app .profiles-page .server-measurements { display: none; }
+@media (max-width: 700px) {
+  .app .profiles-page .server-entry .server-identity {
+    height: auto; flex-direction: column; align-items: flex-start; gap: 2px;
+  }
+  .app .profiles-page .server-measurements {
+    display: grid; max-width: 100%; line-height: 15px;
+    font-variant-numeric: tabular-nums;
+  }
+  .app .profiles-page .server-measurements .row-delay {
+    display: block; overflow-wrap: anywhere;
+  }
+}
+.app.android.compact-desktop .configuration-options {
+  top: 112px;
+  max-height: calc(100dvh - 122px);
+}
+.app.android.compact-desktop .bottom-connection { padding: 8px; gap: 7px; }
+.app.android.compact-desktop .android-connection-modes .server-select {
+  min-width: 0;
+  width: 100%;
+}
+.app.android.compact-desktop .android-connection-modes .ui-select-trigger {
+  height: 34px;
+  font-size: 12px;
+}
+.app.android.compact-desktop .bottom-connection .connection-actions .button {
+  padding-inline: 8px;
+  min-height: 36px;
+}
+.app .profiles-page[hidden],
+.app.android.compact-desktop .connection-log[hidden] { display: none; }
+.app.android.compact-desktop .log-docked .log-heading > svg:first-child { display: none; }
+.app.android.compact-desktop .log-heading .log-filters { order: 2; flex: 1 0 100%; }
+.app.android.compact-desktop .bottom-connection .component-indicators .component-name {
+  font-size: 10px;
+}
+@media (max-width: 408px) {
+  .app.android.compact-desktop .window-bar nav .nav svg { display: none; }
+  .app.android.compact-desktop .bottom-connection .traffic { font-size: 10px; }
+  .app.android.compact-desktop .settings-floating-actions .button { font-size: 0; gap: 0; }
+}

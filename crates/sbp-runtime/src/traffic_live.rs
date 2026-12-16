@@ -83,6 +83,7 @@ async fn run() {
     let local = frontend.local_addr().unwrap();
     let (_tx, rx) = watch::channel(Some(proxy::Backend {
         endpoint: engine.endpoint.clone(),
+        probe: None,
         registry: engine.registry.clone(),
     }));
     let server = tokio::spawn(proxy::serve(

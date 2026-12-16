@@ -22,10 +22,52 @@ fn wide(value: &std::ffi::OsStr) -> Vec<u16> {
     value.encode_wide().chain(Some(0)).collect()
 }
 
+// Only the first hop of a chain opens a physical connection. Do not resolve
+// hostnames here: an unrelated CDN address must not become a host route.
+pub fn peer_ips<'a>(
+    profiles: impl Iterator<Item = &'a sbp_core::profiles::Profile>,
+) -> Vec<std::net::IpAddr> {
+    fn collect(
+        protocol: &str,
+        server: &str,
+        config: &serde_json::Value,
+        ips: &mut std::collections::BTreeSet<std::net::IpAddr>,
+    ) {
+        if matches!(protocol, "chain" | "policy") {
+            if let Some(members) = config["resolved_members"].as_array() {
+                for member in members {
+                    collect(
+                        member["protocol"].as_str().unwrap_or_default(),
+                        member["server"].as_str().unwrap_or_default(),
+                        &member["config"],
+                        ips,
+                    );
+                    if protocol == "chain" {
+                        break;
+                    }
+                }
+            }
+        } else if protocol != "custom" && !protocol.starts_with("bypass-") {
+            if let Ok(ip) = server.trim_matches(['[', ']']).parse::<std::net::IpAddr>() {
+                ips.insert(ip);
+            }
+        }
+    }
+    let mut ips = std::collections::BTreeSet::new();
+    for profile in profiles {
+        collect(&profile.protocol, &profile.server, &profile.config, &mut ips);
+    }
+    ips.into_iter().collect()
+}
+
 pub struct Control {
     stream: TcpStream,
     dns_reset: bool,
+    peer_routes: bool,
     pub(super) bootstrap: Option<super::Bootstrap>,
+    // The adapter and its selectors outlive individual transports. Keep
+    // monitoring them during reconnects and handoffs to another profile.
+    zapret: Option<super::zapret::Watch>,
 }
 
 impl Control {
@@ -69,8 +111,10 @@ impl Control {
         Ok(Self {
             stream,
             bootstrap,
+            zapret: None,
             // Legacy helpers shut down on any input line after the handshake.
             dns_reset: result["dns_reset"] == true,
+            peer_routes: result["peer_routes"] == true,
         })
     }
 
@@ -81,8 +125,23 @@ impl Control {
         if !self.dns_reset {
             return Ok(false);
         }
+        self.command(b"reset_dns\n", "dns_reset").await?;
+        Ok(true)
+    }
+
+    pub async fn set_peers(&mut self, peers: &[std::net::IpAddr]) -> Result<(), &'static str> {
+        if !self.peer_routes {
+            return Ok(());
+        }
+        let line = format!("{}\n", serde_json::json!({"peers":peers}));
+        self.command(line.as_bytes(), "peer_routes")
+            .await
+            .map_err(|_| "vpn_peer_route_failed")
+    }
+
+    async fn command(&mut self, request: &[u8], key: &str) -> Result<(), &'static str> {
         let reset = async {
-            self.stream.write_all(b"reset_dns\n").await?;
+            self.stream.write_all(request).await?;
             let mut line = String::new();
             BufReader::new(&mut self.stream)
                 .take(128)
@@ -91,11 +150,11 @@ impl Control {
             Ok::<_, std::io::Error>(
                 line.ends_with('\n')
                     && serde_json::from_str::<serde_json::Value>(&line)
-                        .is_ok_and(|reply| reply["dns_reset"] == true),
+                        .is_ok_and(|reply| reply[key] == true),
             )
         };
         match tokio::time::timeout(Duration::from_secs(2), reset).await {
-            Ok(Ok(true)) => Ok(true),
+            Ok(Ok(true)) => Ok(()),
             _ => Err("vpn_control_failed"),
         }
     }
@@ -195,7 +254,12 @@ pub async fn start(
                 .map_err(|_| "vpn_control_failed")?;
             let result: serde_json::Value =
                 serde_json::from_str(&line).map_err(|_| "vpn_control_failed")?;
-            return Control::ready(reader.into_inner(), &result);
+            let mut channel = Control::ready(reader.into_inner(), &result)?;
+            if result["dns_ipv4_only"] == true {
+                super::Details::default().info("tun_dns_ipv4_only");
+            }
+            channel.zapret = super::zapret::watch(settings, Some(controller.clone()));
+            return Ok(channel);
         }
     })
     .await
@@ -214,6 +278,36 @@ mod tests {
             .unwrap();
         let (helper, _) = listener.accept().await.unwrap();
         (Control::ready(control, &ready).unwrap(), helper)
+    }
+
+    #[test]
+    fn only_first_hops_require_physical_routes() {
+        let mut p = sbp_core::profiles::import_link(
+            "vless://11111111-1111-4111-8111-111111111111@example.test:443?security=tls",
+        )
+        .unwrap();
+        assert!(peer_ips([&p].into_iter()).is_empty());
+        p.protocol = "chain".into();
+        p.config = serde_json::json!({"resolved_members":[
+            {"protocol":"amneziawg","server":"192.0.2.1"},
+            {"protocol":"vless","server":"192.0.2.2"}
+        ]});
+        assert_eq!(peer_ips([&p, &p].into_iter()), vec![std::net::IpAddr::from([192,0,2,1])]);
+        p.protocol = "policy".into();
+        assert_eq!(peer_ips([&p].into_iter()).len(), 2);
+    }
+
+    #[tokio::test]
+    async fn peer_switch_is_acknowledged_and_can_clear_the_last_route() {
+        let (mut control, mut helper) = pair(serde_json::json!({"ready":true, "peer_routes":true})).await;
+        let task = tokio::spawn(async move {
+            let mut line = String::new();
+            BufReader::new(&mut helper).read_line(&mut line).await.unwrap();
+            assert_eq!(line, "{\"peers\":[]}\n");
+            helper.write_all(b"{\"peer_routes\":true}\n").await.unwrap();
+        });
+        control.set_peers(&[]).await.unwrap();
+        task.await.unwrap();
     }
 
     #[tokio::test]

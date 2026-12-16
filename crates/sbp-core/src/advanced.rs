@@ -13,8 +13,28 @@ pub struct RouteRule {
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
+pub struct ZapretSettings {
+    pub discord: bool,
+    pub youtube: bool,
+    pub strategy: String,
+}
+
+impl Default for ZapretSettings {
+    fn default() -> Self {
+        Self {
+            discord: false,
+            youtube: false,
+            strategy: "ALT12".into(),
+        }
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Advanced {
     pub network: crate::network::Network,
+    pub zapret: ZapretSettings,
+    pub services: crate::services::Services,
     pub rules: Vec<RouteRule>,
     pub bypass_lan: bool,
     pub block_ads: bool,
@@ -31,6 +51,8 @@ impl Default for Advanced {
     fn default() -> Self {
         Self {
             network: Default::default(),
+            zapret: Default::default(),
+            services: Default::default(),
             rules: Vec::new(),
             bypass_lan: false,
             block_ads: false,
@@ -48,6 +70,7 @@ impl Default for Advanced {
 impl Advanced {
     pub fn validate(&self) -> Result<(), &'static str> {
         self.network.validate()?;
+        self.services.validate()?;
         if !["proxy", "direct"].contains(&self.default_route.as_str()) {
             return Err("invalid_routing_mode");
         }

@@ -19,7 +19,7 @@ class SbpNetworkService: Service() {
         val open = PendingIntent.getActivity(this, 0, launch, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val notification = NotificationCompat.Builder(this, "sbp-network")
             .setSmallIcon(applicationInfo.icon).setContentTitle("SBP App")
-            .setContentText("Прокси работает · открыть управление")
+            .setContentText("Локальный прокси работает")
             .setContentIntent(open).setOngoing(true).setSilent(true).build()
         if (Build.VERSION.SDK_INT >= 34) startForeground(1001, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         else startForeground(1001, notification)

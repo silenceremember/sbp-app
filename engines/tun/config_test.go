@@ -9,6 +9,27 @@ import (
 	"testing"
 )
 
+func TestAdaptiveDNSKeepsExplicitPreferencesAndIPv6Capture(t *testing.T) {
+	for _, strategy := range []string{"prefer_ipv4", "prefer_ipv6", "ipv6_only", "ipv4_only"} {
+		for _, v4Only := range []bool{false, true} {
+			config, err := makeConfiguration(t.TempDir(), Config{Port: 10080, DNSConfig: map[string]any{"strategy": strategy}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := strategy
+			if v4Only && strategy == "prefer_ipv4" {
+				want = "ipv4_only"
+			}
+			if adaptDNS(config, v4Only) != (want != strategy) || config["dns"].(map[string]any)["strategy"] != want {
+				t.Fatalf("unexpected DNS mode for %s / v4-only=%v", strategy, v4Only)
+			}
+			if len(config["inbounds"].([]any)[0].(map[string]any)["address"].([]string)) != 2 {
+				t.Fatal("lost IPv6 interception")
+			}
+		}
+	}
+}
+
 func TestDeviceRoutingAndDNSAreAcceptedByBundledEngine(t *testing.T) {
 	for _, mode := range []string{"engine", "proxy", "direct"} {
 		var c Config

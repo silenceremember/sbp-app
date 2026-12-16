@@ -70,6 +70,9 @@ pub fn duplicate_ids(lib: &Library, ids: &[String]) -> Result<Vec<String>, &'sta
         .collect())
 }
 pub fn ensure_removable(lib: &Library, ids: &[String]) -> Result<(), &'static str> {
+    if lib.settings.advanced.services.rules.iter().any(|r|r.mode=="profile" && ids.contains(&r.target)){
+        return Err("profile_in_routing_rule");
+    }
     selected(lib, ids)?;
     if lib
         .settings

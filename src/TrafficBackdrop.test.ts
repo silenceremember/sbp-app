@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { trafficRate } from "./TrafficBackdrop";
 describe("traffic sampling", () => {
+  it("resets the speed on profile switch even if both counters increased", () => {
+    const first = { profile: "a", at: 1000, sent: 120, received: 850, active: true };
+    const next = { profile: "b", at: 2000, sent: 300, received: 2000, active: true };
+    expect(trafficRate(first, next)).toEqual({ at: 2000, down: 0, up: 0 });
+    expect(trafficRate(next, { ...next, at: 2500, received: 2512 }))
+      .toEqual({ at: 2500, down: 1024, up: 0 });
+  });
   it("uses elapsed time for delayed polls and suppresses reconnect/reset spikes", () => {
     const start = { at: 1000, sent: 100, received: 500, active: true };
     expect(

@@ -1,5 +1,5 @@
 import { memo } from "react";
-import { ChevronRight } from "lucide-react";
+import { ChevronRight, CircleAlert, Info, Layers, TriangleAlert } from "lucide-react";
 import type { Entry } from "./journal";
 import "./journal.css";
 
@@ -21,15 +21,18 @@ function groups(entries: Entry[]) {
 
 const JournalLine = memo(function JournalLine({ entry, count, onInspect }: { entry: Entry; count: number; onInspect: () => void }) {
   const t = entry.traffic;
+  const EventIcon = entry.level === "warn" ? TriangleAlert : entry.level === "error" ? CircleAlert : Info;
   const time = <time>{entry.time}</time>;
   if (!t) return (
     <section className={"journal-service " + entry.level}>
       {time}
-      <span className="journal-category">{categories[entry.level]}</span>
+      <span className="journal-category" title={categories[entry.level]}>
+        <EventIcon aria-label={categories[entry.level]} size={13} />
+      </span>
       <span className="journal-message">{entry.text}</span>
     </section>
   );
-  const summary = t.outcome.startsWith("Истекло время") ? "Истекло время" :
+  const summary = entry.route === "block" ? t.outcome : t.outcome.startsWith("Истекло время") ? "Истекло время" :
     t.state === "closed" ? "Закрыто до ответа" : t.outcome;
   return (
     <details onToggle={(e) => {
@@ -51,10 +54,10 @@ const JournalLine = memo(function JournalLine({ entry, count, onInspect }: { ent
         <span className="journal-address">
           <ChevronRight size={11} aria-hidden="true" />
           <span dir="ltr">{t.endpoint}</span>
-          {count > 1 && <small aria-label={count + " соединений"}>×{count}</small>}
+          {count > 1 && <small aria-label={"Соединений: " + count} title={"Соединений: " + count}><Layers size={11} aria-hidden="true" />{count}</small>}
         </span>
         <span className="journal-path">{t.label}</span>
-        <span className="journal-target">{t.server || t.policy || (entry.route === "direct" ? "Без прокси" : "")}</span>
+        <span className="journal-target">{t.server || t.policy}</span>
         <span className="journal-outcome">{summary}</span>
       </summary>
       <dl>

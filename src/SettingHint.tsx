@@ -100,6 +100,15 @@ export function SettingHint({ children }: { children: ReactNode }) {
   );
 }
 
+const fieldHints: Record<string, string> = {
+  "MTU": "Максимальный размер пакета в байтах. Допустимы значения от 1280 до 9000.",
+  "Сетевой стек": "Определяет, как VPN обрабатывает пакеты. Если соединение работает стабильно, оставьте текущее значение.",
+  "Уровень журнала": "Отладка показывает подробности работы движка. Для повседневной работы достаточно предупреждений и ошибок.",
+  "DNS для прямых подключений": "Сервер, к которому приложение обращается за адресами сайтов при подключении напрямую.",
+  "Отключить DNS-кэш": "Запрашивать адреса заново, даже если ответ уже получен. Это может замедлить открытие сайтов.",
+  "Таймаут теста скорости, с": "Сколько секунд ждать результата проверки одного профиля.",
+};
+
 export function SettingLabel({
   children,
   hint,
@@ -107,6 +116,7 @@ export function SettingLabel({
   children: ReactNode;
   hint?: ReactNode;
 }) {
+  if (typeof children === "string") hint ??= fieldHints[children];
   const words =
     typeof children === "string" && hint ? children.trim().split(/\s+/) : null;
   const tail = words?.pop();

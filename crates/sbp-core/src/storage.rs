@@ -92,6 +92,8 @@ pub struct Library {
     pub selected: Option<String>,
     #[serde(default)]
     pub subscriptions: Vec<crate::subscription::SavedSubscription>,
+    #[serde(default,skip_serializing_if="std::collections::BTreeMap::is_empty")]
+    pub wifi_services:std::collections::BTreeMap<String,crate::services::Services>,
 }
 
 #[derive(Serialize)]
@@ -108,6 +110,7 @@ impl Library {
     fn fresh() -> Self {
         let mut library = Self::default();
         library.settings.system_proxy = cfg!(windows);
+        if cfg!(target_os="android") { library.settings.connection_mode="vpn".into(); }
         library
     }
 
@@ -271,7 +274,8 @@ impl Library {
     pub fn remove(&mut self, ids: &[String]) {
         self.profiles.retain(|p| !ids.contains(&p.id));
         if self.selected.as_ref().is_some_and(|id| ids.contains(id)) {
-            self.selected = self.profiles.first().map(|p| p.id.clone());
+            // Deleting a profile must not authorize a different automatic route.
+            self.selected = None;
         }
     }
 }

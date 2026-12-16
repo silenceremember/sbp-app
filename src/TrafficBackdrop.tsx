@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { Runtime } from "./api";
 
-type Counter = { at: number; sent: number; received: number; active: boolean };
+type Counter = { at: number; sent: number; received: number; active: boolean; profile?: string | null };
 export type TrafficPoint = { at: number; down: number; up: number };
 export function trafficRate(
   previous: Counter | null,
@@ -11,6 +11,7 @@ export function trafficRate(
   const valid =
     previous &&
     previous.active &&
+    previous.profile === current.profile &&
     current.active &&
     seconds > 0 &&
     current.sent >= previous.sent &&
@@ -29,7 +30,8 @@ export function useTrafficHistory(runtime: Runtime) {
       at: performance.now(),
       sent: runtime.sent,
       received: runtime.received,
-      active: runtime.session_active,
+      active: runtime.session_active && runtime.state === 'connected',
+      profile: runtime.profile_id,
     };
     const point = trafficRate(previous.current, current);
     previous.current = current;
@@ -40,9 +42,9 @@ export function useTrafficHistory(runtime: Runtime) {
   return points;
 }
 function rate(value: number) {
-  if (value >= 1048576) return `${(value / 1048576).toFixed(1)} МБ/с`;
-  if (value >= 1024) return `${(value / 1024).toFixed(1)} КБ/с`;
-  return `${Math.round(value)} Б/с`;
+  if (value >= 1048576) return `${(value / 1048576).toFixed(1)} МБ в секунду`;
+  if (value >= 1024) return `${(value / 1024).toFixed(1)} КБ в секунду`;
+  return `${Math.round(value)} Б в секунду`;
 }
 export function TrafficBackdrop({ points }: { points: TrafficPoint[] }) {
   const canvas = useRef<HTMLCanvasElement>(null);
@@ -61,7 +63,7 @@ export function TrafficBackdrop({ points }: { points: TrafficPoint[] }) {
     function paint(now: number) {
       if (!width || !height) return;
       const history = latest.current;
-      const right = reduced.matches ? (history.at(-1)?.at ?? now) : now;
+      const right = reduced.matches ? (history[history.length - 1]?.at ?? now) : now;
       const visible = history.filter((p) => p.at >= right - 120000);
       const peak = Math.max(1024, ...visible.flatMap((p) => [p.down, p.up]));
       const target = 2 ** Math.ceil(Math.log2(peak));
@@ -90,7 +92,7 @@ export function TrafficBackdrop({ points }: { points: TrafficPoint[] }) {
         context!.beginPath();
         context!.moveTo(coordinates[0][0], height);
         for (const [x, y] of coordinates) context!.lineTo(x, y);
-        context!.lineTo(width, coordinates.at(-1)![1]);
+        context!.lineTo(width, coordinates[coordinates.length - 1][1]);
         context!.lineTo(width, height);
         context!.closePath();
         const gradient = context!.createLinearGradient(0, 0, 0, height);
@@ -104,7 +106,7 @@ export function TrafficBackdrop({ points }: { points: TrafficPoint[] }) {
         coordinates.forEach(([x, y], i) =>
           i ? context!.lineTo(x, y) : context!.moveTo(x, y),
         );
-        context!.lineTo(width, coordinates.at(-1)![1]);
+        context!.lineTo(width, coordinates[coordinates.length - 1][1]);
         context!.strokeStyle = colorValue;
         context!.globalAlpha = 0.1;
         context!.lineWidth = 1;
@@ -139,7 +141,7 @@ export function TrafficBackdrop({ points }: { points: TrafficPoint[] }) {
       resize.disconnect();
     };
   }, []);
-  const current = points.at(-1);
+  const current = points[points.length - 1];
   return (
     <div
       className="traffic-backdrop"

@@ -132,7 +132,10 @@ impl Details {
             ..Default::default()
         }
     }
-    pub(crate) fn port_changed(settings: &sbp_core::storage::Settings, requested_port: u16) -> Self {
+    pub(crate) fn port_changed(
+        settings: &sbp_core::storage::Settings,
+        requested_port: u16,
+    ) -> Self {
         Self {
             requested_port: Some(requested_port),
             ..Self::connection(settings)
@@ -213,10 +216,20 @@ pub fn record(engine: &str, message: &str) {
                     | "system_proxy_guardian_exited"
                     | "vpn_helper_exited"
                     | "awg_upstream_failed"
+                    | "awg_profile_in_use"
+                    | "awg_handshake_timeout"
+                    | "awg_dns_failed"
+                    | "awg_https_failed"
+                    | "zapret_auto_failed"
+                    | "zapret_auto_local_optional"
+                    | "zapret_auto_direct"
                     | "chain_upstream_unavailable"
             ))
     {
         return push_event(engine, message);
+    }
+    if engine == "runtime" && message == "zapret_auto_vpn" {
+        return Details::default().info("zapret_auto_vpn");
     }
     let message = if let Ok(value) = serde_json::from_str::<serde_json::Value>(message) {
         let Some(error) = value["error"].as_str() else {
@@ -315,16 +328,52 @@ pub fn events(after: u64) -> Vec<EngineEvent> {
         .cloned()
         .collect()
 }
+// The readiness client authenticates to SOCKS and deliberately disconnects
+// before CONNECT. Xray writes a rejection even though the listener is ready.
+// Match only that local socket, once, within its own engine process.
+#[derive(Clone, Default)]
+pub(super) struct Readiness(std::sync::Arc<std::sync::atomic::AtomicU16>);
+impl Readiness {
+    pub(super) fn note(&self, stream: &tokio::net::TcpStream) {
+        if let Ok(addr) = stream.local_addr() {
+            self.0.store(addr.port(), std::sync::atomic::Ordering::Release);
+        }
+    }
+
+    pub(super) fn is_expected_close(&self, engine: &str, line: &str) -> bool {
+        use std::sync::atomic::Ordering;
+        if engine != "xray" {
+            return false;
+        }
+        let port = self.0.load(Ordering::Acquire);
+        if port == 0 {
+            return false;
+        }
+        let Some((_, tail)) = line.trim_end().rsplit_once("from tcp:127.0.0.1:") else {
+            return false;
+        };
+        let Some((source, reason)) = tail.split_once(" rejected ") else {
+            return false;
+        };
+        source.parse::<u16>() == Ok(port)
+            && reason.trim_start() == "proxy/socks: failed to read request > EOF"
+            && self.0.compare_exchange(port, 0, Ordering::AcqRel, Ordering::Relaxed).is_ok()
+    }
+}
 pub async fn read_errors<R: tokio::io::AsyncRead + Unpin>(stream: R, engine: String) {
-    read_engine_errors(stream, engine, None).await
+    read_engine_errors(stream, engine, None, Readiness::default()).await
 }
 pub(super) async fn read_engine_errors<R: tokio::io::AsyncRead + Unpin>(
     mut stream: R,
     engine: String,
     mut router: Option<crate::traffic::Router>,
+    readiness: Readiness,
 ) {
     let mut process = |line: &[u8]| {
         let line = String::from_utf8_lossy(line);
+        if readiness.is_expected_close(&engine, &line) {
+            return;
+        }
         if let Some(router) = &mut router {
             let line = line.trim_end_matches('\r');
             router.observe(line);
@@ -357,6 +406,91 @@ pub(super) async fn read_engine_errors<R: tokio::io::AsyncRead + Unpin>(
     }
 }
 
+// Only run on an explicit diagnostic request. These are service checks over
+// the app's local listener, not a playback test or a test of another app's TUN.
+// Never follow a redirect with user cookies or store response bodies/URLs.
+#[derive(Clone, serde::Serialize)]
+pub struct YouTubeChecks {
+    pub page: String,
+    pub thumbnails: String,
+    pub redirector: String,
+}
+
+fn youtube_result(
+    status: u16,
+    expected: u16,
+    content_type: &str,
+    expected_type: &str,
+    location: &str,
+) -> String {
+    if expected_type == "text/html"
+        && (300..400).contains(&status)
+        && url::Url::parse(location).is_ok_and(|url| {
+            url.scheme() == "https" && url.host_str() == Some("consent.youtube.com")
+        })
+    {
+        return "consent".into();
+    }
+    if status != expected {
+        return format!("http_{status}");
+    }
+    if !expected_type.is_empty()
+        && !content_type
+            .split(';')
+            .next()
+            .is_some_and(|t| t.trim().eq_ignore_ascii_case(expected_type))
+    {
+        return "unexpected".into();
+    }
+    "ok".into()
+}
+
+async fn youtube_checks(port: u16) -> Option<YouTubeChecks> {
+    let proxy = reqwest::Proxy::all(format!("socks5h://127.0.0.1:{port}")).ok()?;
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .proxy(proxy)
+        .timeout(Duration::from_secs(8))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .ok()?;
+    let probe = async |url: &'static str, expected: u16, expected_type: &'static str| {
+        let response = match client.get(url).send().await {
+            Ok(r) => r,
+            Err(e) if e.is_timeout() => return "timeout".to_owned(),
+            Err(_) => return "network".to_owned(),
+        };
+        let header = |name| {
+            response
+                .headers()
+                .get::<&str>(name)
+                .and_then(|h| h.to_str().ok())
+                .unwrap_or_default()
+        };
+        youtube_result(
+            response.status().as_u16(),
+            expected,
+            header("content-type"),
+            expected_type,
+            header("location"),
+        )
+    };
+    let (page, thumbnails, redirector) = tokio::join!(
+        probe("https://www.youtube.com/shorts/", 200, "text/html"),
+        probe(
+            "https://i.ytimg.com/vi/dQw4w9WgXcQ/default.jpg",
+            200,
+            "image/jpeg"
+        ),
+        probe("https://redirector.googlevideo.com/generate_204", 204, ""),
+    );
+    Some(YouTubeChecks {
+        page,
+        thumbnails,
+        redirector,
+    })
+}
+
 #[derive(Clone, serde::Serialize)]
 pub struct Report {
     pub checked_at: Option<i64>,
@@ -367,12 +501,14 @@ pub struct Report {
     pub mode: String,
     pub dns_udp: Option<bool>,
     pub https: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub youtube: Option<YouTubeChecks>,
     pub latency_ms: Option<u64>,
     pub switches: u64,
     pub events: Vec<EngineEvent>,
 }
 pub async fn report(status: &crate::Status, check: bool) -> Report {
-    let (dns, https) = if check && status.state == "connected" {
+    let (dns, https, youtube) = if check && status.state == "connected" {
         if let Some(port) = status.port {
             let dns = udp_dns(port);
             let local = crate::Endpoint {
@@ -382,13 +518,13 @@ pub async fn report(status: &crate::Status, check: bool) -> Report {
             };
             let web =
                 crate::check_connection(&local, "https://www.gstatic.com/generate_204", false);
-            let (dns, https) = tokio::join!(dns, web);
-            (Some(dns), Some(https.is_ok()))
+            let (dns, https, youtube) = tokio::join!(dns, web, youtube_checks(port));
+            (Some(dns), Some(https.is_ok()), youtube)
         } else {
-            (None, None)
+            (None, None, None)
         }
     } else {
-        (None, None)
+        (None, None, None)
     };
     Report {
         checked_at: check.then(sbp_core::subscription::now),
@@ -399,6 +535,7 @@ pub async fn report(status: &crate::Status, check: bool) -> Report {
         mode: status.mode.clone(),
         dns_udp: dns,
         https,
+        youtube,
         latency_ms: status.latency_ms,
         switches: status.switches,
         events: events(0),
@@ -408,6 +545,40 @@ pub async fn report(status: &crate::Status, check: bool) -> Report {
 #[cfg(test)]
 mod privacy_tests {
     use super::*;
+    #[test]
+    fn only_our_own_xray_socks_readiness_eof_is_expected() {
+        let ready = Readiness::default();
+        let line = "12:20:00 from tcp:127.0.0.1:50123 rejected  proxy/socks: failed to read request > EOF\r";
+        assert!(!ready.is_expected_close("xray", line));
+        ready.0.store(50123, std::sync::atomic::Ordering::Release);
+        assert!(!ready.is_expected_close("sing-box", line));
+        assert!(!ready.is_expected_close("xray", &line.replace("50123", "50124")));
+        assert!(!ready.is_expected_close("xray", &line.replace("EOF", "authentication failed")));
+        assert!(!ready.is_expected_close("xray", &line.replace("127.0.0.1", "192.0.2.1")));
+        assert!(ready.clone().is_expected_close("xray", line));
+        assert!(!ready.is_expected_close("xray", line));
+    }
+    #[test]
+    fn youtube_reports_only_status_and_detects_consent_and_wrong_content() {
+        let page = |code, redirect| {
+            youtube_result(code, 200, "text/html; charset=utf-8", "text/html", redirect)
+        };
+        assert_eq!(page(200, ""), "ok");
+        assert_eq!(
+            page(302, "https://consent.youtube.com/m?continue=private"),
+            "consent"
+        );
+        assert_eq!(
+            page(302, "https://consent.youtube.com.invalid/?secret"),
+            "http_302"
+        );
+        assert_eq!(page(403, "https://example.com/private"), "http_403");
+        assert_eq!(
+            youtube_result(200, 200, "text/html", "image/jpeg", ""),
+            "unexpected"
+        );
+        assert_eq!(youtube_result(204, 204, "", "", ""), "ok");
+    }
     #[tokio::test]
     async fn report_cannot_contain_raw_credentials_addresses_or_log_lines() {
         record(

@@ -1,10 +1,17 @@
 # SBP App
 
-Клиент для Windows x64. Импортируйте подписку SBP или отдельный профиль, выберите сервер и протокол, затем нажмите «Подключить». Для мониторинга доступны журнал событий и список соединений.
+Клиент для Windows x64 и Android ARM64. Импортируйте подписку SBP или отдельный профиль, выберите сервер и протокол, затем нажмите «Подключить». Для мониторинга доступны журнал событий и список соединений.
 
 ## Установка и запуск
 
-[Скачать SBP App для Windows x64](https://silenceremember.github.io/sbp-app/) или [открыть все выпуски на GitHub](../../releases).
+[Скачать бета-версию на GitHub](https://github.com/silenceremember/sbp-app/releases/tag/v0.3.0-beta.23)
+
+- **Windows x64**. Для установки скачайте файл с окончанием `setup.exe`. Для запуска без установки распакуйте `portable.zip`.
+- **Android 8 и новее, ARM64**. Скачайте `android-arm64.apk` и подтвердите установку на телефоне. Обновляйте поверх старой подписанной версии, чтобы сохранить настройки. На лимитированной сети нажмите «Загрузить» в разделе «Обновления».
+
+По умолчанию клиент проверяет обновления примерно через 30 секунд после запуска, затем раз в 6 часов. Проверить сразу можно в разделе «Настройки» → «Обновления». Установка на Android требует подтверждения пользователя.
+
+### Windows
 
 При новой установке выбран системный прокси. После импорта клиент выбирает первый доступный профиль, сохраняя прежний выбор, если он ещё доступен. Для подключения нажмите «Подключить». Существующие настройки при обновлении сохраняются.
 
@@ -18,7 +25,7 @@
 
 Клиент распаковывает исполняемые модули, сетевые движки и лицензии в общий кэш текущего пользователя `%LOCALAPPDATA%\SBP App Portable\`. При замене portable-версии закройте приложение, сохраните резервную копию конфигурации и замените только `sbp-app.exe`.
 
-## Ссылка для Telegram
+## Передача ссылки на подписку
 
 [Создайте личную ссылку](https://silenceremember.github.io/sbp-app/#share) из HTTPS-адреса подписки для одного устройства. Передайте её только владельцу устройства. Она содержит ключ доступа. Страница обрабатывает адрес локально в браузере.
 
@@ -82,6 +89,10 @@ npm.cmd test
 cargo test --locked -p sbp-core -p sbp-runtime
 ```
 
+## Сборка Android ARM64
+
+Используйте JDK 21, Android SDK 36 с Build Tools 36.0.0, NDK и Rust с целью `aarch64-linux-android`. Проверьте окружение командой `./scripts/local.ps1 doctor`. После установки зависимостей интерфейса запустите `./scripts/local.ps1 android`. Для сборки со своей подписью изучите `scripts/new-android-key.ps1` и `scripts/sign-android-release.ps1`. Ключ для обновления должен совпадать с ключом установленного приложения.
+
 ## Лицензии и исходный код
 
 Исходный код SBP App распространяется по [GPL-3.0-only](LICENSE). В этом репозитории находятся [интерфейс](src), [клиент Tauri](src-tauri), [библиотеки и загрузчик portable](crates) и [вспомогательные модули Go](engines). Для воспроизведения сборки используйте исходники соответствующего тега.
@@ -92,6 +103,7 @@ cargo test --locked -p sbp-core -p sbp-runtime
 | --- | --- |
 | [Xray-core v26.11.9](https://github.com/XTLS/Xray-core/tree/v26.11.9) | MPL-2.0 |
 | [sing-box v1.14.4](https://github.com/SagerNet/sing-box/tree/v1.14.4) | [GPL-3.0-or-later и условия использования названия](https://github.com/SagerNet/sing-box/blob/v1.14.4/LICENSE) |
+| [ByeDPI v0.17.3](https://github.com/hufrea/byedpi/tree/v0.17.3) | [Лицензия](crates/sbp-platform/android/src/main/assets/licenses/ByeDPI.txt) |
 | [Wintun](https://www.wintun.net/) | Wintun Prebuilt Binaries License для поставляемой DLL |
 | [amneziawg-go v3.1.20260828](https://github.com/amnezia-vpn/amneziawg-go/tree/v3.1.20260828) | [MIT](engines/transport/AMNEZIAWG-GO-LICENSE.txt) |
 | [whitelist-bypass v0.5.3](https://github.com/kulikov0/whitelist-bypass/tree/v0.5.3) | [MIT](engines/transport/WHITELIST-BYPASS-LICENSE.txt) |

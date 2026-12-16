@@ -178,5 +178,10 @@ export function useProfileSelection(
       suppressClick.current = false;
     }
   }
-  return { container, box, pick, begin, clickCapture };
+  function selectOne(id: string) {
+    anchor.current = id;
+    setChecked(new Set([id]));
+    highlight(id);
+  }
+  return { container, box, pick, selectOne, begin, clickCapture };
 }

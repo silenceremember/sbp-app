@@ -54,6 +54,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 
 [[package]]
+name = "arbitrary"
+version = "1.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3bc62ac97cc33321f50863d514c3bc38a453947a8f9e781137e47c7401020aed"
+dependencies = [
+ "derive_arbitrary",
+]
+
+[[package]]
 name = "asn1-rs"
 version = "0.7.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -802,6 +811,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9e9de72ce2ad1f90dc62fa25f0f430ef85eb4b0d8fa0be4f30373bc40a21d28e"
 dependencies = [
  "serde_core",
+]
+
+[[package]]
+name = "derive_arbitrary"
+version = "1.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1b034bd7d5f032402a2479444dcc6f74e36a03f31854d41680fb240ef682a1ac"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -3509,12 +3529,13 @@ dependencies = [
 
 [[package]]
 name = "sbp-app"
-version = "0.3.0-beta.9"
+version = "0.3.0-beta.23"
 dependencies = [
  "base64 0.22.1",
  "image",
  "qrcode",
  "reqwest 0.12.28",
+ "ring",
  "rqrr",
  "sbp-core",
  "sbp-runtime",
@@ -3530,6 +3551,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "url",
+ "zip",
 ]
 
 [[package]]
@@ -3555,7 +3577,7 @@ dependencies = [
 
 [[package]]
 name = "sbp-portable"
-version = "0.3.0-beta.9"
+version = "0.3.0-beta.23"
 dependencies = [
  "embed-resource",
  "flate2",
@@ -3565,7 +3587,7 @@ dependencies = [
 
 [[package]]
 name = "sbp-runtime"
-version = "0.3.0-beta.9"
+version = "0.3.0-beta.23"
 dependencies = [
  "base64 0.22.1",
  "rand 0.8.8",
@@ -5917,6 +5939,19 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "zip"
+version = "4.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "caa8cd6af31c3b31c6631b8f483848b91589021b28fffe50adada48d4f4d2ed1"
+dependencies = [
+ "arbitrary",
+ "crc32fast",
+ "flate2",
+ "indexmap 2.14.2",
+ "memchr",
 ]
 
 [[package]]

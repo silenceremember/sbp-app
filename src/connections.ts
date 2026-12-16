@@ -1,4 +1,60 @@
-import type { Library, Profile, Subscription } from "./api";
+import type { Library, Profile, Runtime, Subscription, TestKind, TestResults } from "./api";
+
+export function httpsDelay(
+  id: string,
+  runtime: Pick<Runtime, "state" | "profile_id" | "latency_ms">,
+  tests: TestResults,
+) {
+  const live = runtime.state === "connected" && runtime.profile_id === id;
+  const manual = tests[id]?.delay;
+  const ms = live ? runtime.latency_ms : manual?.ok ? manual.latency_ms : null;
+  return { live, ms };
+}
+
+type ProfileMeasurement = {
+  kind: TestKind;
+  label: string;
+  value: string;
+  failed: boolean;
+  error?: string | null;
+};
+
+// On narrow screens the three measurement columns are hidden. Only show
+// readings for this row's protocol, using the same live HTTPS value as desktop.
+export function profileMeasurements(
+  delay: ReturnType<typeof httpsDelay>,
+  tests?: TestResults[string],
+): ProfileMeasurement[] {
+  const readings: ProfileMeasurement[] = [];
+  if (!delay.live && !tests) return readings;
+  for (const kind of ["tcp", "delay", "speed"] as const) {
+    const live = kind === "delay" && delay.live;
+    const result = live ? undefined : tests?.[kind];
+    if (!live && !result) continue;
+    const reading = kind === "delay" ? delay.ms : kind === "tcp" ? result?.latency_ms : result?.mbps;
+    const unavailable = result?.error === "tcp_test_not_applicable";
+    const failed = result?.ok === false || reading == null;
+    let value: string;
+    if (unavailable) value = "Недоступно";
+    else if (failed) value = live ? "Нет ответа" : "Ошибка";
+    else if (kind === "speed") value = reading.toFixed(1).replace(".", ",") + " Mbps";
+    else value = reading + " мс";
+    readings.push({
+      kind,
+      label: kind === "delay" ? "HTTPS" : kind === "tcp" ? "TCP" : "Скорость",
+      value,
+      failed: failed && !unavailable,
+      error: result?.error,
+    });
+  }
+  return readings;
+}
+
+export function compareDelay(left: number | null, right: number | null, reverse: boolean) {
+  if (left === null) return right === null ? 0 : 1;
+  if (right === null) return -1;
+  return reverse ? right - left : left - right;
+}
 
 // Match the server's expiry/7-day warning logic; the date label never changes.
 export function subscriptionExpiry(value: string, now = Date.now()) {

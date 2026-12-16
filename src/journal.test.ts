@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { ConnectionJournal, type EngineEvent, type TrafficEvent } from "./journal";
+import { ConnectionJournal, engineText, type EngineEvent, type TrafficEvent } from "./journal";
 
 const failed: EngineEvent = {
   id: 1,
@@ -12,6 +12,61 @@ const failed: EngineEvent = {
 };
 
 describe("connection journal", () => {
+  it.each([
+    ["vpn_route_amnezia", "к серверу через Amnezia", "Отключите VPN в Amnezia"],
+    ["vpn_route_other", "к серверу через другой VPN", "Отключите его"],
+    ["vpn_amnezia_active", "Туннель Amnezia активен", "отключите его в Amnezia"],
+    ["vpn_tunnel_active", "режиму «VPN устройства»", "Отключите его"],
+    ["vpn_amnezia_service", "активный адаптер не найден", "Проверьте в Amnezia"],
+    ["vpn_amnezia_background", "работает в фоне", "проверьте KillSwitch"],
+    ["vpn_route_missing", "не нашла маршрут", "Проверьте подключение к сети"],
+    ["vpn_dns_amnezia", "DNS-серверу проходит через Amnezia", "Отключите VPN в Amnezia"],
+    ["vpn_check_unavailable", "Не удалось проверить конфликты", "Проверьте"],
+    ["awg_profile_in_use", "один ключ", "Отключите дубликат"],
+  ])("logs the Windows finding and remedy for %s", (code, finding, action) => {
+    const journal = new ConnectionJournal();
+    const level = code === "awg_profile_in_use" ? "error" : code === "vpn_amnezia_background" ? "info" : "warn";
+    journal.events([{ id: 1, time: failed.time, engine: "runtime", code, level }]);
+    const [entry] = journal.snapshot();
+    expect(entry.level).toBe(level);
+    expect(entry.text).toContain(finding);
+    expect(entry.text).toContain(action);
+    expect(entry.text).not.toContain(code);
+    expect(entry.text).not.toMatch(/[·—]|:\/\/|\d+\.\d+\.\d+\.\d+/);
+  });
+
+  it.each([
+    ["awg_handshake_timeout", "подтверждение от сервера"],
+    ["awg_dns_failed", "DNS внутри туннеля"],
+    ["awg_https_failed", "проверка HTTPS"],
+  ])("explains the failed AWG stage for %s", (code, stage) => {
+    const text = engineText({ ...failed, engine: "runtime", protocol: "AWG", code });
+    expect(text).toContain(stage);
+    expect(text).not.toContain(code);
+  });
+
+  it("labels ByeDPI traffic without presenting it as a VPN server", () => {
+    const journal = new ConnectionJournal();
+    journal.traffic([{
+      seq: 1, at_ms: 1, protocol: "TCP", host: "example.org", port: 443,
+      route: "byedpi", state: "connected", rule: "youtube", target: "", reason: "",
+    }], new Map());
+    const [entry] = journal.snapshot();
+    expect(entry.route).toBe("byedpi");
+    expect(entry.traffic?.label).toBe("ByeDPI");
+    expect(entry.traffic?.server).toBe("");
+  });
+  it("explains Zapret route changes and startup failures in the journal", () => {
+    const text = (code: string) => engineText({ ...failed, engine: "runtime", code });
+    for (const [service, name] of [["discord", "Discord"], ["youtube", "YouTube"]]) {
+      expect(text(`zapret_${service}_direct`)).toMatch(new RegExp(name + ".*напрямую"));
+      expect(text(`zapret_${service}_proxy`)).toMatch(new RegExp(name + ".*через выбранный профиль"));
+    }
+    for (const suffix of ["waiting", "control_failed", "download_failed", "package_invalid", "start_failed", "cancelled",
+      "update_failed", "incompatible", "stop_first", "strategy_missing"]) {
+      expect(text("zapret_" + suffix)).toContain("Zapret");
+    }
+  });
   it("reports a polling failure once until it changes or resolves", () => {
     const journal = new ConnectionJournal();
     journal.watch("connections", "Failed");
@@ -68,7 +123,7 @@ describe("connection journal", () => {
       const entries = journal.snapshot();
       expect(entries).toHaveLength(2);
       expect(entries[0].text).toContain("Sofia / XHTTP");
-      expect(entries[1].text).toContain("Xray / XHTTP");
+      expect(entries[1].text).toContain("Xray (XHTTP)");
       expect(entries[1].text).toContain("0 мс");
       journal.beginConnection("a", "Sofia / XHTTP");
       status();

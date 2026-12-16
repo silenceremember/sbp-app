@@ -375,6 +375,48 @@
   height: 168px;
   min-height: 108px;
 }
+.app .advanced-settings .zapret-options {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  gap: 6px 16px;
+}
+.app .advanced-settings .zapret-options label {
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+.app .advanced-settings .zapret-options .button {
+  max-width: 100%;
+  height: auto;
+  white-space: normal;
+  padding-block: 4px;
+}
+.app .advanced-settings .zapret-options [role="status"],
+.app .advanced-settings .zapret-hint {
+  color: var(--muted);
+}
+.app .advanced-settings .zapret-settings .setting-row > .zapret-hint {
+  grid-column: 2;
+}
+.app .advanced-settings .zapret-options .component-error {
+  color: var(--danger);
+}
+@media (max-width: 420px) {
+  .app .advanced-settings form .zapret-settings .setting-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .app .advanced-settings .zapret-settings .setting-row > .zapret-hint {
+    grid-column: 1;
+  }
+}
 .app .advanced-settings .routing-rules {
   grid-column: 1 / -1;
   min-width: 0;

@@ -10,7 +10,7 @@ export function ServerSelect(props: SelectHTMLAttributes<HTMLSelectElement>) {
     const search =
       host.current!.querySelector<HTMLInputElement>(".ui-select-search");
     if (search) {
-      search.placeholder = "Поиск…";
+      search.placeholder = "Поиск";
       search.setAttribute("aria-label", "Поиск вариантов");
     }
     const popup = host.current!.querySelector<HTMLElement>(".ui-select-popup")!;

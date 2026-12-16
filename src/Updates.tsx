@@ -2,7 +2,7 @@ import { useJournal } from "./journal";
 import { ToggleSwitch } from "./ToggleSwitch";
 import { SettingLabel } from "./SettingHint";
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
-import { Download, RefreshCw, CheckCircle2 } from "lucide-react";
+import { Download, RefreshCw, CheckCircle2, CircleAlert, ArrowRight, PackageCheck, Clock3 } from "lucide-react";
 import { call, errorText, type Library } from "./api";
 
 import { version as installedVersion } from "../package.json";
@@ -19,9 +19,9 @@ type UpdateView = {
 };
 const labels: Record<string, string> = {
   idle: "Проверка ещё не выполнялась",
-  checking: "Проверяем обновления…",
+  checking: "Проверяем обновления",
   available: "Доступна новая версия",
-  downloading: "Загружаем обновление…",
+  downloading: "Загружаем обновление",
   ready: "Обновление готово к установке",
   up_to_date: "Установлена актуальная версия",
   error: "Не удалось обновить приложение",
@@ -126,25 +126,27 @@ export function Updates({
   };
   const working =
     busy || view?.state === "checking" || view?.state === "downloading";
+  const state = view?.state ?? "idle";
+  const StatusIcon = ({up_to_date: CheckCircle2, ready: PackageCheck, error: CircleAlert,
+    checking: RefreshCw, downloading: Download, available: Download} as Record<string, typeof Clock3>)[state] ?? Clock3;
   return (
     <section className={embedded ? "embedded-updates" : "settings-page"}>
       {!embedded && <h1>Обновления SBP App</h1>}
       <div className="settings-section update-status-section">
-        <div className="update-status-row">
+        <div className="update-status-row" data-state={state}>
           <span>
-            <strong>
-              {view?.state === "up_to_date" ? <CheckCircle2 size={16} /> : null}{" "}
-              {labels[view?.state ?? "idle"]}
+            <strong role="status">
+              <StatusIcon size={16} aria-hidden="true" className={state === "checking" ? "spin" : ""} />
+              {labels[state]}
             </strong>
-            <small>
+            <small className="updates-versions">
               SBP App {installedVersion}
-              {view?.version && ["available", "downloading", "ready"].includes(view.state)
-                ? " → " + view.version
-                : ""}
+              {view?.version && ["available", "downloading", "ready"].includes(state) &&
+                <><ArrowRight size={14} aria-hidden="true" /><span aria-label="Новая версия">{view.version}</span></>}
             </small>
             {!!view?.last_checked && (
               <small className="update-checked">
-                Последняя проверка:{" "}
+                Последняя проверка{" "}
                 {new Date(view.last_checked * 1000).toLocaleString("ru")}
               </small>
             )}
@@ -168,6 +170,12 @@ export function Updates({
             <UpdateAction busy={busy} task={task} />
           </div>
         </div>
+        {state === "error" && (
+          <p className="component-error" role="status">
+            {view?.error && errorText(view.error) !== view.error ? errorText(view.error)
+              : "Проверьте доступ к GitHub и повторите проверку."}
+          </p>
+        )}
         {view?.state === "ready" && dirty && (
           <small>Перед установкой сохраните или отмените изменения настроек.</small>
         )}
@@ -175,12 +183,12 @@ export function Updates({
           <>
             <progress
               aria-label="Загрузка обновления"
-              max={view.total || 1}
-              value={view.downloaded}
+              max={view.total || undefined}
+              value={view.total ? view.downloaded : undefined}
             />
             <small>
-              {(view.downloaded / 1048576).toFixed(1)} /{" "}
-              {(view.total / 1048576).toFixed(1)} МБ
+              {(view.downloaded / 1048576).toLocaleString("ru", {maximumFractionDigits: 1})}
+              {view.total > 0 && " из " + (view.total / 1048576).toLocaleString("ru", {maximumFractionDigits: 1})} МиБ
             </small>
           </>
         )}
@@ -190,7 +198,7 @@ export function Updates({
       </div>
       <div className="settings-section update-preferences">
         <label className="setting-row">
-          <SettingLabel hint={android ? "Проверка обновлений на сервере подписки каждые 6 часов." : "Проверка на GitHub каждые 6 часов. Подписка не нужна."}>
+          <SettingLabel hint="Проверка на GitHub каждые 6 часов. Подписка не нужна.">
             Проверять автоматически
           </SettingLabel>
           <ToggleSwitch

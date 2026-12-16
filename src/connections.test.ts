@@ -1,7 +1,56 @@
 import { expect, test } from "vitest";
-import { connectionSections, matchingProtocol, subscriptionExpiry } from "./connections";
+import { compareDelay, connectionSections, httpsDelay, matchingProtocol, profileMeasurements, subscriptionExpiry } from "./connections";
 import { DemoBackend } from "./demo";
-import type { Library } from "./api";
+import type { Library, TestResults } from "./api";
+
+test("live HTTPS never falls back to a manual value or leaks into another profile", () => {
+  const manual = { kind: "delay" as const, ok: true, latency_ms: 3274, mbps: null, bytes: 0, error: null, tested_at: 1 };
+  const tests: TestResults = { awg: { delay: manual }, room: { delay: { ...manual, latency_ms: 900 } } };
+  const session = { state: "connected", profile_id: "awg", latency_ms: 50 };
+  expect(httpsDelay("awg", session, tests)).toEqual({ live: true, ms: 50 });
+  expect(httpsDelay("awg", { ...session, latency_ms: null }, tests)).toEqual({ live: true, ms: null });
+  expect(httpsDelay("room", session, tests)).toEqual({ live: false, ms: 900 });
+  expect(httpsDelay("other", session, tests)).toEqual({ live: false, ms: null });
+  expect(httpsDelay("awg", { ...session, state: "failed" }, tests)).toEqual({ live: false, ms: 3274 });
+});
+
+test("HTTPS sorting leaves absent readings last in either direction", () => {
+  const readings = [null, 90, 0, null, 51];
+  expect(readings.sort((a,b) => compareDelay(a,b,false))).toEqual([0,51,90,null,null]);
+  expect(readings.sort((a,b) => compareDelay(a,b,true))).toEqual([90,51,0,null,null]);
+});
+
+test("narrow profiles only show available readings and never repeat HTTPS", () => {
+  const idle = { live: false, ms: null };
+  expect(profileMeasurements(idle)).toEqual([]);
+  expect(profileMeasurements(idle, {})).toEqual([]);
+  const tcp = { kind: "tcp" as const, ok: true, latency_ms: 0, mbps: null, bytes: 0, error: null, tested_at: 1 };
+  const results: TestResults[string] = {
+    tcp,
+    delay: { ...tcp, kind: "delay", latency_ms: 950 },
+    speed: { ...tcp, kind: "speed", mbps: 85.6 },
+  };
+  const live = profileMeasurements({ live: true, ms: 40 }, results);
+  expect(live.map(({ label, value }) => [label, value])).toEqual([
+    ["TCP", "0 мс"], ["HTTPS", "40 мс"], ["Скорость", "85,6 Mbps"],
+  ]);
+  expect(profileMeasurements({ live: true, ms: null }, results)[1])
+    .toMatchObject({ label: "HTTPS", value: "Нет ответа", failed: true });
+});
+
+test("narrow profiles distinguish test failures from unsupported TCP tests", () => {
+  const failed = { ok: false, latency_ms: null, mbps: null, bytes: 0, error: "connection_probe_failed", tested_at: 1 };
+  const results = profileMeasurements({ live: false, ms: null }, {
+    tcp: { ...failed, kind: "tcp", error: "tcp_test_not_applicable" },
+    delay: { ...failed, kind: "delay" },
+    speed: { ...failed, kind: "speed" },
+  });
+  expect(results).toMatchObject([
+    { kind: "tcp", value: "Недоступно", failed: false },
+    { kind: "delay", value: "Ошибка", failed: true },
+    { kind: "speed", value: "Ошибка", failed: true },
+  ]);
+});
 
 test("switching servers keeps XHTTP when VLESS TCP is listed first", async () => {
   const lib = (await new DemoBackend().call("library")) as Library;

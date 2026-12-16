@@ -1,8 +1,9 @@
+import { Import, LoaderCircle } from "lucide-react";
 import { useJournal } from "./journal";
 import { ToggleSwitch } from "./ToggleSwitch";
 import { SettingLabel } from "./SettingHint";
 import { useLayoutEffect, useRef, useState } from "react";
-import { call, type NetworkSettings } from "./api";
+import { call, isAndroid, type NetworkSettings } from "./api";
 import { mergeProxyExclusions } from "./proxyExclusions";
 import { ServerSelect } from "./ServerSelect";
 
@@ -68,7 +69,8 @@ export function NetworkControls({
         required
         min={min}
         max={max}
-        value={String(value[key])}
+        value={Number(value[key]) || ""}
+        aria-invalid={Number(value[key]) < min || Number(value[key]) > max || undefined}
         onChange={(e) => change({ [key]: Number(e.target.value) })}
       />
     </label>
@@ -145,7 +147,7 @@ export function NetworkControls({
           {toggle(
             "lan_enabled",
             "Прокси для локальной сети",
-            "Отдельный порт HTTP / SOCKS5 с авторизацией. Применяется при следующем подключении.",
+            "Отдельный порт для HTTP и SOCKS5 с авторизацией. Применяется при следующем подключении.",
           )}
           {value.lan_enabled && (
             <>
@@ -161,13 +163,15 @@ export function NetworkControls({
             </>
           )}
           <label>
-            <SettingLabel hint="Адреса через точку с запятой: localhost;127.*;*.example.org. Это исключения прокси Windows. Правила VPN задаются в разделе «Маршрутизация».">
+            <SettingLabel hint="Введите адреса по одному на строку или через точку с запятой. Примеры: localhost, 127.*, *.example.org. Правила VPN задаются отдельно в разделе «Маршрутизация».">
               Исключения системного прокси
             </SettingLabel>
             <textarea
               aria-label="Исключения системного прокси"
               rows={5}
-              value={value.proxy_bypass}
+              spellCheck={false}
+              placeholder={"localhost\n127.*\n*.example.org"}
+              value={value.proxy_bypass.replace(/;/g, "\n")}
               onChange={(e) =>
                 change({ proxy_bypass: e.target.value.replace(/\r?\n/g, ";") })
               }
@@ -176,7 +180,8 @@ export function NetworkControls({
           {/Windows/i.test(navigator.userAgent) && (
             <div className="proxy-import">
               <button type="button" className="button" disabled={importing} onClick={importExclusions}>
-                {importing ? "Чтение…" : "Добавить из Windows"}
+                {importing ? <LoaderCircle className="spin" size={14} /> : <Import size={14} />}
+                {importing ? "Чтение" : "Добавить из Windows"}
               </button>
               <span role="status">{notice}</span>
             </div>
@@ -184,7 +189,7 @@ export function NetworkControls({
           {toggle(
             "proxy_bypass_local",
             "Локальные имена напрямую",
-            "Добавляет исключение Windows <local>.",
+            "Пропускает через локальную сеть имена без точки, например printer. В Windows это исключение <local>.",
           )}
         </>
       )}
@@ -193,9 +198,9 @@ export function NetworkControls({
           {toggle(
             "sniff",
             "Определять домены из трафика",
-            "Sniffing для правил по доменам: Xray, маршрутизатор прокси и Windows TUN.",
+            isAndroid ? "Позволяет применять правила по имени сайта, если приложению известен только IP." : "Xray, локальный прокси и TUN смогут применять правила сайтов, даже если приложение передало только IP.",
           )}
-          {select("log_level", "Уровень журнала движков", [
+          {select("log_level", "Уровень журнала", [
             ["debug", "Отладка"],
             ["info", "Информация"],
             ["warn", "Предупреждения"],
@@ -204,17 +209,17 @@ export function NetworkControls({
           ], "Адреса и маршруты видны в логах до закрытия приложения или очистки. Режим «Выключен» отключает их запись.")}
           {select(
             "tls_fingerprint",
-            "TLS fingerprint по умолчанию",
+            "Отпечаток TLS",
             [
               ["", "Из профиля"],
               ["chrome", "Chrome"],
               ["firefox", "Firefox"],
               ["safari", "Safari"],
               ["edge", "Edge"],
-              ["random", "Random"],
-              ["randomized", "Randomized"],
+              ["random", "Случайный браузер"],
+              ["randomized", "Случайный набор параметров"],
             ],
-            "Для Xray и sing-box. Явное значение профиля имеет приоритет.",
+            "Xray и sing-box используют его только в профилях без собственного отпечатка.",
           )}
         </>
       )}
@@ -234,28 +239,28 @@ export function NetworkControls({
         <>
           {text(
             "dns_remote",
-            "DNS для VPN / прокси",
-            "IP или udp://, tcp://, tls://, https://. Если поле пустое, используется первый DNS из списка выше.",
-            "https://cloudflare-dns.com/dns-query",
+            "DNS для VPN и прокси",
+            "Укажите IP или адрес DNS по UDP, TCP, TLS или HTTPS. Пустое поле оставляет первый сервер из списка выше.",
+            "IP или адрес DNS",
           )}
           {text("dns_direct", "DNS для прямых подключений")}
           {text(
             "dns_bootstrap",
-            "Bootstrap DNS",
-            "IP-адрес для разрешения имени DNS-сервера.",
+            "Начальный DNS",
+            "IP-адрес сервера, который найдёт остальные DNS-серверы по имени.",
           )}
           {toggle("dns_disable_cache", "Отключить DNS-кэш")}
           {toggle(
             "dns_block_https",
-            "Блокировать DNS-запросы HTTPS / SVCB",
-            "Отключает объявления ECH и HTTP/3 через DNS.",
+            "Блокировать HTTPS и SVCB в DNS",
+            "Отключает объявления ECH и HTTP версии 3 через DNS.",
           )}
           <label>
-            <SettingLabel hint="Одна строка содержит домен и IP-адреса через пробел. Расширенный DNS применяется в маршрутизаторе прокси и Windows TUN для всех транспортов, включая AWG и Whitelist Bypass.">
-              DNS Hosts
+            <SettingLabel hint={isAndroid ? "Укажите домен и IP-адреса через пробел. Каждый домен с новой строки." : "Одна строка содержит домен и IP-адреса через пробел. Расширенный DNS применяется в маршрутизаторе прокси и Windows TUN для всех транспортов, включая AWG и Whitelist Bypass."}>
+              Локальные имена DNS
             </SettingLabel>
             <textarea
-              aria-label="DNS Hosts"
+              aria-label="Локальные имена DNS"
               spellCheck={false}
               rows={5}
               placeholder="example.org 192.0.2.1"

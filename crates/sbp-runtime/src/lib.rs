@@ -1,11 +1,16 @@
+mod awg_identity;
 pub mod connections;
 pub mod diagnostics;
 mod profile_tests;
 pub use profile_tests::TestResult;
 mod proxy;
 mod routing;
+#[cfg(any(test,target_os="android"))]
+pub mod mobile_services;
 pub mod subscriptions;
 mod traffic;
+#[cfg(test)]
+mod composed_loopback;
 #[cfg(test)]
 mod traffic_live;
 pub use traffic::TrafficEvent;
@@ -16,7 +21,11 @@ pub use system_proxy::exclusions as windows_proxy_exclusions;
 #[cfg(windows)]
 mod windows_job;
 #[cfg(windows)]
+mod windows_conflicts;
+#[cfg(windows)]
 mod windows_tun;
+#[cfg(windows)]
+pub mod zapret;
 pub fn system_proxy_guardian() -> bool {
     #[cfg(windows)]
     {
@@ -97,6 +106,7 @@ impl Default for Status {
 
 struct Session {
     profile_ids: HashSet<String>,
+    awg_peers: awg_identity::Peers,
     targets: Vec<Runtime>,
     worker: Option<JoinHandle<()>>,
     listener: JoinHandle<()>,
@@ -175,6 +185,15 @@ pub struct Runtime {
     counters: Arc<Counters>,
 }
 
+/// Ephemeral localhost-only SOCKS access to the verified engine. Never include
+/// this in Status, the journal, preferences or webview responses.
+#[derive(Clone, PartialEq, Serialize)]
+pub struct LocalTransport {
+    port: u16,
+    username: String,
+    password: String,
+}
+
 // Ephemeral capability, passed only to our own child process on stdin. Never
 // part of a profile, persisted settings, an event or a command line.
 #[derive(Clone, Serialize)]
@@ -230,7 +249,7 @@ async fn reserve_proxy(
     match bind_proxy(port).await {
         Ok(listener) => return Ok(Some(listener)),
         Err(e)
-            if cfg!(windows)
+            if cfg!(any(windows,target_os="android"))
                 && (settings.connection_mode == "vpn" || settings.system_proxy)
                 && matches!(
                     e.kind(),
@@ -257,6 +276,12 @@ fn session_targets(
     mut targets: Vec<Profile>,
 ) -> Result<Vec<Profile>, &'static str> {
     let mut required = HashSet::new();
+    #[cfg(any(test,target_os="android"))]
+    if settings.advanced.routing_mode=="rules" {
+        for r in &settings.advanced.services.rules {
+            if r.mode=="profile"{required.insert(r.target.as_str());}
+        }
+    }
     for rule in &mut settings.advanced.rules {
         if sbp_core::route_policy::active_profile(
             rule,
@@ -319,6 +344,25 @@ impl Runtime {
             .as_ref()
             .is_some_and(|s| s.profile_ids.contains(id))
     }
+    // The public mixed port can be routed directly or to another profile.
+    // Reuse the transport behind that router, just as a health check does.
+    pub async fn verified_transport(&self, id: &str) -> Option<LocalTransport> {
+        let session = self.operation.lock().await;
+        let published = session.as_ref()?.endpoint.borrow();
+        let (active, endpoint) = published.as_ref()?.probe.as_ref()?;
+        if active != id
+            || endpoint.port == 0
+            || endpoint.username.is_empty()
+            || endpoint.password.is_empty()
+        {
+            return None;
+        }
+        Some(LocalTransport {
+            port: endpoint.port,
+            username: endpoint.username.clone(),
+            password: endpoint.password.clone(),
+        })
+    }
     pub fn clear_statistics(&self) {
         self.counters.sent.store(0, Ordering::Relaxed);
         self.counters.received.store(0, Ordering::Relaxed);
@@ -335,6 +379,10 @@ impl Runtime {
             Some(c) => c.snapshot().await,
             None => Ok(Vec::new()),
         }
+    }
+    #[cfg(any(test,target_os="android"))]
+    pub async fn service_controller(&self)->Option<connections::Controller>{
+        self.monitor.read().await.clone()
     }
     pub async fn close_connection(&self, id: &str) -> Result<(), &'static str> {
         let c = self
@@ -467,7 +515,7 @@ impl Runtime {
         settings: Settings,
         targets: Vec<Profile>,
     ) -> Result<(), &'static str> {
-        self.connect_inner(profiles, settings, targets, None).await
+        self.connect_inner(profiles, settings, targets, None, true).await
     }
 
     async fn connect_inner(
@@ -476,13 +524,25 @@ impl Runtime {
         mut settings: Settings,
         targets: Vec<Profile>,
         bootstrap: Option<Bootstrap>,
+        _primary: bool,
     ) -> Result<(), &'static str> {
         settings.validate()?;
+        #[cfg(any(test,target_os="android"))]
+        for r in &mut settings.advanced.services.rules {
+            if r.mode=="profile" && profiles.iter().any(|p|p.id==r.target) {
+                r.mode="proxy".into();
+                r.target.clear();
+            }
+        }
         let targets = session_targets(&mut settings, targets)?;
         if profiles.is_empty() {
             return Err("profile_not_found");
         }
+        let awg_peers = awg_identity::session(&profiles, &targets)
+            .inspect_err(|&error| diagnostics::record("runtime", error))?;
         let profile_ids = session_profiles(profiles.iter().chain(&targets));
+        #[cfg(windows)]
+        let peer_ips = windows_tun::peer_ips(profiles.iter().chain(&targets));
         let mut target_sessions = Vec::new();
         let mut pending_targets = Vec::new();
         let mut target_outputs = std::collections::BTreeMap::new();
@@ -500,6 +560,8 @@ impl Runtime {
             isolated.auto_switch = false;
             isolated.proxy_port = port;
             isolated.advanced.rules.clear();
+            isolated.advanced.zapret = Default::default();
+            isolated.advanced.services=Default::default();
             isolated.advanced.routing_mode = "rules".into();
             isolated.advanced.default_route = "proxy".into();
             isolated.advanced.bypass_lan = false;
@@ -537,7 +599,7 @@ impl Runtime {
         }
         let mut inherited_vpn = None;
         let mut inherited_monitor = None;
-        let vpn_settings = json!({"port":settings.proxy_port,"rules":settings.advanced.rules,"routing_mode":settings.advanced.routing_mode,"default_route":settings.advanced.default_route,"rule_sets":sbp_core::advanced::rule_sets(&settings.advanced.rules, "transport"),"dns":settings.dns,"dns_mode":settings.advanced.dns_mode,"dns_strategy":settings.advanced.dns_strategy,"network":settings.advanced.network}).to_string();
+        let vpn_settings = vpn_settings_key(&settings);
         if let Some(mut previous) = session.take() {
             if target_outputs.is_empty()
                 && previous.targets.is_empty()
@@ -566,6 +628,14 @@ impl Runtime {
                 .map_err(|_| "proxy_port_unavailable")?,
         };
         Details::connection(&settings).info("listener_ready");
+        // Inspect the original routes, before creating our own TUN. Nested
+        // routing targets are covered by this same snapshot.
+        #[cfg(windows)]
+        let conflict = if _primary {
+            windows_conflicts::inspect(&peer_ips, !awg_peers.is_empty(), &settings).await
+        } else {
+            windows_conflicts::Check::default()
+        };
         let (endpoint, receiver) = watch::channel(None);
         let root = self.root.read().await.clone();
         #[cfg(windows)]
@@ -585,7 +655,7 @@ impl Runtime {
         #[cfg(not(windows))]
         let tun_monitor = inherited_monitor;
         #[cfg(windows)]
-        let vpn = if settings.connection_mode == "vpn" {
+        let mut vpn = if settings.connection_mode == "vpn" {
             match inherited_vpn {
                 Some(mut control) => {
                     // The previous worker and its SOCKS UDP relay have stopped.
@@ -611,6 +681,13 @@ impl Runtime {
         };
         #[cfg(not(windows))]
         let vpn = inherited_vpn;
+        #[cfg(windows)]
+        if let Some(control) = vpn.as_mut() {
+            Arc::get_mut(control)
+                .ok_or("vpn_control_failed")?
+                .set_peers(&peer_ips)
+                .await?;
+        }
         if vpn.is_some() {
             Details::connection(&settings).info("tun_ready");
             #[cfg(windows)]
@@ -625,7 +702,7 @@ impl Runtime {
         let bootstrap = vpn.as_ref().and_then(|v| v.bootstrap.clone()).or(bootstrap);
         for (runtime, target, isolated, reserved) in pending_targets {
             drop(reserved);
-            Box::pin(runtime.connect_inner(vec![target], isolated, Vec::new(), bootstrap.clone()))
+            Box::pin(runtime.connect_inner(vec![target], isolated, Vec::new(), bootstrap.clone(), false))
                 .await?;
             target_sessions.push(runtime);
         }
@@ -708,10 +785,13 @@ impl Runtime {
             drop(control);
             #[cfg(not(windows))]
             let error = run.await;
+            #[cfg(windows)]
+            conflict.on_failure(error);
             connection.failed(error).await;
         });
         *session = Some(Session {
             profile_ids,
+            awg_peers,
             targets: target_sessions,
             worker: Some(worker),
             listener,
@@ -729,12 +809,15 @@ impl Runtime {
 }
 
 struct EngineSession {
+    #[cfg(target_os="android")]
+    _local_proxy:Option<Child>,
     controller: Option<connections::Controller>,
     registry: Option<traffic::Registry>,
     #[cfg(windows)]
     _job: windows_job::Job,
     child: Child,
     endpoint: Endpoint,
+    readiness: diagnostics::Readiness,
     _reader: Option<JoinHandle<()>>,
     _stderr: Option<JoinHandle<()>>,
     metrics: Arc<RwLock<std::collections::BTreeMap<String, u64>>>,
@@ -890,6 +973,24 @@ fn room_start_retry(protocol: &str, error: &str) -> bool {
     }
 }
 
+// Only diagnose the initial probe. A handshake at startup does not prove
+// that an already-established tunnel is still responsive.
+fn awg_startup_failure(
+    error: &'static str,
+    metrics: &std::collections::BTreeMap<String, u64>,
+) -> &'static str {
+    if error != "connection_probe_failed" {
+        return error;
+    }
+    let seen = |name: &str| metrics.get(name).copied().unwrap_or_default() > 0;
+    match metrics.get("awg_handshake") {
+        Some(0) if !seen("dns_ready") => "awg_handshake_timeout",
+        Some(1) if seen("dns_ready") => "awg_https_failed",
+        Some(1) if seen("dns_failed") => "awg_dns_failed",
+        _ => error,
+    }
+}
+
 // Prefer a known stage over an opaque startup failure. A later successful
 // lookup or an explicit provider rejection takes precedence over old counters.
 fn room_failure(
@@ -983,14 +1084,13 @@ async fn connection_loop(
                     // It may still be downloading rules or loading a config.
                     loop {
                         engine.check_alive()?;
-                        if matches!(
-                            tokio::time::timeout(
-                                Duration::from_secs(2),
-                                proxy::open_authenticated(&engine.endpoint)
-                            )
-                            .await,
-                            Ok(Ok(_))
-                        ) {
+                        if let Ok(Ok(socket)) = tokio::time::timeout(
+                            Duration::from_secs(2),
+                            proxy::open_authenticated(&engine.endpoint),
+                        )
+                        .await
+                        {
+                            engine.readiness.note(&socket);
                             break;
                         }
                         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -1012,10 +1112,24 @@ async fn connection_loop(
                             tokio::time::sleep(Duration::from_millis(100)).await;
                         }
                     }
+                    #[cfg(target_os="android")]
+                    if profile.id=="sbp.android.local" {
+                        // Local rules have no VPN exit. The local authenticated
+                        // listener must work even when a remote probe URL is blocked.
+                        loop {
+                            engine.check_alive()?;
+                            if proxy::open_authenticated(&check).await.is_ok(){
+                                return Ok(started_at.elapsed().as_millis() as u64);
+                            }
+                            tokio::time::sleep(Duration::from_millis(100)).await;
+                        }
+                    }
                     wait_for_probe(&mut engine, &check, &settings.test_url, true).await
                 };
                 let multiple = settings.auto_switch && profiles.len() > 1;
                 let budget = match profile.engine {
+                    #[cfg(target_os="android")]
+                    Engine::SingBox if profile.id=="sbp.android.local"=>Some(12),
                     Engine::Xray if multiple => Some(6),
                     Engine::AmneziaWg if multiple => Some(12),
                     Engine::Bypass if multiple => Some(35),
@@ -1038,8 +1152,13 @@ async fn connection_loop(
                         Err("connection_probe_failed")
                     });
                 let metrics = engine.metrics.read().await.clone();
-                let result =
-                    result.map_err(|error| room_failure(&profile.protocol, error, &metrics));
+                let result = result.map_err(|error| {
+                    if profile.engine == Engine::AmneziaWg {
+                        awg_startup_failure(error, &metrics)
+                    } else {
+                        room_failure(&profile.protocol, error, &metrics)
+                    }
+                });
                 status.write().await.transport_metrics = metrics;
                 match result {
                     Ok(latency) => {
@@ -1048,6 +1167,7 @@ async fn connection_loop(
                         // so queued DNS cannot saturate a room during startup.
                         endpoint.send_replace(Some(proxy::Backend {
                             endpoint: engine.endpoint.clone(),
+                            probe: Some((profile.id.clone(), check.clone())),
                             registry: engine.registry.clone(),
                         }));
                         // Leave Windows on its existing proxy while the first
@@ -1065,11 +1185,18 @@ async fn connection_loop(
                         if let Some(c) = engine.controller.clone() {
                             *monitor.write().await = Some(c);
                         }
+                        #[cfg(windows)]
+                        let _zapret_guard = if routing::needed(&settings) {
+                            zapret::watch(&settings, engine.controller.clone())
+                        } else {
+                            // windows_tun::Control owns the watcher while the adapter exists.
+                            None
+                        };
                         {
                             let mut current = status.write().await;
                             current.state = "connected".into();
                             current.error = None;
-                            current.latency_ms = Some(latency);
+                            current.latency_ms = (profile.id!="sbp.android.local").then_some(latency);
                         }
                         let failover = multiple
                             || (profile.protocol == "policy"
@@ -1083,6 +1210,8 @@ async fn connection_loop(
                                 last_error = error;
                                 break;
                             }
+                            #[cfg(target_os="android")]
+                            if profile.id=="sbp.android.local" {continue}
                             let result = check_connection(&check, &settings.test_url, false).await;
                             let transition = health.update(result.is_ok(), failover);
                             status.write().await.latency_ms = result.as_ref().ok().map(|r| r.ms);
@@ -1354,6 +1483,23 @@ mod health_tests {
     }
 }
 
+fn vpn_settings_key(settings: &Settings) -> String {
+    let a = &settings.advanced;
+    json!({
+        "port": settings.proxy_port,
+        "rules": a.rules,
+        "routing_mode": a.routing_mode,
+        "default_route": a.default_route,
+        "rule_sets": sbp_core::advanced::rule_sets(&a.rules, "transport"),
+        "dns": settings.dns,
+        "dns_mode": a.dns_mode,
+        "dns_strategy": a.dns_strategy,
+        "network": a.network,
+        // A strategy is a launch option for Zapret, not an adapter setting.
+        "zapret": [a.zapret.discord, a.zapret.youtube],
+    }).to_string()
+}
+
 fn credential(len: usize) -> String {
     rand::thread_rng()
         .sample_iter(&Alphanumeric)
@@ -1385,6 +1531,20 @@ async fn start_routed(
     if !routing::needed(settings) {
         return Ok(child);
     }
+    #[cfg(target_os="android")]
+    let mut local_proxy=if settings.advanced.routing_mode=="rules" && settings.advanced.services.rules.iter().any(|r|!r.voice()&&matches!(r.mode.as_str(),"auto"|"byedpi")){
+        mobile_services::start_local(&root.root).await
+    }else{None};
+    #[cfg(target_os="android")]
+    let local_port=local_proxy.as_ref().map(|(p,_)|*p);
+    #[cfg(target_os="android")]
+    let local_targets= {
+        let mut map=targets.clone();
+        if let Some(port)=local_port{map.insert("sbpm-byedpi".into(),json!({"type":"socks","server":"127.0.0.1","server_port":port,"version":"5"}));}
+        map
+    };
+    #[cfg(target_os="android")]
+    let targets=&local_targets;
     let (router, compiled) = routing::build(profile, settings, &child.endpoint, targets)?;
     if router.config["route"]["rule_set"]
         .as_array()
@@ -1395,10 +1555,11 @@ async fn start_routed(
         let deadline = Instant::now() + Duration::from_secs(30);
         loop {
             child.check_alive()?;
-            if tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, child.endpoint.port))
-                .await
-                .is_ok()
+            if let Ok(socket) =
+                tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, child.endpoint.port))
+                    .await
             {
+                child.readiness.note(&socket);
                 break;
             }
             if Instant::now() >= deadline {
@@ -1408,7 +1569,17 @@ async fn start_routed(
         }
     }
     let controller = connections::Controller::reserve(compiled.labels).await?;
+    #[cfg(any(test,target_os="android"))]
+    let controller = {
+        let mut c=controller;
+        #[cfg(target_os="android")]
+        {c.local_port=local_port;}
+        if settings.advanced.routing_mode=="rules" {c.services=settings.advanced.services.rules.clone();}
+        c
+    };
     let mut session = start_leaf(root, &router, settings, None, Some(controller)).await?;
+    #[cfg(target_os="android")]
+    {session._local_proxy=local_proxy.take().map(|(_,child)|child);}
     session.metrics = child.metrics.clone();
     session.children.push(child);
     Ok(session)
@@ -1639,10 +1810,12 @@ async fn start_leaf(
     }
     let stderr = child.stderr.take().ok_or("engine_stdout_failed")?;
     let registry = router.as_ref().map(|r| r.registry.clone());
+    let readiness = diagnostics::Readiness::default();
     let stderr_reader = tokio::spawn(diagnostics::read_engine_errors(
         stderr,
         filename.to_owned(),
         router,
+        readiness.clone(),
     ));
     let stdout = child.stdout.take().ok_or("engine_stdout_failed")?;
     let metrics = Arc::new(RwLock::new(std::collections::BTreeMap::new()));
@@ -1650,13 +1823,16 @@ async fn start_leaf(
     let (error_tx, transport_error_rx) = watch::channel(None);
     let bypass = profile.engine == Engine::Bypass;
     let chained_awg = profile.engine == Engine::AmneziaWg && upstream.is_some();
+    let stdout_readiness = readiness.clone();
     let reader = tokio::spawn(async move {
         let mut lines = BufReader::new(stdout).lines();
         while let Ok(Some(line)) = lines.next_line().await {
             if line.len() > 256 * 1024 {
                 continue;
             }
-            diagnostics::record(filename, &line);
+            if !stdout_readiness.is_expected_close(filename, &line) {
+                diagnostics::record(filename, &line);
+            }
             if let Ok(value) = serde_json::from_str::<Value>(&line) {
                 if let Some(values) = value["metrics"].as_object() {
                     *output_metrics.write().await = values
@@ -1691,6 +1867,8 @@ async fn start_leaf(
         }
     });
     Ok(EngineSession {
+        #[cfg(target_os="android")]
+        _local_proxy:None,
         controller,
         registry,
         #[cfg(windows)]
@@ -1698,6 +1876,7 @@ async fn start_leaf(
         children: Vec::new(),
         child,
         endpoint,
+        readiness,
         _reader: Some(reader),
         _stderr: Some(stderr_reader),
         metrics,
@@ -1908,6 +2087,22 @@ mod settings_tests {
     }
 
     #[test]
+    fn awg_distinguishes_handshake_dns_and_https_only_with_evidence() {
+        let mut metrics = std::collections::BTreeMap::new();
+        let failed = "connection_probe_failed";
+        assert_eq!(awg_startup_failure(failed, &metrics), failed);
+        metrics.insert("dns_failed".into(), 1);
+        assert_eq!(awg_startup_failure(failed, &metrics), failed);
+        metrics.insert("awg_handshake".into(), 0);
+        assert_eq!(awg_startup_failure(failed, &metrics), "awg_handshake_timeout");
+        metrics.insert("awg_handshake".into(), 1);
+        assert_eq!(awg_startup_failure(failed, &metrics), "awg_dns_failed");
+        metrics.insert("dns_ready".into(), 1);
+        assert_eq!(awg_startup_failure(failed, &metrics), "awg_https_failed");
+        assert_eq!(awg_startup_failure("engine_exited", &metrics), "engine_exited");
+    }
+
+    #[test]
     fn room_failure_preserves_terminal_errors_and_distinguishes_dns() {
         let mut metrics = std::collections::BTreeMap::from([("dns_failed".into(), 1)]);
         let telemost = "bypass-telemost";
@@ -1977,6 +2172,69 @@ mod settings_tests {
         for state in ["starting", "connected", "reconnecting"] {
             assert_eq!(transport_error(state, None), None);
         }
+    }
+
+    #[tokio::test]
+    async fn manual_checks_reuse_active_endpoint_and_never_rejoin_a_member() {
+        let empty = tempfile::tempdir().unwrap();
+        let runtime = Runtime::new(empty.path().into());
+        let mut active = test_profile();
+        active.engine = Engine::AmneziaWg;
+        active.protocol = "amneziawg".into();
+        active.config = json!({"config": "PrivateKey=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\nPublicKey=AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE="});
+        let mut copy = active.clone();
+        copy.id = "clone".into();
+        let mut policy = test_profile();
+        policy.protocol = "policy".into();
+        policy.config = json!({"resolved_members":[{"id":active.id,"config":{}}]});
+        let listener = bind_proxy(0).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let endpoint = Endpoint {
+            port,
+            username: "test".into(),
+            password: "test".into(),
+        };
+        let backend = proxy::Backend {
+            endpoint: Endpoint { port: 0, ..endpoint.clone() },
+            registry: None,
+            probe: Some((active.id.clone(), endpoint)),
+        };
+        *runtime.operation.lock().await = Some(Session {
+            profile_ids: HashSet::from([active.id.clone()]),
+            awg_peers: awg_identity::session(std::slice::from_ref(&active), &[]).unwrap(),
+            targets: vec![],
+            worker: None,
+            listener: tokio::spawn(async {}),
+            lan_listener: None,
+            endpoint: watch::channel(Some(backend)).0,
+            vpn: None,
+            port,
+            lan_port: None,
+            vpn_settings: String::new(),
+            #[cfg(windows)]
+            os_proxy: None,
+        });
+        let settings = Settings {
+            test_url: "https://example.invalid/".into(),
+            ..Settings::default()
+        };
+        for kind in ["delay", "speed"] {
+            let duplicate = runtime.test_profile(&copy, &settings, kind).await;
+            assert_eq!(duplicate.error.as_deref(), Some("profile_test_in_use"));
+            let blocked = runtime.test_profile(&policy, &settings, kind).await;
+            assert_eq!(blocked.error.as_deref(), Some("profile_test_in_use"));
+            // Close the socket without a SOCKS reply. Reaching it proves the
+            // test used the transport, not a new binary or the public router.
+            let probe = runtime.test_profile(&active, &settings, kind);
+            let (result, ()) = tokio::time::timeout(Duration::from_secs(3), async {
+                tokio::join!(probe, async { drop(listener.accept().await.unwrap()) })
+            })
+            .await
+            .unwrap();
+            assert_eq!(result.error.as_deref(), Some("profile_test_no_response"));
+            assert!(runtime.uses_profile(&active.id).await);
+        }
+        runtime.disconnect().await;
     }
 
     #[test]
@@ -2196,6 +2454,7 @@ fn base_config(
     }
 }
 
+#[cfg(windows)]
 fn windows_policy(
     settings: &Settings,
     targets: &std::collections::BTreeMap<String, Value>,
@@ -2206,7 +2465,7 @@ fn windows_policy(
         "direct".into(),
         json!({"type":"direct","domain_resolver":"direct-dns"}),
     );
-    sbp_core::route_policy::compile(
+    let mut policy = sbp_core::route_policy::compile(
         if settings.advanced.routing_mode == "rules" {
             &settings.advanced.rules
         } else {
@@ -2214,5 +2473,7 @@ fn windows_policy(
         },
         &outputs,
         true,
-    )
+    )?;
+    zapret::append_routes(settings, &mut policy);
+    Ok(policy)
 }

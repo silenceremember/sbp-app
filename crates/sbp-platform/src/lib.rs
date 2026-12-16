@@ -48,9 +48,32 @@ impl<R: Runtime> Platform<R> {
             .map(|v| v["metered"] != false)
             .map_err(|_| "network_state_unavailable".into())
     }
-    pub fn start_vpn(&self, port: u16) -> Result<(), String> {
+    pub fn applications(&self) -> Result<serde_json::Value, String> {
         self.0
-            .run_mobile_plugin::<serde_json::Value>("startVpn", serde_json::json!({"port":port}))
+            .run_mobile_plugin::<serde_json::Value>("applications", ())
+            .map(|mut v| v["apps"].take())
+            .map_err(|_| "android_apps_failed".into())
+    }
+    pub fn request_wifi(&self) -> Result<bool, String> {
+        self.0
+            .run_mobile_plugin::<serde_json::Value>("requestWifi", ())
+            .map(|v| v["ok"] == true)
+            .map_err(|_| "android_wifi_permission".into())
+    }
+    pub fn network_info(&self, remember: bool) -> Result<serde_json::Value, String> {
+        self.0
+            .run_mobile_plugin::<serde_json::Value>(
+                "networkInfo",
+                serde_json::json!({"enabled":remember}),
+            )
+            .map_err(|_| "android_wifi_unavailable".into())
+    }
+    pub fn start_vpn(&self, port: u16, mode: &str, apps: &[String]) -> Result<(), String> {
+        self.0
+            .run_mobile_plugin::<serde_json::Value>(
+                "startVpn",
+                serde_json::json!({"port":port,"mode":mode,"apps":apps}),
+            )
             .map(|_| ())
             .map_err(|_| "android_vpn_start_failed".into())
     }

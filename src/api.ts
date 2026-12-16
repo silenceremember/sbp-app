@@ -2,6 +2,8 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 
 export const demoEnabled =
   import.meta.env.DEV && import.meta.env.VITE_SBP_DEMO === "1";
+export const isAndroid =
+  typeof navigator !== "undefined" && /Android/i.test(navigator.userAgent);
 
 export type Profile = {
   server_label?: string;
@@ -71,8 +73,58 @@ export const defaultNetwork = {
   speed_test_mib: 10,
 };
 export type NetworkSettings = typeof defaultNetwork;
+export const defaultZapret = { discord: false, youtube: false, strategy: "ALT12" };
+export type ZapretStatus = {
+  running: boolean;
+  available: boolean;
+  owned: boolean;
+  version: string;
+  auto_update: boolean;
+  auto_vpn: boolean;
+  update_error: string | null;
+  strategies: string[];
+  latest: string | null;
+  active_strategy: string | null;
+  active_discord?: boolean;
+  active_youtube?: boolean;
+};
+export type ServiceRule = {
+  id: string;
+  domain: string;
+  mode: "auto" | "direct" | "byedpi" | "proxy" | "block" | "profile";
+  target: string;
+};
+export type ServiceSettings = {
+  rules: ServiceRule[];
+  apps: string[];
+  app_mode: "all" | "include" | "exclude";
+  remember_wifi: boolean;
+};
+export const defaultServices: ServiceSettings = {
+  rules: [],
+  apps: [],
+  app_mode: "all",
+  remember_wifi: false,
+};
+export type AndroidApp = { id: string; name: string };
+export type ServiceRow = {
+  id: string;
+  route: "direct" | "byedpi" | "proxy" | "block" | "profile" | "pending" | "off";
+  reachable: boolean | null;
+  latency_ms: number | null;
+  direct_bytes: number;
+};
+export type ServiceStatus = {
+  network: string;
+  active: boolean;
+  local?: boolean;
+  checking: boolean;
+  rows: ServiceRow[];
+};
 export type AdvancedSettings = {
+  services?: ServiceSettings;
   network?: NetworkSettings;
+  zapret?: typeof defaultZapret;
   rules: RouteRule[];
   bypass_lan?: boolean;
   block_ads?: boolean;
@@ -87,6 +139,7 @@ export type AdvancedSettings = {
 };
 export const defaultAdvanced: AdvancedSettings = {
   rules: [],
+  zapret: defaultZapret,
   routing_mode: "rules",
   dns_mode: "engine",
   dns_strategy: "prefer_ipv4",
@@ -173,6 +226,37 @@ export async function call<T>(
 }
 
 const errors: Record<string, string> = {
+  invalid_service_rule: "Проверьте домен и маршрут в разделе «Сервисы».",
+  local_requires_profile: "Для маршрута «Через сервер» и отдельного профиля нужен обычный режим. Измените правила или выберите профиль на вкладке «Профили».",
+  invalid_service_target: "Выберите доступный профиль для сервиса.",
+  invalid_service_app: "Проверьте список приложений для VPN в разделе «Сервисы».",
+  android_wifi_permission: "Для распознавания Wi-Fi нужен доступ к местоположению. Разрешите его в настройках Android.",
+  android_wifi_limit: "Сохранены правила для 64 сетей. Чтобы очистить список, выключите «Запоминать Wi-Fi» и сохраните настройки.",
+  android_wifi_unavailable: "Не удалось определить сеть Wi-Fi. Проверьте подключение и доступ к местоположению.",
+  android_apps_failed: "Не удалось загрузить список приложений. Повторите попытку.",
+  already_connected: "Сначала отключите текущий профиль.",
+  android_background_failed: "Не удалось запустить фоновую службу Android. Проверьте разрешения приложения.",
+  android_vpn_status_failed: "Не удалось проверить состояние VPN в Android.",
+  service_busy: "Проверка уже идёт. Дождитесь результата.",
+  service_unavailable: "Не удалось проверить сервисы. Проверьте сеть и повторите попытку.",
+  zapret_auto_vpn: "Zapret не смог подключиться напрямую. SBP запускает выбранный профиль для системы.",
+  zapret_auto_failed: "Не удалось запустить резервный профиль для Zapret. Проверьте профиль и разрешения Windows.",
+  zapret_auto_local_optional: "Автоматическое подключение VPN для Zapret недоступно в режиме ручного локального прокси.",
+  zapret_auto_direct: "SBP не запустил VPN для Zapret. В маршрутизации выбран прямой доступ по умолчанию.",
+  zapret_discord_direct: "Discord доступен напрямую. Новые соединения пойдут без VPN.",
+  zapret_discord_proxy: "Discord не отвечает напрямую. Новые соединения пойдут через выбранный профиль.",
+  zapret_youtube_direct: "YouTube доступен напрямую. Новые соединения пойдут без VPN.",
+  zapret_youtube_proxy: "YouTube не отвечает напрямую. Новые соединения пойдут через выбранный профиль.",
+  zapret_waiting: "Zapret ожидает запуска. Откройте вкладку «Zapret» в настройках.",
+  zapret_update_failed: "Не удалось проверить обновления Zapret. Проверьте доступ к GitHub и повторите попытку.",
+  zapret_incompatible: "Эта версия Zapret несовместима с SBP App. Проверьте обновления приложения.",
+  zapret_stop_first: "Сначала остановите Zapret, затем повторите действие.",
+  zapret_strategy_missing: "В установленной версии Zapret нет этой стратегии. Выберите другую на вкладке «Zapret».",
+  zapret_control_failed: "Не удалось переключить маршрут Zapret. Проверьте подключение.",
+  zapret_download_failed: "Не удалось загрузить Zapret. Проверьте доступ к GitHub и повторите попытку.",
+  zapret_package_invalid: "Загруженный пакет Zapret не прошёл проверку. Запуск отменён.",
+  zapret_start_failed: "Не удалось запустить Zapret. Проверьте права администратора и повторите попытку.",
+  zapret_cancelled: "Запуск Zapret отменён.",
   invalid_import_link: "В ссылке нет корректного адреса подписки. Вставьте исходную ссылку HTTPS.",
   probe_fallback: "Проверка HTTPS на втором сайте через тот же профиль",
   proxy_busy: "Достигнут лимит одновременных запросов к прокси",
@@ -189,6 +273,15 @@ const errors: Record<string, string> = {
   telemost_network_failed: "Нет ответа от сервера Телемоста при входе в комнату.",
   vpn_adapter_not_ready: "Windows не успела назначить адрес VPN-адаптеру.",
   vpn_shutdown_failed: "Не получено подтверждение закрытия VPN-адаптера Windows.",
+  vpn_route_amnezia: "Windows направляет трафик к серверу через Amnezia. Отключите VPN в Amnezia и повторите подключение.",
+  vpn_route_other: "Windows направляет трафик к серверу через другой VPN. Отключите его и повторите подключение.",
+  vpn_amnezia_active: "Туннель Amnezia активен. Если в обоих приложениях выбран один профиль AWG, отключите его в Amnezia.",
+  vpn_tunnel_active: "Другой VPN может помешать режиму «VPN устройства». Отключите его и повторите подключение.",
+  vpn_amnezia_service: "Служба туннеля Amnezia запущена, активный адаптер не найден. Проверьте в Amnezia, отключён ли VPN.",
+  vpn_amnezia_background: "Amnezia работает в фоне. Активный туннель не обнаружен. Если связь оборвалась, проверьте KillSwitch и отключите VPN в самой Amnezia.",
+  vpn_route_missing: "Windows не нашла маршрут к серверу. Проверьте подключение к сети и повторите попытку.",
+  vpn_dns_amnezia: "Маршрут к начальному DNS-серверу проходит через Amnezia. Отключите VPN в Amnezia и повторите подключение.",
+  vpn_check_unavailable: "Не удалось проверить конфликты VPN. Проверьте, не подключён ли другой VPN.",
   telemost_waiting: "Телемост не подтвердил допуск из комнаты ожидания.",
   probe_started: "Проверка HTTPS",
   probe_ok: "Проверка HTTPS пройдена",
@@ -201,9 +294,11 @@ const errors: Record<string, string> = {
   health_restored: "Связь восстановлена",
   system_proxy_activated: "Системный прокси включён",
   tun_ready: "Интерфейс TUN готов",
+  tun_dns_ipv4_only: "В сети нет маршрута IPv6. DNS в TUN выдаёт только IPv4.",
   tun_external_proxy: "В Windows включён другой системный прокси. Отключите его, чтобы браузер использовал выбранный VPN и правила приложений.",
   tun_dns_reset: "DNS-подключения обновлены для нового маршрута",
   vpn_control_failed: "Потеряна связь с модулем TUN.",
+  vpn_peer_route_failed: "Windows не смогла настроить маршрут до VPN-сервера. Подключение остановлено.",
   subscription_refresh_failed: "Не удалось обновить подписку",
   profile_in_routing_rule:
     "Профиль назначен выходом правила. Сначала измените или удалите это правило.",
@@ -247,7 +342,7 @@ const errors: Record<string, string> = {
     "Формат серверных правил пока не поддерживается. Предыдущая подписка сохранена.",
   invalid_selection: "Выберите профили.",
   profile_in_composition:
-    "Профиль используется в Policy Group или Proxy Chain. Сначала измените состав группы/цепочки либо выберите её для удаления тоже.",
+    "Профиль входит в группу или цепочку. Сначала уберите из неё профиль или удалите их вместе.",
   invalid_profile_archive: "Некорректный архив профилей SBP.",
   tcp_test_not_applicable:
     "TCP-тест неприменим к этому профилю. Используйте реальную задержку.",
@@ -255,6 +350,8 @@ const errors: Record<string, string> = {
   speed_test_failed: "Не удалось загрузить данные через профиль.",
   speed_test_too_small: "Сервер отдал меньше 64 КБ. Скорость не рассчитана.",
   profile_test_busy: "Уже выполняется тест профиля.",
+  profile_test_in_use: "Профиль уже используется. Отключите его перед отдельной проверкой.",
+  profile_test_no_response: "Нет ответа на текущую проверку HTTPS. Повторите попытку позже.",
   test_cancelled: "Проверка остановлена.",
   test_timeout: "Истекло время проверки.",
   engine_job_failed:
@@ -395,7 +492,7 @@ const errors: Record<string, string> = {
     "Ни один профиль выбранной группы не прошёл проверку подключения.",
   invalid_proxy_port: "Порт прокси должен быть от 1024 до 65535.",
   proxy_port_unavailable:
-    "Не удалось открыть локальный порт. Укажите свободный порт SOCKS5 / HTTP в основных настройках.",
+    "Не удалось открыть локальный порт. Выберите свободный порт для SOCKS5 и HTTP в основных настройках.",
   invalid_lan_proxy:
     "Для LAN нужен отдельный порт от 1024, логин без двоеточия и пароль (до 255 байт каждый).",
   lan_port_unavailable: "Порт LAN-прокси занят или недоступен.",
@@ -425,6 +522,10 @@ const errors: Record<string, string> = {
     "Whitelist Bypass и произвольный JSON могут быть только первым узлом цепочки.",
   chain_upstream_unavailable: "Не запустился предыдущий узел цепочки.",
   awg_upstream_failed: "Для AmneziaWG в цепочке нужен рабочий UDP через предыдущий узел и IP-адрес сервера.",
+  awg_profile_in_use: "Два профиля AWG в SBP используют один ключ. Отключите дубликат или выберите профиль с другим ключом.",
+  awg_handshake_timeout: "AmneziaWG не получила подтверждение от сервера. Проверьте доступность UDP и отключите этот профиль в других клиентах.",
+  awg_dns_failed: "Сервер AmneziaWG подтвердил соединение, но DNS внутри туннеля не вернул адрес. Проверьте DNS профиля.",
+  awg_https_failed: "AmneziaWG и DNS работают, но проверка HTTPS не прошла. Проверьте адрес теста в настройках.",
   custom_chain_hop_not_supported:
     "Произвольный JSON может быть только первым узлом цепочки.",
   profiles_changed_retry:
@@ -442,7 +543,7 @@ const errors: Record<string, string> = {
 
 export function errorText(error: unknown): string {
   const code = error instanceof Error ? error.message : String(error);
-  return Object.hasOwn(errors, code) ? errors[code] : code;
+  return Object.prototype.hasOwnProperty.call(errors, code) ? errors[code] : code;
 }
 
 export type ProfileDraft = {

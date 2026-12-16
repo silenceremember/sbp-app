@@ -26,3 +26,8 @@ settings.bin
 *.jks
 *.pdb
 *.exe
+*.p12
+*.pem
+*.dpapi
+*.aab
+*.apk

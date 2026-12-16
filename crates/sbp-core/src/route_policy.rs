@@ -33,8 +33,7 @@ fn enabled(rule: &RouteRule, process: bool) -> bool {
     !rule.disabled && (process || !has(rule, &["process_name", "process_path"]))
 }
 
-/// Resolve only targets consumed by the active router. The Android VPN
-/// service forwards to SOCKS directly and takes no compiled Windows policy.
+/// HEV forwards Android VPN traffic via sing-box without process metadata.
 pub fn active_profile(rule: &RouteRule, connection_mode: &str, routing_mode: &str) -> bool {
     if routing_mode != "rules" || rule.action != "profile" {
         return false;
@@ -42,6 +41,7 @@ pub fn active_profile(rule: &RouteRule, connection_mode: &str, routing_mode: &st
     match connection_mode {
         "proxy" => enabled(rule, false),
         "vpn" if cfg!(windows) => enabled(rule, true),
+        "vpn" if cfg!(target_os="android") => enabled(rule,false),
         _ => false,
     }
 }
@@ -258,7 +258,7 @@ mod tests {
         };
         let outputs = BTreeMap::from([("exit".into(), json!({"type":"socks"}))]);
         assert!(active_profile(&rule, "proxy", "rules"));
-        assert_eq!(active_profile(&rule, "vpn", "rules"), cfg!(windows));
+        assert_eq!(active_profile(&rule, "vpn", "rules"), cfg!(any(windows,target_os="android")));
         for mode in ["global", "direct"] {
             for connection in ["proxy", "vpn"] {
                 assert!(!active_profile(&rule, connection, mode));

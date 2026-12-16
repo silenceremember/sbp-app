@@ -13,6 +13,12 @@ import app.tauri.annotation.InvokeArg
 import androidx.activity.result.ActivityResult
 import android.net.VpnService
 import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.net.wifi.WifiManager
+import app.tauri.annotation.Permission
+import app.tauri.annotation.PermissionCallback
+import org.json.JSONArray
+import org.json.JSONObject
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -22,12 +28,72 @@ import androidx.core.content.FileProvider
 import java.io.File
 
 @InvokeArg
-class VpnArgs { var port: Int = 10808 }
+class VpnArgs { var port: Int = 10808; var mode: String = "all"; var apps: List<String> = emptyList() }
+@InvokeArg class FlagArgs { var enabled: Boolean = false }
 @InvokeArg class ProtectArgs { var value: String = ""; var decrypt: Boolean = false }
 @InvokeArg class UpdateArgs { var path: String = "" }
 
-@TauriPlugin
+@TauriPlugin(permissions=[Permission(alias="wifiName",strings=[
+    android.Manifest.permission.ACCESS_COARSE_LOCATION,android.Manifest.permission.ACCESS_FINE_LOCATION])])
 class SbpPlatformPlugin(private val activity: Activity): Plugin(activity) {
+    companion object {
+        private var proxy = false
+    }
+
+    @Command fun applications(invoke:Invoke) {
+        try {
+            val manager=activity.packageManager
+            val launcher=Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+            val rows=manager.queryIntentActivities(launcher,0)
+                .filter { it.activityInfo.packageName!=activity.packageName }
+                .distinctBy { it.activityInfo.packageName }
+                .map { it.activityInfo.packageName to it.loadLabel(manager).toString().take(128) }
+                .sortedBy { it.second.lowercase() }
+            val apps=JSONArray()
+            for ((id,name) in rows) apps.put(JSONObject().put("id",id).put("name",name))
+            invoke.resolve(JSObject().put("apps",apps) as JSObject)
+        } catch (_:Exception) {invoke.reject("android_apps_failed")}
+    }
+    private fun wifiPermission() = activity.checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION)==PackageManager.PERMISSION_GRANTED
+    @Command fun requestWifi(invoke: Invoke){
+        if(wifiPermission()) wifiResult(invoke) else requestPermissionForAlias("wifiName",invoke,"wifiResult")
+    }
+    @PermissionCallback
+    fun wifiResult(invoke: Invoke){
+        invoke.resolve(JSObject().put("ok",wifiPermission()) as JSObject)
+    }
+    @Suppress("DEPRECATION")
+    @Command fun networkInfo(invoke:Invoke) {
+        val remember=invoke.parseArgs(FlagArgs::class.java).enabled
+        val manager=activity.getSystemService(ConnectivityManager::class.java)
+        val caps=manager.getNetworkCapabilities(manager.activeNetwork)
+        val kind=when {
+            caps==null -> "offline"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "cellular"
+            else -> "other"
+        }
+        val reply=JSObject()
+        reply.put("kind",kind)
+        reply.put("network",manager.activeNetwork?.networkHandle?.toString().orEmpty())
+        if(remember && kind=="wifi" && wifiPermission()){
+            try{
+                val info=activity.applicationContext.getSystemService(WifiManager::class.java).connectionInfo
+                val name=info?.ssid
+                if(!name.isNullOrBlank() && name!=WifiManager.UNKNOWN_SSID){
+                    // Private to this installation. No SSID or BSSID in webview output or logs.
+                    val prefs=activity.getSharedPreferences("sbp-network-key",0)
+                    val salt=prefs.getString("salt",null)?:java.util.UUID.randomUUID().toString().also{
+                        prefs.edit().putString("salt",it).apply()
+                    }
+                    val key=java.security.MessageDigest.getInstance("SHA-256")
+                        .digest((salt+name).toByteArray(Charsets.UTF_8))
+                    reply.put("key",Base64.encodeToString(key,Base64.NO_WRAP or Base64.URL_SAFE))
+                }
+            } catch (_:Exception) { /* location services turned off */ }
+        }
+        invoke.resolve(reply)
+    }
     @Command fun protectSettings(invoke: Invoke) {
         try {
             val args=invoke.parseArgs(ProtectArgs::class.java)
@@ -78,7 +144,9 @@ class SbpPlatformPlugin(private val activity: Activity): Plugin(activity) {
         val args = invoke.parseArgs(VpnArgs::class.java)
         if (args.port !in 1024..65535) { invoke.reject("invalid_proxy_port"); return }
         SbpVpnService.started = { success -> if (success) invoke.resolve() else invoke.reject("android_vpn_start_failed") }
-        try { ContextCompat.startForegroundService(activity, Intent(activity, SbpVpnService::class.java).putExtra("port", args.port)) }
+        try { ContextCompat.startForegroundService(activity, Intent(activity, SbpVpnService::class.java)
+            .putExtra("port", args.port).putExtra("mode",args.mode)
+            .putStringArrayListExtra("apps",ArrayList(args.apps))) }
         catch (_: Exception) { SbpVpnService.started = null; invoke.reject("android_vpn_start_failed") }
     }
 
@@ -98,19 +166,27 @@ class SbpPlatformPlugin(private val activity: Activity): Plugin(activity) {
 
     @Command
     fun startBackground(invoke: Invoke) {
-        try {
-            ContextCompat.startForegroundService(activity, Intent(activity, SbpNetworkService::class.java))
-            invoke.resolve()
-        } catch (_: Exception) { invoke.reject("android_background_failed") }
+        activity.runOnUiThread {
+            try {
+                if (!proxy) {
+                    ContextCompat.startForegroundService(activity, Intent(activity, SbpNetworkService::class.java))
+                    proxy = true
+                }
+                invoke.resolve()
+            } catch (_: Exception) { invoke.reject("android_background_failed") }
+        }
     }
 
     @Command
     fun stopBackground(invoke: Invoke) {
         activity.runOnUiThread {
-            SbpVpnService.stopActive()
-            activity.stopService(Intent(activity, SbpNetworkService::class.java))
-            activity.stopService(Intent(activity, SbpVpnService::class.java))
-            invoke.resolve()
+            try {
+                SbpVpnService.stopActive()
+                activity.stopService(Intent(activity, SbpVpnService::class.java))
+                activity.stopService(Intent(activity, SbpNetworkService::class.java))
+                proxy = false
+                invoke.resolve()
+            } catch (_: Exception) { invoke.reject("android_background_failed") }
         }
     }
 }

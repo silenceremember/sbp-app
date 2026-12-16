@@ -1,4 +1,8 @@
+import { ConnectionOrb, ProfileStrip, TransferRates } from "./ConnectionOrb";
+import { useTrafficHistory } from "./TrafficBackdrop";
 import { ConnectionJournal, JournalContext, useJournal } from "./journal";
+import { isTauri } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { SegmentedControl } from "./SegmentedControl";
 import { SettingHint } from "./SettingHint";
 import {
@@ -24,10 +28,15 @@ import { SubscriptionAdd, useSubscriptionTrust } from "./Subscriptions";
 import { useSubscriptionLink } from "./useSubscriptionLink";
 import { subscriptionTarget, unwrapLink } from "./subscriptionLink";
 import { UpdateAction, UpdateProvider } from "./Updates";
-import { WindowBar, ConnectionLog, useDemoTaskbar } from "./WindowChrome";
+import { WindowBar, ConnectionLog } from "./WindowChrome";
+import { useDesktopLayout } from "./useDesktopLayout";
 import { ConnectionRows, ServerProtocols } from "./ConnectionRows";
-import { connectionSections, matchingProtocol, profileGroup, protocolLabels } from "./connections";
+import { compareDelay, connectionSections, httpsDelay, matchingProtocol, profileGroup, protocolLabels } from "./connections";
+import { validProxyPort } from "./ProxyPortField";
 import { SettingsPanel } from "./SettingsPanel";
+import { Services } from "./Services";
+import { localServiceId, needsServiceProfile } from "./serviceRules";
+import { ZapretIndicator, ZapretProvider } from "./ZapretStatus";
 import { ProfileEditor } from "./ProfileEditor";
 import { ConfigurationMenu } from "./ConfigurationMenu";
 import { newDraft, type ProfileDraft } from "./api";
@@ -37,28 +46,43 @@ import {
   ArrowDown,
   ArrowUp,
   ArrowUpDown,
+  CircleAlert,
+  ClipboardPaste,
   FileUp,
+  FileInput,
+  Link2,
+  SearchX,
+  Server,
+  ShieldCheck,
+  Unplug,
+  PlugZap,
+  Power,
   List,
   LoaderCircle,
   Pencil,
-  Play,
-  Plus,
+  ArrowLeft,
   Search,
+  Settings as SettingsIcon,
   Settings2,
-  Square,
+  SlidersHorizontal,
+  Terminal,
   Trash2,
   X,
 } from "lucide-react";
 import {
   call,
+  defaultAdvanced,
+  demoEnabled,
   errorText,
+  isAndroid,
+  type ServiceSettings,
   type Library,
   type Profile,
   type Runtime,
   type Settings,
 } from "./api";
 
-type Page = "profiles" | "settings";
+type Page = "profiles" | "services" | "settings" | "journal";
 const offline: Runtime = {
   mode: "proxy",
   session_active: false,
@@ -88,12 +112,56 @@ export function App() {
 
 function AppWindow() {
   const journal = useJournal();
+  const layout = useDesktopLayout(journal.error);
+  const compact = layout.compact;
+  const phoneLayout = isAndroid || compact;
   const [library, setLibrary] = useState<Library | null>(null);
   const [subscriptionDialog, setSubscriptionDialog] = useState<{
     url: string;
     replaceId?: string;
   } | null>(null);
   const [page, setPage] = useState<Page>("profiles");
+  const [drawer, setDrawer] = useState(false);
+  const showingProfiles = page === "profiles" && (!phoneLayout || drawer);
+  const home = phoneLayout && page === "profiles" && !drawer;
+  const returnHome = () => {
+    setDrawer(false);
+    setPage("profiles");
+    requestAnimationFrame(() => document.querySelector<HTMLButtonElement>(".profile-strip")?.focus({ preventScroll: true }));
+  };
+  const [serviceTab, setServiceTab] = useState("routes");
+  const [actionError, setActionError] = useState("");
+  const windows = /Windows/i.test(navigator.userAgent);
+  const [settingsTab, setSettingsTab] = useState(() => {
+    try {
+      return sessionStorage.getItem("sbp.settings-tab") || "general";
+    } catch {
+      return "general";
+    }
+  });
+  const servicePage = windows && compact && page === "services";
+  const shownTab = servicePage ? "zapret" : page === "settings" ? settingsTab : null;
+  const openComponent = (tab: string) => {
+    if (compact) {
+      setPage("services");
+    } else {
+      setSettingsTab(tab);
+      setPage("settings");
+    }
+  };
+  const toggleLayout = () => {
+    setDrawer(false);
+    if (servicePage) {
+      setSettingsTab("zapret");
+      setPage("settings");
+    } else if (page === "journal") {
+      setPage("profiles");
+    } else if (!compact && windows && settingsTab === "zapret") {
+      setSettingsTab("general");
+      if (page === "settings") setPage("services");
+    }
+    layout.change(!compact);
+  };
   const [query, setQuery] = useState("");
   const [collapsed, setCollapsed] = useState<Set<string>>(() => {
     try {
@@ -168,6 +236,7 @@ function AppWindow() {
   const [testResults, setTestResults] = useState<TestResults>({});
   const [modal, setModal] = useState<"import" | "delete" | null>(null);
   const [importText, setImportText] = useState("");
+  const [importIssue, setImportIssue] = useState("");
   const importingSubscription = /^(?:https?|sbp):\/\/[^\s]+$/i.test(unwrapLink(importText));
   const [importGroup, setImportGroup] = useState("Без группы");
   const [editor, setEditor] = useState<ProfileDraft | null>(null);
@@ -180,6 +249,7 @@ function AppWindow() {
   const savedAutomaticMode = useRef<"vpn" | "system">("system");
   const draftAutomaticMode = useRef<"vpn" | "system">("system");
   const [runtime, setRuntime] = useState<Runtime>(offline);
+  const traffic = useTrafficHistory(runtime);
   const [busy, setBusy] = useState(false);
   const [startupFailed, setStartupFailed] = useState(false);
   const subscriptionImport = useSubscriptionTrust(task, (value) => {
@@ -195,6 +265,7 @@ function AppWindow() {
   useSubscriptionLink(!!library, busy || !!subscriptionDialog || !!editor || !!modal || !!subscriptionImport.trustDialog,
     (url) => {
       setPage("profiles");
+      setDrawer(phoneLayout);
       setContext(null);
       setSubscriptionDialog({ url });
     });
@@ -238,10 +309,16 @@ function AppWindow() {
   };
   async function task(action: () => Promise<void>) {
     setBusy(true);
+    if (isAndroid) setActionError("");
     try {
       await action();
     } catch (e) {
       journal.error(e);
+      if (isAndroid) {
+        const code = e instanceof Error ? e.message : String(e);
+        const message = errorText(code);
+        setActionError(message === code ? "Действие не выполнено. Подробности в журнале." : message);
+      }
     } finally {
       setBusy(false);
     }
@@ -297,6 +374,37 @@ function AppWindow() {
     document.documentElement.dataset.theme = settings?.theme ?? "dark";
   }, [settings?.theme]);
   useEffect(() => {
+    if (!isAndroid || !library || demoEnabled || !isTauri()) return;
+    let active = true;
+    const subscription = listen<ServiceSettings>("android-services-changed", ({payload}) => {
+      const previous = savedSettings.current;
+      if (!active || !previous) return;
+      // Discard any older library poll. Preserve unrelated edits and locally
+      // modified service choices if the network changes with the form open.
+      settingsWriteEpoch.current++;
+      const next = {
+        ...previous,
+        advanced: { ...defaultAdvanced, ...previous.advanced, services: payload },
+      };
+      savedSettings.current = next;
+      if (previewApplied.current) {
+        const preview = previewApplied.current;
+        previewApplied.current = {
+          ...preview, advanced: { ...defaultAdvanced, ...preview.advanced, services: payload },
+        };
+      }
+      setLibrary(current => current && ({ ...current, settings: next }));
+      setSettings(current => current && mergeSettingsDraft(current, previous, next));
+    });
+    void subscription.catch(() => {
+      if (active) journal.error("Не удалось отследить смену Wi-Fi. Правила обновятся при синхронизации.");
+    });
+    return () => {
+      active = false;
+      void subscription.then(stop => stop(), () => {});
+    };
+  }, [!!library, journal]);
+  useEffect(() => {
     if (!library) return;
     const timer = setInterval(() => {
       if (settingsWritePending.current) return;
@@ -313,23 +421,39 @@ function AppWindow() {
   }, [!!library]);
   useEffect(() => {
     const listener = (event: KeyboardEvent) => {
-      if (editor || modal || subscriptionDialog) return;
+      if (editor || modal || subscriptionDialog || subscriptionImport.trustDialog || event.defaultPrevented) return;
+      if (phoneLayout && !home && event.key === "Escape") {
+        if (context || document.querySelector('.modal, details[open] > summary:focus, .ui-select-popup:popover-open, .configuration-menu[open]')) return;
+        event.preventDefault();
+        returnHome();
+        return;
+      }
       if (
         (event.ctrlKey || event.metaKey) &&
         event.key.toLowerCase() === "i" &&
         library
       ) {
         event.preventDefault();
+        setImportIssue("");
+        subscriptionImport.clearError();
         setModal("import");
       }
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "f") {
         event.preventDefault();
-        document.getElementById("profile-search")?.focus();
+        if (home) {
+          setDrawer(true);
+          requestAnimationFrame(() => document.getElementById("profile-search")?.focus());
+          return;
+        }
+        const search = page === "journal"
+          ? document.querySelector<HTMLInputElement>('.connections-mode .connections-search, .connection-log:not(.connections-mode) .log-filters input')
+          : document.getElementById("profile-search");
+        if (page === "profiles" || page === "journal") search?.focus();
       }
     };
     window.addEventListener("keydown", listener);
     return () => window.removeEventListener("keydown", listener);
-  }, [!!library, editor, modal, subscriptionDialog]);
+  }, [!!library, editor, modal, subscriptionDialog, page, phoneLayout, home, context, subscriptionImport.trustDialog]);
 
   const groups = useMemo(
     () => [...new Set(library?.profiles.map(profileGroup) ?? [])].sort(),
@@ -344,8 +468,8 @@ function AppWindow() {
             .includes(query.toLowerCase()),
         )
         .sort((a, b) => {
-          if (sort === "manual") return 0;
-          if (sort === "tcp" || sort === "delay" || sort === "speed") {
+          if (sort === "manual" || sort === "delay") return 0;
+          if (sort === "tcp" || sort === "speed") {
             const metric = (id: string) => {
               const r = testResults[id]?.[sort];
               return r?.ok
@@ -420,22 +544,27 @@ function AppWindow() {
   const active = library?.profiles.find((p) => p.id === runtime.profile_id);
   const selectedProfile = library?.profiles.find((p) => p.id === selected);
   const connected = runtime.state === "connected";
+  const delayFor = (id: string) => httpsDelay(id, runtime, testResults);
+  const liveDelay = runtime.latency_ms == null ? "Нет ответа" : `${runtime.latency_ms} мс`;
+  const liveTitle = `Текущая проверка HTTPS: ${liveDelay}`;
   // An automatic fallback changes the active profile without asking the
   // user to switch back. Only an explicit picker choice queues a switch.
-  const switchReady = runtime.session_active && !!selectedProfile &&
+  const localSession = isAndroid && runtime.session_active && runtime.profile_id === localServiceId;
+  const switchReady = !localSession && runtime.session_active && !!selectedProfile &&
     selected === pendingSwitch && selected !== runtime.profile_id;
   const connectionLabel = (profile?: Profile) => profile?.server_label
-    ? `${profile.server_label} / ${labels.get(profile.id)}`
+    ? `${profile.server_label} (${labels.get(profile.id) ?? profile.protocol.toUpperCase()})`
     : profile?.name;
-  useDemoTaskbar(runtime);
+  const profileCaption = (profile?: Profile) => profile?.server_label
+    ? <span className="connection-caption"><span>{profile.server_label}</span><b>{labels.get(profile.id) ?? profile.protocol.toUpperCase()}</b></span>
+    : profile?.name;
   const connecting =
     !!requestingProfile || runtime.state === "connecting" || runtime.state === "switching";
   const displayedProfile = requestingProfile ?? (connecting && active ? active : selectedProfile);
   const selectProfile = (id: string) => {
-    setHighlighted(id);
+    selection.selectOne(id);
     setSelected(id);
     setPendingSwitch(runtime.session_active && runtime.profile_id !== id ? id : null);
-    setChecked(new Set([id]));
     const section = allSections.find((s) =>
       s.servers.some((n) => n.profiles.some((p) => p.id === id)),
     );
@@ -453,6 +582,13 @@ function AppWindow() {
     library &&
     settingsChanged(settings, library.settings)
   );
+  const serviceDraft = settings?.advanced?.services;
+  const invalidPort = !!settings && !validProxyPort(settings.proxy_port);
+  const serviceEdit = isAndroid && !!serviceDraft && dirtySettings && (
+    JSON.stringify(serviceDraft) !== JSON.stringify(library?.settings.advanced?.services)
+  );
+  const missingApp = isAndroid && serviceDraft?.app_mode === "include" && !serviceDraft.apps.length;
+  const localConflict = localSession && needsServiceProfile(serviceDraft?.rules);
   const manualProxyChange = (enabled: boolean) => {
     if (!settings) return;
     const mode = connectionMode(settings);
@@ -475,6 +611,25 @@ function AppWindow() {
       setRequestingProfile(null);
     }
   }
+  async function runLocalService() {
+    journal.beginConnection(localServiceId, "Без сервера");
+    await call("android_local", { enabled: true });
+    runtimeEpoch.current++;
+    previewApplied.current = null;
+    setPendingSwitch(null);
+    setRuntime(await call<Runtime>("runtime_status"));
+  }
+  const startLocal = () => task(async () => {
+    if (!isAndroid || busy || dirtySettings || connecting || runtime.session_active) return;
+    const current = await call<Runtime>("runtime_status");
+    if (current.session_active) {
+      setRuntime(current);
+      return;
+    }
+    if (needsServiceProfile(savedSettings.current?.advanced?.services?.rules))
+      throw new Error("local_requires_profile");
+    await runLocalService();
+  });
   const disconnect = () => task(async () => {
     await call("disconnect");
     runtimeEpoch.current++;
@@ -486,6 +641,10 @@ function AppWindow() {
     const current = await call<Runtime>("runtime_status");
     if (!current.session_active || !current.profile_id) {
       previewApplied.current = null;
+      return;
+    }
+    if (isAndroid && current.profile_id === localServiceId) {
+      await runLocalService();
       return;
     }
     await startConnection(current.profile_id, preview);
@@ -522,7 +681,7 @@ function AppWindow() {
     });
   const saveSettings = () =>
     void task(async () => {
-      if (!settings || !dirtySettings) return;
+      if (!settings || !dirtySettings || missingApp || localConflict || invalidPort) return;
       const form = document.getElementById(
         "settings-form",
       ) as HTMLFormElement | null;
@@ -571,12 +730,14 @@ function AppWindow() {
       return;
     }
     subscriptionImport.clearError();
+    setImportIssue("");
     setImportText(text);
     setImportGroup("Без группы");
     setModal("import");
   };
   const onImport = (event: FormEvent) => {
     event.preventDefault();
+    setImportIssue("");
     if (importingSubscription) {
       void subscriptionImport.addSubscription(importText);
       return;
@@ -585,6 +746,11 @@ function AppWindow() {
       const value = await call<Library>("import_profiles", {
         text: importText,
         group: importGroup,
+      }).catch((err) => {
+        const code = err instanceof Error ? err.message : String(err);
+        const problem = errorText(code);
+        setImportIssue(problem === code ? "Проверьте ссылку и формат файла. Подробности в журнале." : problem);
+        throw err;
       });
       accept(value);
       setSelected(value.selected);
@@ -593,14 +759,69 @@ function AppWindow() {
     });
   };
 
+  const chooseProtocol = (id: string) => {
+    selectProfile(id);
+    if (phoneLayout) returnHome();
+  };
+  const needsProfile = !runtime.session_active && !selectedProfile;
+  const powerButton = (large: boolean) => {
+    const choose = needsProfile && large;
+    const label = large && connecting && !busy && runtime.session_active && !switchReady ? "Отменить"
+      : choose ? (library?.profiles.length ? "Выбрать сервер" : "Добавить профиль")
+      : switchReady ? "Переключить" : runtime.session_active ? "Отключить" : "Подключить";
+    return <ConnectionOrb
+      large={large}
+      points={traffic}
+      label={label}
+      choose={choose}
+      phase={connecting ? "connecting" : connected ? "active" : "off"}
+      switching={switchReady && !connecting}
+      disabled={busy || (!large && needsProfile) || (missingApp && (!runtime.session_active || switchReady))}
+      onPress={() => {
+        if (choose) setDrawer(true);
+        else if (runtime.session_active && !switchReady) void disconnect();
+        else void connect();
+      }}
+    />;
+  };
+  const stopCurrent = (
+    <button className="button stop-current" aria-label="Отключить текущее подключение"
+      title="Отключить текущее подключение" disabled={busy} onClick={() => void disconnect()}>
+      <Power size={14} />
+      {home && "Отключить текущий сервер"}
+    </button>
+  );
+  const indicators = windows && (
+    <div className="component-indicators">
+      <ZapretIndicator onOpen={() => openComponent("zapret")} />
+    </div>
+  );
+  const statusLabel = connecting ? (runtime.state === "switching" ? "Переключение" : "Подключение")
+    : connected ? localSession ? "Без сервера" : (runtime.mode === "vpn" ? "VPN подключён" : "Прокси включён")
+    : runtime.state === "failed" ? "Ошибка подключения" : "Не подключено";
+  const currentProfile = (connecting ? displayedProfile : connected && !switchReady ? active : selectedProfile) || selectedProfile;
+  const currentServer = allServers.find(server => server.profiles.some(p => p.id === currentProfile?.id));
+  const rates = connected && !connecting ? traffic.at(-1) : null;
+
   return (
     <UpdateProvider dirty={dirtySettings}>
-    <div className="app">
+    <ZapretProvider enabled={windows && !!library} viewing={shownTab === "zapret"}>
+    <div className={compact ? "app android compact-desktop" : isAndroid ? "app android" : "app"}>
       <WindowBar
+        compact={compact}
+        resizing={layout.resizing}
+        onChangeLayout={toggleLayout}
         navigation={
-          <nav aria-label="Основная навигация">
-            <button
+          <nav aria-label="Основная навигация" className={phoneLayout ? "mobile-navigation" : undefined}>
+            {phoneLayout && !home && (
+              <button className="nav back-home" aria-label="Назад" title="Назад" onClick={returnHome}>
+                <ArrowLeft size={18} />
+                <span>{drawer && page === "profiles" ? "Профили" : page === "settings" ? "Настройки" : page === "journal" ? "Журнал" : "Сервисы"}</span>
+              </button>
+            )}
+            {!phoneLayout && <button
               aria-label="Профили"
+              aria-current={page === "profiles" ? "page" : undefined}
               className={page === "profiles" ? "nav active" : "nav"}
               onClick={() => {
                 setPage("profiles");
@@ -609,29 +830,67 @@ function AppWindow() {
               <List size={18} />
               <span>Профили</span>
               <b>{library?.profiles.length ?? 0}</b>
-            </button>
+            </button>}
+            {(isAndroid || (compact && windows)) && (
+              <button
+                title="Сервисы"
+                aria-label="Сервисы"
+                className={page === "services" ? "nav nav-services active" : "nav nav-services"}
+                aria-current={page === "services" ? "page" : undefined}
+                onClick={() => {setDrawer(false); setPage("services");}}
+              >
+                <SlidersHorizontal size={16} aria-hidden="true" />
+                <span>Сервисы</span>
+              </button>
+            )}
             <button
               aria-label="Настройки"
+              title="Настройки"
+              aria-current={page === "settings" ? "page" : undefined}
               className={page === "settings" ? "nav active" : "nav"}
-              onClick={() => setPage("settings")}
+              onClick={() => {setDrawer(false); setPage("settings");}}
             >
-              <Settings2 size={18} />
+              {phoneLayout ? <SettingsIcon size={18} /> : <Settings2 size={18} />}
               <span>Настройки</span>
             </button>
+            {phoneLayout && (
+              <button
+                aria-label="Журнал"
+                title="Журнал"
+                aria-current={page === "journal" ? "page" : undefined}
+                className={page === "journal" ? "nav nav-journal active" : "nav nav-journal"}
+                onClick={() => {
+                  setActionError("");
+                  setDrawer(false);
+                  setPage("journal");
+                }}
+              >
+                <Terminal size={17} aria-hidden="true" />
+                <span>Журнал</span>
+              </button>
+            )}
             <UpdateAction compact busy={busy || !library || connecting} task={task} />
           </nav>
         }
         onError={journal.error}
       />
-      <div
+      {(!phoneLayout || dirtySettings || previewApplied.current) && <div
           className="settings-floating-actions"
           role="toolbar"
           aria-label="Несохранённые настройки"
         >
+          {serviceEdit && (
+            <small>
+              {localConflict ? "Для маршрута через сервер сначала отключите локальный режим."
+                : missingApp ? "Выберите приложения в разделе «Сервисы»."
+                : runtime.session_active ? "Сохранение переподключит SBP с новыми правилами."
+                : "Новые правила вступят в силу при подключении."}
+            </small>
+          )}
           <button
             className="button primary"
             aria-label="Сохранить настройки"
-            disabled={busy || !dirtySettings}
+            disabled={busy || !dirtySettings || missingApp || localConflict || invalidPort}
             onClick={saveSettings}
           >
             <Check size={13} />
@@ -646,7 +905,7 @@ function AppWindow() {
             <Undo2 size={13} />
             Отменить
           </button>
-        </div>
+        </div>}
       <main>
         {!library ? (
           <div className="startup-status" role="status">
@@ -662,20 +921,18 @@ function AppWindow() {
                 >
                   Повторить загрузку
                 </button>
-              ) : (
-                <LoaderCircle className="spin" size={24} />
-              )}
+              ) : <LoaderCircle className="spin" size={24} />}
               <p>
                 {startupFailed && !busy
                   ? "Не удалось загрузить настройки."
-                  : "Загрузка подключений…"}
+                  : "Загружаем профили"}
               </p>
             </div>
           </div>
         ) : (
           <>
-            {page === "profiles" && (
-              <section className="profiles-page">
+            {/* ProfileActions owns the running tests. Opening the log must not cancel them. */}
+              <section id="profile-drawer" className="profiles-page" hidden={!showingProfiles}>
                 <div className="toolbar">
                   <div className="search">
                     <Search size={16} />
@@ -683,15 +940,21 @@ function AppWindow() {
                       id="profile-search"
                       type="search"
                       aria-label="Поиск профилей"
-                      placeholder="Найти профиль, сервер, протокол…"
+                      placeholder={phoneLayout ? "Поиск" : "Найти сервер, протокол или профиль"}
                       value={query}
                       onChange={(e) => setQuery(e.target.value)}
                     />
+                    {query && (
+                      <button className="icon-button clear-search" aria-label="Очистить поиск" onClick={() => {
+                        setQuery("");
+                        document.getElementById("profile-search")?.focus();
+                      }}><X size={14} /></button>
+                    )}
                   </div>
                   <ConfigurationMenu
                     onSubscription={() => setSubscriptionDialog({ url: "" })}
                     disabled={
-                      busy || !!modal || !!editor || !!subscriptionDialog
+                      !showingProfiles || busy || !!modal || !!editor || !!subscriptionDialog
                     }
                     onCreate={(protocol) =>
                       setEditor(newDraft(protocol, "Без группы"))
@@ -730,7 +993,7 @@ function AppWindow() {
                     task={task}
                     busy={busy}
                     enabled={
-                      page === "profiles" &&
+                      showingProfiles &&
                       !modal &&
                       !editor &&
                       !subscriptionDialog
@@ -758,7 +1021,7 @@ function AppWindow() {
                     />
                   )}
                   <table aria-label="Список профилей">
-                    <thead>
+                    {(library.profiles.length > 0 || library.subscriptions.length > 0) && <thead>
                       <tr>
                         {(["name"] as const).map((key) => (
                           <th
@@ -819,7 +1082,7 @@ function AppWindow() {
                           [
                             ["tcp", "TCP"],
                             ["delay", "HTTPS"],
-                            ["speed", "Мбит/с"],
+                            ["speed", "Скорость"],
                           ] as const
                         ).map(([key, label]) => (
                           <th
@@ -849,25 +1112,30 @@ function AppWindow() {
                         ))}
                         <th className="actions-cell" />
                       </tr>
-                    </thead>
+                    </thead>}
                     <tbody>
                       {!library.profiles.length && !library.subscriptions.length && !query ? (
                         <tr>
                           <td colSpan={9}>
                             <div className="start-profiles">
+                              <h2>Первое подключение</h2>
+                              <p>Вставьте ссылку на подписку или откройте файл с профилями.</p>
+                              <div className="start-actions">
                               <button className="button primary" disabled={busy}
                                 onClick={() => setSubscriptionDialog({ url: "" })}>
-                                <Plus size={14} /> Добавить подписку
+                                <Link2 size={15} /> Добавить подписку
                               </button>
                               <button className="button" disabled={busy}
                                 onClick={() => reviewImport("")}>
                                 <FileUp size={14} /> Импортировать профиль
                               </button>
+                              </div>
                             </div>
                           </td>
                         </tr>
                       ) : <ConnectionRows
                         sections={sections}
+                        sortDelay={sort === "delay" ? (a, b) => compareDelay(delayFor(a).ms, delayFor(b).ms, reverse) : undefined}
                         replaceLink={(replaceId) => setSubscriptionDialog({ url: "", replaceId })}
                         collapsed={collapsed}
                         toggle={toggleSection}
@@ -885,7 +1153,7 @@ function AppWindow() {
                           <tr
                             data-profile-id={profile.id}
                             key={profile.id}
-                            className={`server-entry ${checked.has(profile.id) ? "selected" : ""} ${active?.id === profile.id && connected ? "connected" : ""}`}
+                            className={`server-entry ${checked.has(profile.id) || (phoneLayout && selected === profile.id) ? "selected" : ""} ${active?.id === profile.id && connected ? "connected" : ""}`}
                             onContextMenu={(e) => {
                               e.preventDefault();
                               const ids = checked.has(profile.id)
@@ -896,14 +1164,15 @@ function AppWindow() {
                               setHighlighted(profile.id);
                               setContext({ x: e.clientX, y: e.clientY, ids });
                             }}
-                            onClick={(e) => selection.pick(profile.id, e)}
+                            onClick={(e) => phoneLayout && !(e.shiftKey || e.ctrlKey || e.metaKey)
+                              ? selectProfile(profile.id) : selection.pick(profile.id, e)}
                             onDoubleClick={(e) => {
-                              if (busy || (e.target as HTMLElement).closest("button,input,select,a")) return;
+                              if (phoneLayout || busy || (e.target as HTMLElement).closest("button,input,select,a")) return;
                               e.preventDefault();
                               edit(profile);
                             }}
                             tabIndex={0}
-                            aria-selected={checked.has(profile.id)}
+                            aria-selected={checked.has(profile.id) || (phoneLayout && selected === profile.id)}
                             onKeyDown={(e) => {
                               if (
                                 e.target === e.currentTarget &&
@@ -912,14 +1181,17 @@ function AppWindow() {
                                 e.preventDefault();
                                 e.stopPropagation();
                                 if (e.key === "Enter")
-                                  selectProfile(profile.id);
+                                  chooseProtocol(profile.id);
                                 else selection.pick(profile.id, e);
                               }
                             }}
                           >
                             <ServerProtocols
+                              delay={delayFor(profile.id)}
+                              testResults={testResults}
                               labels={labels}
-                              activate={activateProtocol}
+                              singleClick={phoneLayout}
+                              activate={phoneLayout ? chooseProtocol : activateProtocol}
                               context={(e, p) => {
                                 e.preventDefault();
                                 const ids = checked.has(p.id)
@@ -951,6 +1223,15 @@ function AppWindow() {
                             </td>
                             {(["tcp", "delay", "speed"] as const).map(
                               (kind) => {
+                                if (kind === "delay" && delayFor(profile.id).live) {
+                                  return (
+                                    <td key={kind} className="latency-column" title={liveTitle}>
+                                      <span className={runtime.latency_ms == null ? "test-failed" : "latency"}>
+                                        {liveDelay}
+                                      </span>
+                                    </td>
+                                  );
+                                }
                                 const result = testResults[profile.id]?.[kind];
                                 return (
                                   <td
@@ -958,7 +1239,7 @@ function AppWindow() {
                                     className="latency-column"
                                     title={
                                       result
-                                        ? `${new Date(result.tested_at * 1000).toLocaleTimeString("ru")}: ${result.error ? errorText(result.error) : kind === "speed" ? formatBytes(result.bytes) : "Успешно"}`
+                                        ? `Ручная проверка в ${new Date(result.tested_at * 1000).toLocaleTimeString("ru")}: ${result.error ? errorText(result.error) : kind === "speed" ? formatBytes(result.bytes) : "Успешно"}`
                                         : undefined
                                     }
                                   >
@@ -966,23 +1247,17 @@ function AppWindow() {
                                       result.ok ? (
                                         <span className="latency">
                                           {kind === "speed"
-                                            ? result.mbps?.toFixed(1)
+                                            ? (result.mbps == null ? "" : result.mbps.toFixed(1) + " Mbps")
                                             : `${result.latency_ms} мс`}
                                         </span>
                                       ) : (
                                         <span className="test-failed">
                                           {result.error ===
                                           "tcp_test_not_applicable"
-                                            ? "н/д"
+                                            ? "Недоступно"
                                             : "Ошибка"}
                                         </span>
                                       )
-                                    ) : kind === "delay" &&
-                                      active?.id === profile.id &&
-                                      runtime.latency_ms !== null ? (
-                                      <span className="latency">
-                                        {runtime.latency_ms} мс
-                                      </span>
                                     ) : (
                                       <span className="muted" aria-label="Не проверено" />
                                     )}
@@ -1009,6 +1284,7 @@ function AppWindow() {
                   </table>
                   {profiles.length === 0 && !!query && (
                     <div className="empty">
+                      <SearchX size={21} aria-hidden="true" />
                       <h2>Профили не найдены</h2>
                       <button className="button" onClick={() => {
                         setQuery("");
@@ -1032,9 +1308,26 @@ function AppWindow() {
                   label="Прокрутка серверов"
                 />
               </section>
+            {isAndroid && page === "services" && settings && (
+              <Services
+                tab={serviceTab}
+                localSession={localSession}
+                occupied={runtime.session_active || connecting}
+                dirty={dirtySettings}
+                startLocal={startLocal}
+                setTab={setServiceTab}
+                draft={settings}
+                setDraft={setSettings}
+                profiles={library.profiles}
+                busy={busy}
+              />
             )}
-            {page === "settings" && settings && (
+            {(page === "settings" || servicePage) && settings && (
               <SettingsPanel
+                compact={compact}
+                servicesOnly={servicePage}
+                tab={servicePage ? "zapret" : settingsTab}
+                setTab={setSettingsTab}
                 library={library}
                 draft={settings}
                 setDraft={setSettings}
@@ -1048,37 +1341,140 @@ function AppWindow() {
           </>
         )}
         <ConnectionLog
+          traffic={traffic}
+          mobileOpen={phoneLayout ? page === "journal" : undefined}
           labels={labels}
           library={library}
           onSaved={accept}
           runtime={runtime}
           profiles={library?.profiles || []}
         />
-        {library && (
+        {isAndroid && actionError && (
+          <div className="android-error" role="status">
+            {actionError}
+            <button className="icon-button" aria-label="Закрыть сообщение" onClick={() => setActionError("")}>
+              <X size={16} />
+            </button>
+          </div>
+        )}
+        {library && home && (
+          <section className="compact-home" aria-label="Состояние подключения">
+            <div className="home-body">
+              <div className="home-status">
+                <h1 role="status">{needsProfile && !connecting
+                  ? (library.profiles.length ? "Выбрать сервер" : "Добавить профиль")
+                  : switchReady && !connecting ? "Переключить сервер" : statusLabel}</h1>
+                {connecting && displayedProfile && <span className="current-server">{connectionLabel(displayedProfile)}</span>}
+                {!connecting && switchReady && <span className="current-server">Сейчас {connectionLabel(active)}</span>}
+                {localSession && <span>Сайты видят ваш IP</span>}
+                {runtime.state === "failed" && <button className="open-log" onClick={() => setPage("journal")}>Открыть журнал</button>}
+              </div>
+              {powerButton(true)}
+              <div className="home-stats">
+                <TransferRates down={rates?.down ?? 0} up={rates?.up ?? 0}
+                  totals={connected ? [formatBytes(runtime.received), formatBytes(runtime.sent)] : undefined} />
+                {switchReady && !connecting && stopCurrent}
+                {indicators}
+                {isAndroid && localSession && (
+                  <small className="local-stop-hint">Отключите локальный режим, чтобы подключить профиль.</small>
+                )}
+                {isAndroid && !localSession && (
+                  <div className="android-connection-modes">
+                    <select
+                      aria-label="Способ подключения"
+                      disabled={busy || connecting}
+                      value={settings?.connection_mode ?? "vpn"}
+                      onChange={event => quickSettings(connectionModeSettings(event.target.value === "vpn" ? "vpn" : "manual"))}
+                    >
+                      <option value="vpn">VPN устройства</option>
+                      <option value="proxy">Локальный прокси</option>
+                    </select>
+                    <select
+                      aria-label="Режим маршрутизации"
+                      value={settings?.advanced?.routing_mode || "rules"}
+                      disabled={busy || connecting}
+                      onChange={event => quickSettings({ routing_mode: event.target.value as "rules" | "global" })}
+                    >
+                      <option value="rules">По правилам</option>
+                      <option value="global">Всё через сервер</option>
+                      {settings?.advanced?.routing_mode === "direct" && <option value="direct">Напрямую</option>}
+                    </select>
+                    {settings?.connection_mode === "proxy" && (
+                      <small>HTTP и SOCKS5 на 127.0.0.1:{runtime.port ?? settings.proxy_port}</small>
+                    )}
+                  </div>
+                )}
+                {compact && (
+                  <div className="android-connection-modes">
+                    <ServerSelect
+                      aria-label="Способ подключения"
+                      disabled={busy || connecting || connectionMode(settings) === "manual" || connectionMode(library!.settings) === "manual"}
+                      value={connectionMode(settings)}
+                      onChange={event => quickSettings(connectionModeSettings(event.target.value === "vpn" ? "vpn" : "system"))}
+                    >
+                      <option value="vpn">VPN устройства</option>
+                      <option value="system">Системный прокси</option>
+                      {connectionMode(settings) === "manual" && <option value="manual">Локальный прокси</option>}
+                    </ServerSelect>
+                    <ServerSelect
+                      aria-label="Режим маршрутизации"
+                      value={settings?.advanced?.routing_mode || "rules"}
+                      disabled={busy || connecting}
+                      onChange={event => quickSettings({ routing_mode: event.target.value as "rules" | "global" })}
+                    >
+                      <option value="rules">По правилам</option>
+                      <option value="global">Весь трафик</option>
+                      {settings?.advanced?.routing_mode === "direct" && <option value="direct">Напрямую</option>}
+                    </ServerSelect>
+                    {connectionMode(settings) === "manual" && (
+                      <small>HTTP и SOCKS5 на 127.0.0.1:{runtime.port ?? library!.settings.proxy_port}</small>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+          </section>
+        )}
+        {library && phoneLayout && page === "profiles" && (
+          <ProfileStrip open={drawer} onToggle={() => drawer ? returnHome() : setDrawer(true)}
+            name={currentServer?.label || currentProfile?.name || (library.profiles.length ? "Выберите сервер" : "Нет профилей")}
+            detail={switchReady ? "Переключиться на" : currentServer?.sectionLabel}
+            protocol={currentProfile && labels.get(currentProfile.id)}
+            latency={currentProfile ? delayFor(currentProfile.id).ms : null}
+          />
+        )}
+        {library && (!phoneLayout || page !== "profiles") && (
           <section
             className="connection-bar bottom-connection"
             aria-label="Состояние подключения"
           >
-            <div
-              className={`status-dot ${connecting ? "pending" : connected ? "online" : ""}`}
-            />
-            <div className="connection-name">
-              <strong>
+            {!phoneLayout && <div className="connection-icon" data-state={connecting ? "pending" : connected ? "online" : "offline"} aria-hidden="true">
+              {connecting ? <LoaderCircle size={17} className="spin" /> : connected
+                ? runtime.mode === "vpn" ? <ShieldCheck size={17} /> : <PlugZap size={17} />
+                : <Unplug size={16} />}
+            </div>}
+            <div className="connection-name" title={connected && !connecting ? liveTitle : undefined}>
+              <strong data-connected={phoneLayout && connected && !connecting ? "true" : undefined}>
                 {connecting
-                  ? "Подключение…"
+                  ? runtime.state === "switching" ? "Переключение" : "Подключение"
                   : connected
-                    ? connectionLabel(active) || "Подключено"
+                    ? phoneLayout
+                      ? localSession ? "Без сервера" : (runtime.mode === "vpn" ? "VPN подключён" : "Прокси включён")
+                      : profileCaption(active) || "Подключено"
                     : "Не подключено"}
               </strong>
               <span title={connected && !connecting ? undefined : displayedProfile?.name}>
-                {connected && !connecting
+                {phoneLayout && connected && !connecting
+                  ? localSession ? "Сайты видят ваш IP" : profileCaption(active)
+                  : connected && !connecting
                   ? runtime.mode === "vpn"
                     ? "VPN устройства"
                     : `Прокси 127.0.0.1:${runtime.port}`
-                  : connectionLabel(displayedProfile) || "Выберите профиль"}
+                  : profileCaption(displayedProfile) || (library.profiles.length ? "Выберите профиль" : "Нет профилей")}
               </span>
+              {indicators}
             </div>
-            <div className="connection-picker">
+            {!phoneLayout && <div className="connection-picker">
               <label htmlFor="connection-server">Сервер</label>
               <ServerSelect
                 id="connection-server"
@@ -1121,8 +1517,8 @@ function AppWindow() {
                   </option>
                 ))}
               </ServerSelect>
-            </div>
-            <div className="connection-controls">
+            </div>}
+            {!phoneLayout && <div className="connection-controls">
               <SegmentedControl
                 className="connection-modes"
                 label="Способ подключения"
@@ -1154,10 +1550,10 @@ function AppWindow() {
                 {connectionMode(settings) === "manual" && <span>Локальный прокси</span>}
                 {settings?.advanced?.routing_mode === "direct" && <span>Трафик напрямую</span>}
                 <span>127.0.0.1:{runtime.port ?? library.settings.proxy_port}</span>
-                <span>{runtime.lan_port ? `LAN :${runtime.lan_port}` : "LAN выкл."}</span>
+                <span>{runtime.lan_port ? `Порт LAN ${runtime.lan_port}` : "Только на этом ПК"}</span>
               </small>
-            </div>
-            <div className="traffic">
+            </div>}
+            {(!phoneLayout || connected) && <div className="traffic">
               <span>
                 <ArrowDown size={13} />
                 {formatBytes(runtime.received)}
@@ -1166,41 +1562,10 @@ function AppWindow() {
                 <ArrowUp size={13} />
                 {formatBytes(runtime.sent)}
               </span>
-            </div>
+            </div>}
             <div className="connection-actions">
-              <button
-                className={`button ${!runtime.session_active || switchReady ? "primary" : ""}`}
-                disabled={busy || (!runtime.session_active && !selectedProfile)}
-                onClick={() =>
-                  runtime.session_active && !switchReady
-                    ? void disconnect()
-                    : void connect()
-                }
-              >
-                {connecting ? (
-                  <LoaderCircle className="spin" size={15} />
-                ) : runtime.session_active && !switchReady ? (
-                  <Square size={13} />
-                ) : (
-                  <Play size={14} />
-                )}{" "}
-                {runtime.session_active
-                  ? switchReady
-                    ? "Переключить"
-                    : "Отключить"
-                  : "Подключить"}
-              </button>
-              {switchReady && (
-                <button
-                  className="button"
-                  aria-label="Отключить текущее подключение"
-                  title="Отключить текущее подключение"
-                  disabled={busy}
-                  onClick={() => void disconnect()}
-                >
-                  <Square size={13} />
-                </button>
-              )}
+              {powerButton(false)}
+              {switchReady && stopCurrent}
             </div>
           </section>
         )}
@@ -1250,6 +1615,7 @@ function AppWindow() {
           >
             <header>
               <h2 id="modal-title">
+                {modal === "import" ? <FileInput size={16} /> : <Trash2 size={16} />}
                 {modal === "import" ? "Импорт профилей" : "Удалить профили?"}
               </h2>
               <button
@@ -1277,21 +1643,30 @@ function AppWindow() {
                     </label>
                   </>
                 )}
-                <label>
+                <label className="import-source">
                   Ссылки или конфигурация
                   <textarea
                     autoFocus
                     rows={9}
                     value={importText}
                     onChange={(e) => {
+                      setImportIssue("");
                       subscriptionImport.clearError();
                       setImportText(e.target.value);
                     }}
-                    placeholder="vless://…&#10;vmess://…&#10;&#10;или конфигурация [Interface] / JSON / Clash YAML"
+                    placeholder="Вставьте конфигурацию или ссылки по одной на строку"
+                    aria-invalid={!!importIssue}
+                    aria-describedby={importIssue ? "import-issue" : "import-help"}
                     required
                     spellCheck={false}
                   />
                 </label>
+                {!importIssue && <small id="import-help" className="import-help" role="status">
+                  {importingSubscription
+                    ? "Похоже на подписку. Профили будут обновляться по этой ссылке."
+                    : "Поддерживаются ссылки, WireGuard, JSON и Clash. Файл SBP можно открыть кнопкой «Из файла»."}
+                </small>}
+                {importIssue && <small id="import-issue" className="import-issue" role="status"><CircleAlert size={14} />{importIssue}</small>}
                 {subscriptionImport.error && (
                   <small role="alert" style={{ color: "var(--danger)" }}>
                     {subscriptionImport.error}
@@ -1308,14 +1683,17 @@ function AppWindow() {
                     const file = e.target.files?.[0];
                     e.target.value = "";
                     if (!file || busy) return;
+                    setImportIssue("");
                     subscriptionImport.clearError();
                     if (/\.sbp$/i.test(file.name)) {
                       subscriptionImport.importFile(file);
                       return;
                     }
                     void task(async () => {
-                      if (file.size > 8 * 1024 * 1024)
+                      if (file.size > 8 * 1024 * 1024) {
+                        setImportIssue("Выберите файл меньше 8 МиБ.");
                         throw new Error("Файл больше 8 МиБ.");
+                      }
                       setImportText(await file.text());
                     });
                   }}
@@ -1337,7 +1715,7 @@ function AppWindow() {
                     {busy ? (
                       <LoaderCircle className="spin" size={16} />
                     ) : (
-                      <Plus size={16} />
+                      <ClipboardPaste size={15} />
                     )}
                     {importingSubscription ? "Добавить подписку" : "Импортировать"}
                   </button>
@@ -1346,14 +1724,13 @@ function AppWindow() {
             ) : (
               <>
                 <p>
-                  Будет удалено профилей: {checked.size}. Их можно снова
-                  импортировать из исходных конфигураций.
+                  {checked.size === 1 ? "Этот профиль исчезнет из приложения." : `Выбрано профилей: ${checked.size}.`} Для восстановления понадобится исходная конфигурация.
                 </p>
                 <ul className="deletion-list">
                   {library?.profiles
                     .filter((p) => checked.has(p.id))
                     .map((p) => (
-                      <li key={p.id}>{p.name}</li>
+                      <li key={p.id}><Server size={13} aria-hidden="true" />{p.name}</li>
                     ))}
                 </ul>
                 <div className="modal-actions">
@@ -1391,6 +1768,7 @@ function AppWindow() {
       )}
       {subscriptionImport.trustDialog}
     </div>
+    </ZapretProvider>
     </UpdateProvider>
   );
 }

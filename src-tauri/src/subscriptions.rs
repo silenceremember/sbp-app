@@ -845,6 +845,8 @@ pub async fn supervise(app: tauri::AppHandle) {
             );
             status.session_active
                 && active_ids.any(|id| {
+                    #[cfg(target_os="android")]
+                    if id == crate::mobile::LOCAL_ID { return false; }
                     guard.as_ref().is_none_or(|store| {
                         !store
                             .library

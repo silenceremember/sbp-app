@@ -1,5 +1,5 @@
 param(
-    [ValidateSet('doctor', 'ui', 'dev', 'demo', 'check', 'test', 'build', 'installer', 'bundle', 'engines', 'android', 'android-dev')]
+    [ValidateSet('doctor', 'ui', 'dev', 'demo', 'check', 'test', 'build', 'installer', 'bundle', 'engines', 'android', 'android-dev', 'android-check', 'android-release')]
     [string]$Task = 'doctor',
     [ValidateSet('aarch64', 'x86_64')][string]$AndroidTarget = 'aarch64'
 )
@@ -77,15 +77,19 @@ try {
             elseif ($Task -eq 'build') { Run-Native 'npx.cmd' @('tauri', 'build', '--debug', '--no-bundle') }
             else { Run-Native 'npx.cmd' @('tauri', 'build', '--bundles', 'nsis') }
         }
-        { $_ -in 'android', 'android-dev' } {
+        { $_ -in 'android', 'android-dev', 'android-check', 'android-release' } {
             if (!(Test-Path "$env:NDK_HOME/toolchains/llvm")) { throw 'Android NDK 28.2.13676358 is missing.' }
+            if ($Task -eq 'android-release' -and $AndroidTarget -ne 'aarch64') { throw 'Signed releases target ARM64 only.' }
             $rustTarget = if ($AndroidTarget -eq 'aarch64') { 'aarch64-linux-android' } else { 'x86_64-linux-android' }
-            Run-Native 'rustup' @('target', 'add', $rustTarget)
+            if ($rustTarget -notin @(& rustup target list --installed)) { Run-Native 'rustup' @('target', 'add', $rustTarget) }
             if (!(Test-Path 'src-tauri/gen/android/app/build.gradle.kts')) { Run-Native 'npx.cmd' @('tauri', 'android', 'init', '--ci', '--skip-targets-install') }
             Run-Native 'python' @('scripts/configure-android.py')
-            $env:SBP_ANDROID_ABI = if ($AndroidTarget -eq 'aarch64') { 'arm64-v8a' } else { 'x86_64' }
-            Run-Native 'python' @('scripts/prepare-android.py')
-            & "$PSScriptRoot/build-android-local.ps1" -Target $AndroidTarget -Dev:($Task -eq 'android-dev')
+            if ($Task -ne 'android-check') {
+                $env:SBP_ANDROID_ABI = if ($AndroidTarget -eq 'aarch64') { 'arm64-v8a' } else { 'x86_64' }
+                if (!$env:GOMAXPROCS) { $env:GOMAXPROCS = '2' }
+                Run-Native 'python' @('scripts/prepare-android.py')
+            }
+            & "$PSScriptRoot/build-android-local.ps1" -Target $AndroidTarget -Dev:($Task -eq 'android-dev') -Release:($Task -eq 'android-release') -Check:($Task -eq 'android-check')
         }
     }
 } finally { Pop-Location }

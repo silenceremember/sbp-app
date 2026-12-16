@@ -85,9 +85,22 @@ func TestControlAcknowledgesEachResetAndStopsOnUnexpectedInput(t *testing.T) {
 	} {
 		var output bytes.Buffer
 		calls := 0
-		serveControl(bufio.NewScanner(strings.NewReader(test.input)), json.NewEncoder(&output), func() { calls++ })
+		serveControl(bufio.NewScanner(strings.NewReader(test.input)), json.NewEncoder(&output), func() { calls++ }, nil)
 		if calls != test.expected || output.String() != strings.Repeat("{\"dns_reset\":true}\n", test.expected) {
 			t.Fatalf("unexpected control result: %d / %q", calls, output.String())
 		}
+	}
+}
+
+func TestControlReplacesPeersWithoutRequiringDNSReset(t *testing.T) {
+	var output bytes.Buffer
+	var counts []int
+	requests := "{\"peers\":[\"192.0.2.1\"]}\n{\"peers\":[]}\n{\"peers\":null}\n{\"peers\":[]}\n"
+	serveControl(bufio.NewScanner(strings.NewReader(requests)), json.NewEncoder(&output), nil, func(peers []string) error {
+		counts = append(counts, len(peers))
+		return nil
+	})
+	if len(counts) != 2 || counts[0] != 1 || counts[1] != 0 || output.String() != strings.Repeat("{\"peer_routes\":true}\n", 2) {
+		t.Fatal("invalid peer route switch")
 	}
 }

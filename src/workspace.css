@@ -1,0 +1,157 @@
+/* Profiles and the connection dock share the desktop density. */
+.app .profiles-page .toolbar .search { gap: 7px; padding-right: 3px; }
+.app .profiles-page .toolbar .search input::-webkit-search-cancel-button { display: none; }
+.app .profiles-page .toolbar .search .clear-search { flex: none; width: 23px; height: 23px; color: var(--muted); }
+.app .profiles-page .toolbar .search:focus-within { border-color: color-mix(in srgb, var(--accent) 45%, var(--border)); }
+.app .profiles-page .toolbar input::placeholder,
+.app .log-heading input::placeholder { color: var(--dim); }
+.app .profiles-page :is(.icon-button, .group-drag-handle):hover,
+.app .log-heading .icon-button:hover { color: var(--text); background: var(--hover); border-radius: 4px; }
+.app .profiles-page .tree-toggle { padding-right: 4px; }
+.app .profiles-page .subscription-row td {
+  background: color-mix(in srgb, var(--surface) 72%, var(--sidebar));
+}
+.app .profiles-page .section-kind { color: var(--muted); font-size: 9px; font-weight: 500; letter-spacing: .3px; }
+.app .profiles-page .subscription-error,
+.app .profiles-page .subscription-usage {
+  display: inline-flex; align-items: center; gap: 5px;
+  white-space: nowrap; font-variant-numeric: tabular-nums;
+}
+.app .subscription-usage { color: var(--muted); }
+.app .subscription-usage.exhausted { color: var(--danger); }
+.app .subscription-usage .quota-remaining {
+  display: inline-flex; width: 36px; height: 3px; overflow: hidden;
+  background: var(--border); border-radius: 2px;
+}
+.app .quota-remaining > span { background: var(--muted); border-radius: inherit; }
+.app .subscription-usage.exhausted .quota-remaining { background: var(--danger-border); }
+.app .profiles-page .subscription-expiry:not(:empty) { margin-inline: 5px; font-variant-numeric: tabular-nums; }
+.app .profiles-page .subscription-expiry.expiring { color: var(--accent-ink); }
+.app .profiles-page .subscription-expiry.expired { color: var(--danger); }
+.app .profiles-page .server-entry .protocol-block { font-family: inherit; font-weight: 500; }
+.app .profiles-page .protocol-block.picked:not(.live) {
+  color: var(--accent-ink); border-color: color-mix(in srgb, var(--accent-ink) 70%, var(--border));
+  background: color-mix(in srgb, var(--accent) 9%, var(--bg));
+}
+.app .profiles-page .protocol-block.live { color: var(--good); background: var(--good-soft); border-color: var(--good-dot); }
+.app .profiles-page .protocol-block:not(.picked,.live):hover { background: var(--hover); border-color: var(--dim); }
+.app .profiles-page .server-entry .latency-column { font-variant-numeric: tabular-nums; }
+.app .profiles-page .row-delay { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); font-size: 11px; }
+.app .row-delay.failed { color: var(--danger); }
+.app .profiles-page .start-profiles {
+  display: flex; flex-direction: column; place-content: center; align-items: center;
+  gap: 7px; padding: 28px 8px; white-space: normal; text-align: center;
+}
+.app .start-profiles h2, .app .start-profiles p { margin: 0; }
+.app .start-profiles h2 { font-size: 16px; font-weight: 600; }
+.app .start-profiles p { color: var(--muted); font-size: 12px; line-height: 1.5; }
+.app .start-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 6px; }
+.app .profiles-page .empty { color: var(--muted); gap: 9px; }
+.app .profiles-page .empty h2 { margin: 0; font-size: 13px; font-weight: 500; color: var(--text); }
+.app #modal-title, .app .import-issue { display: flex; align-items: center; gap: 7px; }
+.app #modal-title svg { color: var(--muted); }
+.app .modal .import-issue { color: var(--danger); font-size: 12px; line-height: 17px; }
+.app .modal .import-issue svg { flex: none; }
+.app .modal .import-source textarea { resize: vertical; min-height: 65px; height: clamp(95px, 24vh, 195px); line-height: 1.55; }
+.app .modal .import-source textarea[aria-invalid=true] { border-color: var(--danger-border); }
+.app .bottom-connection .connection-icon { display: grid; place-items: center; flex: none; color: var(--muted); }
+.app .bottom-connection .connection-icon[data-state=online] { color: var(--good); }
+.app .bottom-connection .connection-icon[data-state=pending] { color: var(--accent-ink); }
+.app .bottom-connection .connection-name { gap: 2px; }
+.app .bottom-connection .connection-name .connection-caption { display: flex; gap: 6px; align-items: center; }
+.app .bottom-connection .connection-caption > span { color: inherit; font: inherit; }
+.app .bottom-connection .connection-caption b { color: var(--muted); font-size: 10px; font-weight: 500; }
+.app .component-indicators:empty { display: none; }
+.app .bottom-connection .connection-actions .button { min-height: 28px; gap: 6px; }
+.app .bottom-connection .traffic { font-variant-numeric: tabular-nums; }
+.app .log-heading .follow-log-icon { display: none; }
+.app .log-heading .connections-search {
+  min-width: 0; flex: 1; height: 24px; padding: 0 8px; font-size: 11px;
+}
+.app .modal .import-help { display: block; font-size: 12px; color: var(--muted); line-height: 1.45; }
+.app .log-empty, .app .connections-scroll .flow-empty { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.app .log-lines .log-empty { font-family: inherit; font-size: 12px; }
+.app .clear-dock-filter { font: inherit; cursor: pointer; border: 0; color: var(--accent-ink); background: none; border-radius: 4px; padding: 4px 6px; }
+.app .clear-dock-filter:is(:hover,:focus-visible) { background: var(--hover); }
+.app.android .clear-dock-filter { padding-block: 9px; }
+.app .connections-scroll .flow-empty { margin: 0; padding: 10px; display: flex; gap: 6px; align-items: center; font-size: 12px; }
+.app .flow-route, .app .flow-bytes, .app .flow-bytes span { display: flex; align-items: center; gap: 5px; }
+.app .flow-route span, .app .flow-rule { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.app .flow-route svg, .app .flow-bytes svg { flex: none; color: var(--muted); }
+.app .flow-rule { margin-left: 18px; color: var(--muted); font-size: 11px; }
+.app td[data-route=block] .flow-route { color: var(--danger); }
+.app td:is([data-route=proxy],[data-route=profile]) .flow-route svg { color: var(--good); }
+.app .flow-bytes { font-variant-numeric: tabular-nums; flex-wrap: wrap; gap: 2px 9px; }
+.app .flow-bytes span { white-space: nowrap; gap: 2px; }
+.app .journal-service { grid-template-columns: var(--log-time) 14px minmax(0,1fr); align-items: start; }
+.app .journal-category { display: inline-grid; place-items: center; min-height: 16px; color: var(--dim); }
+.app .journal-service .journal-message { grid-column: 3; }
+.app .journal-address small { display: inline-flex; align-items: center; gap: 3px; }
+.app .journal-rows time { color: var(--muted); }
+.app .journal-request .journal-address svg { color: var(--muted); }
+@media (min-width: 701px) {
+  .app:not(.android) .profiles-page .server-entry > td,
+  .app:not(.android) .profiles-page .server-title strong,
+  .app:not(.android) .profiles-page .tree-toggle strong,
+  .app:not(.android) .toolbar input[type=search] { font-size: 12px; }
+  .app:not(.android) .profiles-page .server-entry .protocol-block { min-height: 21px; padding: 2px 6px; font-size: 10px; }
+  .app:not(.android) .profiles-page .section-heading { gap: 7px; }
+  .app:not(.android) .subscription-row :is(.subscription-usage,.subscription-expiry,.subscription-error),
+  .app:not(.android) .profiles-page thead th,
+  .app:not(.android) .profiles-page thead th button { font-size: 11px; }
+  .app:not(.android) .profiles-page .server-endpoint { color: var(--muted); font-family: inherit; font-size: 11px; }
+  .app:not(.android) .connection-table th:nth-child(3) { width: 8%; }
+  .app:not(.android) .connection-table th:nth-child(5) { width: 19%; }
+  .app:not(.android) .connection-table th:last-child { width: 76px; }
+  .app:not(.android) .connection-table td { padding: 3px 8px; height: 35px; }
+  .app:not(.android) .bottom-connection .connection-name > span,
+  .app:not(.android) .bottom-connection .connection-picker label { font-size: 11px; color: var(--muted); }
+  .app:not(.android) .bottom-connection .connection-endpoints { font-size: 10px; }
+}
+.app.android .bottom-connection .connection-caption b { font-size: 11px; }
+.app.android .profiles-page .subscription-row .quota-remaining { display: none; }
+.app.android .profiles-page .subscription-row .subscription-expiry { margin-inline: 0; }
+.app.android .profiles-page .server-entry .server-identity:has(.row-delay) {
+  display: flex; align-items: flex-start; flex-direction: column; gap: 2px;
+}
+.app.android .server-title { max-width: 100%; }
+.app.android .log-heading .connections-search { order: 2; flex: 1 0 100%; height: 34px; font-size: 13px; }
+.app.android .log-heading .follow-log { margin-left: auto; gap: 4px; }
+.app.android .log-heading .follow-log span { display: none; }
+.app.android .log-heading .follow-log .follow-log-icon { display: block; color: var(--muted); }
+.app.android .connection-table tr { grid-template-columns: minmax(0,1fr) max-content; gap: 4px 8px; }
+.app.android .connection-table tr td { max-width: none; min-width: 0; }
+.app.android .connection-table td:first-child { font-weight: 600; }
+.app.android .connection-table td:nth-child(3) { grid-row: 2; grid-column: 2; justify-self: end; color: var(--muted); }
+.app.android .connection-table td:nth-child(5) { grid-row: 3; grid-column: 2; align-self: start; }
+.app.android .connection-table td:last-child { grid-row: 1; grid-column: 2; justify-self: end; }
+.app.android .connection-table .flow-bytes { flex-direction: column; align-items: end; }
+.app.android .connection-table .rule-actions .icon-button { min-width: 32px; min-height: 29px; }
+.app.android.compact-desktop .window-bar nav .title-update {
+  position: absolute; top: 3px; right: 175px; height: 23px; margin: 0; z-index: 3;
+}
+.app.android.compact-desktop .window-bar nav .title-update span { display: none; }
+@media (max-width: 700px) {
+  .app .start-actions { display: grid; width: min(250px, 100%); }
+  .app .start-actions .button { justify-content: center; }
+  .app .connection-log .log-heading .follow-log { gap: 4px; }
+  .app .log-heading .follow-log .follow-log-icon { display: block; color: var(--muted); }
+  .app .log-heading .follow-log span { display: none; }
+}
+@media (max-width: 440px) {
+  .app.android.compact-desktop .window-bar nav .title-update { right: 130px; }
+}
+
+.app .deletion-list { list-style: none; padding-inline-start: 0; }
+.app .deletion-list li { display: flex; align-items: center; gap: 8px; overflow-wrap: anywhere; padding-block: 4px; }
+.app .deletion-list svg { color: var(--muted); flex: none; }
+.app .profiles-page .server-entry:has(.protocol-block:nth-child(7)) > td { vertical-align: top; padding-block: 7px; }
+.app .bottom-connection .connection-name strong .connection-caption { color: var(--text); font: inherit; }
+.app .bottom-connection .connection-icon[data-state=online] + .connection-name strong .connection-caption { color: var(--good); }
+.app .ui-select-popup .ui-select-option { height: auto; max-height: none; }
+.app .ui-select-popup .ui-select-option .ui-select-value { white-space: normal; overflow-wrap: anywhere; line-height: 1.4; }
+@media (max-width: 440px) {
+  .app:not(.android) .profiles-page .subscription-row .section-heading { flex-wrap: wrap; gap: 2px 6px; }
+  .app:not(.android) .profiles-page .subscription-row .tree-toggle { min-width: 100px; flex: 1; }
+  .app:not(.android) .profiles-page .subscription-row :is(.subscription-error,.subscription-usage) { order: 1; flex: 1 0 100%; padding: 0 0 5px 28px; }
+}

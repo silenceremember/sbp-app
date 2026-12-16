@@ -37,6 +37,23 @@ func TestAWGConvertsVersionThreeParameters(t *testing.T) {
 	}
 }
 
+func TestAWGHandshakeReader(t *testing.T) {
+	for _, tc := range []struct {
+		value       string
+		seen, ready bool
+	}{
+		{"0", true, false},
+		{"1780000000", true, true},
+		{"unknown", false, false},
+	} {
+		var h handshakeReader
+		buf := []byte("private_key=private\nlast_handshake_time_sec=" + tc.value + "\nlast_handshake_time_nsec=11\nrx_bytes=942\n")
+		if n, err := h.Write(buf); err != nil || n != len(buf) || h.seen != tc.seen || h.ready != tc.ready {
+			t.Fatal("invalid handshake indication")
+		}
+	}
+}
+
 func TestAWGRequiresProxyAuthenticationAndReleasesPort(t *testing.T) {
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
@@ -50,6 +67,9 @@ func TestAWGRequiresProxyAuthenticationAndReleasesPort(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer session.Stop(time.Second)
+	if metrics := session.Snapshot().Metrics; len(metrics) != 3 || metrics["awg_handshake"] != 0 {
+		t.Fatal("opening SOCKS must not imply a VPN handshake")
+	}
 	address := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
 	client, err := net.DialTimeout("tcp4", address, time.Second)
 	if err != nil {

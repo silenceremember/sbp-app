@@ -1,0 +1,35 @@
+/* Paint inside cells so widths, collapsed borders and the sort underline stay intact. */
+.app {
+  --table-divider: color-mix(in srgb, var(--text) 11%, transparent);
+  --table-column-start: linear-gradient(to right, var(--table-divider) 1px, transparent 1px);
+}
+
+.app .profiles-page :is(thead tr, .server-entry) > :is(th, td):not(:first-child):not(:last-child),
+.app:not(.android) .connection-table tr > :is(th, td):not(:first-child, :last-child) {
+  background-image: var(--table-column-start);
+}
+
+/* The handle and toggle form one control column. Narrow rules become cards. */
+@media (min-width: 701px) {
+  .app .routing-table tr > :is(th, td):is(:nth-child(3), :nth-child(4)) {
+    background-image: var(--table-column-start);
+  }
+}
+
+/* Extend the paint area halfway into each grid gap without moving the text.
+   Event messages span the whole row after the time. Details stay unruled. */
+@container (width > 610px) {
+  .app .journal-grid > :not(:last-child),
+  .app .journal-service > time {
+    align-self: stretch;
+    margin-block: -3px;
+    padding-block: 3px;
+    margin-inline-end: calc(var(--log-gap) / -2);
+    padding-inline-end: calc(var(--log-gap) / 2);
+    box-shadow: inset -1px 0 var(--table-divider);
+  }
+}
+
+@container (610px < width <= 780px) {
+  .app .journal-service { --log-time: 48px; }
+}

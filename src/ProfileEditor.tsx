@@ -1,16 +1,37 @@
 import { useJournal } from "./journal";
 import { useDialogFocus } from "./useDialogFocus";
-import { ServerDisclosure } from "./ServerChevron";
+import { ServerChevron, ServerDisclosure } from "./ServerChevron";
 import { ServerSelect } from "./ServerSelect";
 import { SettingLabel } from "./SettingHint";
-import { useState } from "react";
-import { ArrowDown, ArrowUp, Check, LoaderCircle, X } from "lucide-react";
+import { useLayoutEffect, useRef, useState } from "react";
+import { ArrowDown, ArrowUp, Check, CircleAlert, CircleCheck, Eye, EyeOff, FileCode2, Info, ListChecks, LoaderCircle, Search, X } from "lucide-react";
+import "./ux-editors.css";
+import { checkMembers, isEntryOnly, memberLimit } from "./chainMembers";
 import {
   call,
+  errorText,
   protocols,
   type Library,
   type ProfileDraft,
 } from "./api";
+
+const optionLabels: Record<string, Record<string, string>> = {
+  type: { raw: "TCP (raw)", ws: "WebSocket", grpc: "gRPC", xhttp: "XHTTP", httpupgrade: "HTTP Upgrade", kcp: "mKCP" },
+  security: { none: "Без защиты", tls: "TLS", reality: "Reality" },
+  quic: { false: "Выключен", true: "Включён" },
+  udp_relay_mode: { native: "UDP", quic: "QUIC" },
+};
+
+const fieldHints: Record<string, string> = {
+  id: "Идентификатор из настроек подключения на сервере.",
+  flow: "Заполняйте, только если Flow указан в профиле на сервере.",
+  keepalive: "Интервал служебных пакетов для поддержания соединения.",
+  mtu: "Максимальный размер пакета в байтах.",
+  sni: "Имя сервера для TLS. Может отличаться от адреса подключения.",
+  alpn: "Перечислите протоколы через запятую.",
+  path: "Укажите путь из настроек сервера без адреса сайта.",
+  serviceName: "Имя службы gRPC из настроек сервера.",
+};
 
 export function ProfileEditor({
   initial,
@@ -25,13 +46,26 @@ export function ProfileEditor({
 }) {
   const journal = useJournal();
   const [draft, setDraft] = useState(initial),
-    [busy, setBusy] = useState(false),
+    [pending, setPending] = useState<"check" | "save" | "json" | null>(null),
+    [problem, setProblem] = useState(""),
+    [revealed, setRevealed] = useState(""),
+    [filter, setFilter] = useState(""),
     [validated, setValidated] = useState(false);
+  const busy = pending !== null;
+  const form = useRef<HTMLFormElement>(null);
   const dialogRef = useDialogFocus(true, () => { if (!busy) onClose(); });
+  const nameInput = useRef<HTMLInputElement>(null);
+  useLayoutEffect(() => {
+    if (initial.id && nameInput.current) {
+      nameInput.current.setSelectionRange(0,0);
+      nameInput.current.scrollLeft = 0;
+    }
+  }, [initial.id]);
   const managed = library.profiles.find((p) => p.id === initial.id)?.source;
   const change = (patch: Partial<ProfileDraft>) => {
     setDraft((old) => ({ ...old, ...patch }));
     setValidated(false);
+    setProblem("");
   };
   const field = (key: string, value: string) =>
     change({ fields: { ...draft.fields, [key]: value } });
@@ -42,17 +76,30 @@ export function ProfileEditor({
     placeholder = "",
     required = false,
   ) => (
-    <label key={key}>
-      {label}
+    <label key={key} className={secret ? "editor-secret" : undefined} data-field={key}>
+      {fieldHints[key] ? <SettingLabel hint={fieldHints[key]}>{label}</SettingLabel> : <span>{label}</span>}
       <input
         aria-label={label}
-        type={secret ? "password" : "text"}
+        type={secret && revealed !== key ? "password" : "text"}
+        inputMode={["alter_id", "mtu", "keepalive", "up_mbps", "down_mbps"].includes(key) ? "numeric" : undefined}
+        spellCheck={false}
+        autoCapitalize="none"
         autoComplete="off"
         value={draft.fields[key] ?? ""}
         onChange={(e) => field(key, e.target.value)}
         placeholder={placeholder}
         required={required}
       />
+      {secret && (
+        <button
+          type="button" className="icon-button reveal-field"
+          aria-label={(revealed === key ? "Скрыть " : "Показать ") + label.toLocaleLowerCase()}
+          aria-pressed={revealed === key}
+          onClick={() => setRevealed(revealed === key ? "" : key)}
+        >
+          {revealed === key ? <EyeOff size={15} /> : <Eye size={15} />}
+        </button>
+      )}
     </label>
   );
   const select = (key: string, label: string, options: readonly string[]) => (
@@ -64,7 +111,7 @@ export function ProfileEditor({
       >
         {options.map((v) => (
           <option key={v} value={v}>
-            {v}
+            {optionLabels[key]?.[v] ?? v}
           </option>
         ))}
       </ServerSelect>
@@ -79,8 +126,53 @@ export function ProfileEditor({
   const xray = ["vless", "vmess", "trojan", "socks", "http"].includes(
     draft.protocol,
   );
+  const membersIssue = composition ? checkMembers(draft.protocol, draft.members, library.profiles) : null;
+  const reorder = membersIssue?.reordered;
+  const chain = draft.protocol === "chain";
+  const needle = filter.trim().toLocaleLowerCase();
+  const candidates = composition ? library.profiles.filter((p) => p.id !== draft.id &&
+    (!needle || [p.name, p.group, p.server, p.protocol].some((s) => s?.toLocaleLowerCase().includes(needle)))) : [];
+  function report(error: unknown) {
+    const raw = error instanceof Error ? error.message : String(error);
+    const message = errorText(raw);
+    setProblem(message !== raw ? message : "Проверьте параметры подключения. Подробности в журнале.");
+    setValidated(false);
+    journal.error(error);
+  }
+  async function toggleJson() {
+    if (busy) return;
+    setPending("json");
+    setProblem("");
+    try {
+      const value = await call<ProfileDraft>("profile_configuration", { draft });
+      setRevealed("");
+      change({ ...value, raw_mode: !raw });
+    } catch (e) {
+      report(e);
+    } finally {
+      setPending(null);
+    }
+  }
   async function submit(save: boolean) {
-    setBusy(true);
+    if (busy) return;
+    const missing = [...(form.current?.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("input:required, textarea:required") ?? [])]
+      .find((field) => !field.validity.valid || (!field.closest(".editor-secret") && !field.value.trim()));
+    if (missing) {
+      const section = missing.closest("details");
+      if (section) section.open = true;
+      const caption = missing.getAttribute("aria-label") || missing.labels?.[0]?.textContent?.trim() || "";
+      setProblem(missing.type === "number" ? "Введите порт от 1 до 65535." :
+        caption ? `Заполните поле «${caption}».` : "Заполните обязательные поля.");
+      missing.focus();
+      missing.scrollIntoView({ block: "nearest" });
+      return;
+    }
+    if (membersIssue) {
+      form.current?.querySelector<HTMLInputElement>(".member-filter input")?.focus();
+      return;
+    }
+    setPending(save ? "save" : "check");
+    setProblem("");
     try {
       if (save) {
         onSaved(await call<Library>("save_profile", { draft }));
@@ -90,10 +182,9 @@ export function ProfileEditor({
         setValidated(true);
       }
     } catch (e) {
-      setValidated(false);
-      journal.error(e);
+      report(e);
     } finally {
-      setBusy(false);
+      setPending(null);
     }
   }
   const move = (index: number, delta: number) => {
@@ -111,20 +202,14 @@ export function ProfileEditor({
         role="dialog"
         aria-modal="true"
         aria-labelledby="editor-title"
-        className="modal profile-editor ui-compact-form"
+        className="modal profile-editor ui-compact-form connection-editor"
       >
         <header>
           <h2 id="editor-title">
             {initial.id ? "Изменить" : "Добавить"}{" "}
             {protocols.find(([key]) => key === draft.protocol)?.[1] ??
-              (
-                {
-                  policy: "Policy Group",
-                  chain: "Proxy Chain",
-                  custom: "Custom config",
-                } as Record<string, string>
-              )[draft.protocol] ??
-              draft.protocol}
+              ({ policy: "группу с автовыбором", chain: "цепочку прокси", custom: "конфигурацию JSON" } as Record<string,string>)[draft.protocol] ??
+              draft.protocol.replace(/^bypass-/, "").toUpperCase()}
           </h2>
           <button
             className="icon-button"
@@ -136,38 +221,46 @@ export function ProfileEditor({
           </button>
         </header>
         <form
+          ref={form}
+          noValidate
+          data-validation-error={problem ? "true" : undefined}
+          aria-busy={busy}
           onSubmit={(e) => {
             e.preventDefault();
             void submit(true);
           }}
         >
-          <div className="editor-scroll">
+          <div className="editor-scroll" inert={busy}>
             {managed && (
-              <p className="editor-note">
-                Изменения сохранятся отдельным личным профилем. Подписка
-                продолжит обновлять оригинал.
+              <p className="editor-note managed-copy">
+                <Info size={14} /> Изменения сохранятся в личной копии. Оригинал останется в подписке.
               </p>
             )}
-            <div className="editor-grid">
+            <div className="editor-grid profile-identity">
               <label>
                 Название
                 <input
                   autoFocus
                   required
                   maxLength={256}
+                  placeholder="Например, Дом"
+                  ref={nameInput}
                   value={draft.name}
                   onChange={(e) => change({ name: e.target.value })}
                 />
               </label>
               <label>
                 Группа
-                <input
-                  required
-                  maxLength={256}
-                  value={draft.group}
-                  list="editor-groups"
-                  onChange={(e) => change({ group: e.target.value })}
-                />
+                <span className="editable-group">
+                  <input
+                    required
+                    maxLength={256}
+                    value={draft.group}
+                    list="editor-groups"
+                    onChange={(e) => change({ group: e.target.value })}
+                  />
+                  {library.profiles.length > 0 && <ServerChevron />}
+                </span>
                 <datalist id="editor-groups">
                   {[...new Set(library.profiles.map((p) => p.group))].map(
                     (g) => (
@@ -181,7 +274,7 @@ export function ProfileEditor({
               <>
                 {draft.protocol === "policy" ? (
                   <label>
-                    Выбор узла
+                    <SettingLabel hint="Первый доступный использует список сверху вниз. По очереди распределяет новые подключения между узлами.">Выбор узла</SettingLabel>
                     <ServerSelect
                       value={draft.strategy}
                       onChange={(e) => change({ strategy: e.target.value })}
@@ -194,18 +287,20 @@ export function ProfileEditor({
                     </ServerSelect>
                   </label>
                 ) : (
-                  <SettingLabel hint="Трафик проходит от устройства через узлы по порядку, затем выходит в интернет. AWG, Whitelist Bypass и пользовательские конфигурации поддерживаются на входе цепочки.">
+                  <SettingLabel hint="Первый узел принимает трафик с устройства. Сайты видят адрес последнего узла. Порядок меняется стрелками.">
                     Узлы цепочки
                   </SettingLabel>
                 )}
                 <div className="member-order">
                   {draft.members.map((id, index) => (
                     <div key={id}>
-                      <span>
-                        {index + 1}.{" "}
+                      <span title={library.profiles.find(p => p.id === id)?.name}>
+                        <b className="node-number">{index + 1}</b>
                         {library.profiles.find((p) => p.id === id)?.name ??
                           "Удалённый профиль"}
                       </span>
+                      {chain && draft.members.length > 1 && (index === 0 || index === draft.members.length - 1) &&
+                        <small className="chain-role">{index === 0 ? "Вход" : "Выход"}</small>}
                       <button
                         type="button"
                         className="icon-button"
@@ -239,14 +334,34 @@ export function ProfileEditor({
                     </div>
                   ))}
                 </div>
+                {membersIssue && <div className="member-guidance" role="status">
+                  <span>{membersIssue.message}</span>
+                  {reorder && <button type="button" className="button secondary" disabled={busy}
+                    onClick={() => change({members: reorder})}>Сделать первым</button>}
+                </div>}
+                <div className="member-filter">
+                  <Search size={14} aria-hidden="true" />
+                  <input type="search" value={filter} placeholder="Поиск по профилям" aria-label="Поиск по профилям"
+                    onChange={(e) => setFilter(e.target.value)}
+                    onKeyDown={(e) => { if (e.key === "Enter") e.preventDefault(); }} />
+                  <span role="status">{draft.members.length} выбрано</span>
+                </div>
                 <div className="member-options">
-                  {library.profiles
-                    .filter((p) => p.id !== draft.id)
-                    .map((p) => (
+                  {!candidates.length && (
+                    <div className="editor-search-empty">
+                      <span>{needle ? "Профили не найдены" : "Сначала добавьте профили подключения"}</span>
+                      {needle && <button type="button" className="button secondary" onClick={() => {
+                        setFilter("");
+                        form.current?.querySelector<HTMLInputElement>(".member-filter input")?.focus();
+                      }}>Сбросить поиск</button>}
+                    </div>
+                  )}
+                  {candidates.map((p) => (
                       <label key={p.id}>
                         <input
                           type="checkbox"
                           checked={draft.members.includes(p.id)}
+                          disabled={busy || (draft.members.length >= memberLimit && !draft.members.includes(p.id))}
                           onChange={(e) =>
                             change({
                               members: e.target.checked
@@ -258,7 +373,9 @@ export function ProfileEditor({
                         <span>
                           {p.name}
                           <small>
-                            <span>{p.protocol.toUpperCase()}</span><span>{p.group}</span>
+                            <span>{p.protocol.replace(/^bypass-/, "").toUpperCase()}</span>
+                            {chain && isEntryOnly(p) && <span className="chain-role">Только вход</span>}
+                            <span>{p.group}</span>
                           </small>
                         </span>
                       </label>
@@ -299,7 +416,7 @@ export function ProfileEditor({
                   spellCheck={false}
                   rows={16}
                   required
-                  placeholder="[Interface]…"
+                  placeholder={"[Interface]\n\n[Peer]"}
                   value={draft.configuration}
                   onChange={(e) => change({ configuration: e.target.value })}
                 />
@@ -322,19 +439,9 @@ export function ProfileEditor({
                   <button
                     type="button"
                     className="button"
-                    onClick={() => {
-                      setBusy(true);
-                      void call<ProfileDraft>("profile_configuration", {
-                        draft,
-                      })
-                        .then((value) => {
-                          change({ ...value, raw_mode: false });
-                        })
-                        .catch(journal.error)
-                        .finally(() => setBusy(false));
-                    }}
+                    onClick={() => void toggleJson()}
                   >
-                    Показать поля
+                    <ListChecks size={14} />Показать поля
                   </button>
                 )}
               </>
@@ -346,6 +453,9 @@ export function ProfileEditor({
                     <input
                       required
                       autoComplete="off"
+                      autoCapitalize="none"
+                      spellCheck={false}
+                      placeholder="Домен или IP"
                       value={draft.server}
                       onChange={(e) => change({ server: e.target.value })}
                     />
@@ -355,6 +465,7 @@ export function ProfileEditor({
                     <input
                       required
                       type="number"
+                      inputMode="numeric"
                       min={1}
                       max={65535}
                       value={draft.port || ""}
@@ -410,13 +521,13 @@ export function ProfileEditor({
                   {draft.protocol === "hysteria2" && (
                     <>
                       {input("obfs_password", "Пароль Salamander", true)}
-                      {input("up_mbps", "Отдача, Мбит/с")}
-                      {input("down_mbps", "Загрузка, Мбит/с")}
+                      {input("up_mbps", "Отдача, Мбит в секунду")}
+                      {input("down_mbps", "Загрузка, Мбит в секунду")}
                     </>
                   )}
                   {draft.protocol === "tuic" && (
                     <>
-                      {select("congestion_control", "Congestion control", [
+                      {select("congestion_control", "Контроль перегрузки", [
                         "cubic",
                         "new_reno",
                         "bbr",
@@ -439,7 +550,7 @@ export function ProfileEditor({
                         "",
                         true,
                       )}
-                      {input("preshared_key", "Preshared key", true)}
+                      {input("preshared_key", "Общий ключ PSK", true)}
                       {input(
                         "address",
                         "Адреса интерфейса",
@@ -449,7 +560,7 @@ export function ProfileEditor({
                       )}
                       {input(
                         "allowed_ips",
-                        "Allowed IPs",
+                        "Разрешённые IP",
                         false,
                         "0.0.0.0/0, ::/0",
                       )}
@@ -540,37 +651,31 @@ export function ProfileEditor({
                   type="button"
                   className="button"
                   disabled={busy}
-                  onClick={() => {
-                    setBusy(true);
-                    void call<ProfileDraft>("profile_configuration", { draft })
-                      .then((value) => change({ ...value, raw_mode: true }))
-                      .catch(journal.error)
-                      .finally(() => setBusy(false));
-                  }}
+                  onClick={() => void toggleJson()}
                 >
-                  Редактировать JSON
+                  <FileCode2 size={14} />Редактировать JSON
                 </button>
               </>
             )}
           </div>
           <div className="modal-actions">
-            <span className="validation-result" role="status">
-              {validated && (
-                <>
-                  <Check size={14} /> Конфигурация принята движком
-                </>
-              )}
-            </span>
+            {problem && <span className="validation-result validation-error" role="alert">
+              <CircleAlert size={14} />{problem}
+            </span>}
+            {!problem && (validated || pending === "json") && <span className="validation-result" role="status">
+              {pending === "json" ? <><LoaderCircle size={14} className="spin" />Преобразование</> :
+                <><CircleCheck size={14} />Проверка пройдена</>}
+            </span>}
             <button
               type="button"
               className="button"
-              disabled={busy}
+              disabled={busy || !!membersIssue}
               onClick={() => void submit(false)}
             >
-              Проверить
+              {pending === "check" ? <><LoaderCircle size={14} className="spin"/>Проверяем</> : "Проверить"}
             </button>
-            <button className="button primary" disabled={busy}>
-              {busy ? (
+            <button className="button primary" disabled={busy || !!membersIssue}>
+              {pending === "save" ? (
                 <LoaderCircle size={15} className="spin" />
               ) : (
                 <Check size={15} />

@@ -16,7 +16,7 @@ export type TrafficEvent = {
   protocol: string;
   host: string;
   port: number;
-  route: "proxy" | "direct" | "profile" | "block" | "unknown";
+  route: "proxy" | "direct" | "byedpi" | "profile" | "block" | "unknown";
   rule: string;
   target: string;
   state: "opening" | "connected" | "closed" | "failed" | "routed";
@@ -27,6 +27,7 @@ const routeLabels = {
   proxy: "Через сервер",
   profile: "Через сервер",
   direct: "Напрямую",
+  byedpi: "ByeDPI",
   block: "Заблокировано",
   unknown: "Маршрут неизвестен",
 };
@@ -50,7 +51,7 @@ function trafficDetails(event: TrafficEvent, profiles: ReadonlyMap<string, strin
   const policy = rule && rule !== "По умолчанию" ? logText(rule).slice(0, 160) : "";
   const endpoint = address + (port ? ":" + port : "");
   const transport = logText(protocol).slice(0, 20);
-  const outcome = route === "block" ? "Запрещено правилом" : logText(reason || trafficStates[state]);
+  const outcome = route === "block" ? "Запрещено правилом" : reason === "timeout" ? "Истекло время ожидания" : logText(reason || trafficStates[state]);
   return { label, server, policy, endpoint, transport, outcome, state };
 }
 
@@ -103,14 +104,14 @@ function logText(text: string) {
 export function engineText(event: EngineEvent) {
   const { engine, protocol, port, elapsed_ms, http_status, mode, code } = event;
   if (code === "proxy_port_changed" && event.requested_port && port) {
-    return "Порт " + event.requested_port + " недоступен. SBP использует 127.0.0.1:" + port +
-      ". Для приложений с ручной настройкой выберите системный прокси.";
+    return "Порт " + event.requested_port + " недоступен. SBP выбрал порт " + port +
+      ". Если настраиваете прокси вручную, укажите 127.0.0.1:" + port + ".";
   }
   if (code === "system_proxy_activated" && port) return "Системный прокси включён на 127.0.0.1:" + port;
   if (code === "listener_ready" && port) return "Локальный прокси готов на 127.0.0.1:" + port;
-  const source = [engine === "runtime" ? "" : engine, protocol]
-    .filter(Boolean)
-    .join(" / ");
+  const source = engine && engine !== "runtime"
+    ? protocol ? engine + " (" + protocol + ")" : engine
+    : protocol;
   const details = [
     mode && modes[mode],
     port && `127.0.0.1:${port}`,

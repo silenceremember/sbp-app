@@ -82,6 +82,45 @@ body { font-family: "Segoe UI", system-ui, sans-serif; -webkit-font-smoothing: a
 .app .profiles-page th button { border: 0; background: transparent; box-shadow: none; }
 .app .protocol-block { background: var(--surface); border: 1px solid var(--border); border-radius: 3px; }
 .app .protocol-block.live { background: var(--good-soft); color: var(--good); border-color: var(--good-dot); }
+.app .bottom-connection .connection-name:has(.zapret-indicator) {
+  gap:1px;
+  line-height:14px;
+}
+.app .component-indicators {
+  display:flex;
+  align-items:center;
+  min-width:0;
+  gap:8px;
+  container-type:inline-size;
+}
+.app .component-indicators button {
+  display:flex;
+  min-width:0;
+  align-items:center;
+  gap:5px;
+  align-self:flex-start;
+  max-width:100%;
+  padding:0;
+  margin:0;
+  border:0;
+  background:transparent;
+  color:var(--muted);
+  font:inherit;
+  font-size:10px;
+  line-height:14px;
+  white-space:nowrap;
+  cursor:pointer;
+}
+.app .component-indicators b {
+  overflow:hidden;
+  text-overflow:ellipsis;
+  font-weight:400;
+}
+.app .component-indicators svg { flex:none; }
+.app .component-indicators .component-name { flex:none; color:inherit; font:inherit; }
+.app .zapret-indicator[data-state="on"] :is(svg,b) { color:var(--good); }
+.app .zapret-indicator[data-state="error"] b { color:var(--danger); }
+.app .component-indicators button:is(:hover,:focus-visible) { color:var(--text); }
 .app .subscription-expiry.expiring { color: var(--warning); }
 .app .bottom-connection .connection-controls {
   width:350px;grid-template-columns:124px 106px minmax(0,1fr);gap:8px;align-items:center;

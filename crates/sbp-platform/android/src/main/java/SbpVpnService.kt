@@ -40,12 +40,23 @@ class SbpVpnService: VpnService() {
             val port = intent?.getIntExtra("port", 0) ?: 0
             require(port in 1024..65535)
             check(prepare(this) == null)
-            val fd = Builder().setSession("SBP App").setMtu(1280)
+            val builder = Builder().setSession("SBP App").setMtu(1280)
                 .addAddress("172.29.255.1", 30).addAddress("fdfe:5350::1", 126)
                 .addRoute("0.0.0.0", 0).addRoute("::", 0)
                 .addDnsServer("1.1.1.1").addDnsServer("2606:4700:4700::1111")
-                // Only our transport processes bypass capture, preventing recursive tunnelling.
-                .addDisallowedApplication(packageName).establish() ?: throw IllegalStateException("VPN establishment failed")
+            val apps = intent?.getStringArrayListExtra("apps").orEmpty().distinct().filter { it != packageName }
+            val mode = intent?.getStringExtra("mode") ?: "all"
+            // Android forbids mixing allow and deny lists. Never silently turn
+            // an empty selection into an all-device tunnel.
+            if (mode == "include") {
+                require(apps.isNotEmpty())
+                apps.forEach { builder.addAllowedApplication(it) }
+            } else {
+                require(mode == "exclude" || mode == "all")
+                builder.addDisallowedApplication(packageName)
+                if (mode == "exclude") apps.forEach { builder.addDisallowedApplication(it) }
+            }
+            val fd = builder.establish() ?: throw IllegalStateException("VPN establishment failed")
             tunnel = fd
             val configuration = File(filesDir, "vpn-tunnel.yml")
             configuration.writeText("""

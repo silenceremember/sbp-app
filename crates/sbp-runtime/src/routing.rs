@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 pub fn needed(settings: &Settings) -> bool {
     settings.connection_mode == "proxy"
+        || (cfg!(target_os = "android") && settings.connection_mode == "vpn")
 }
 pub fn outputs(endpoint: &Endpoint, targets: &BTreeMap<String, Value>) -> BTreeMap<String, Value> {
     let mut out = targets.clone();
@@ -18,7 +19,7 @@ pub fn outputs(endpoint: &Endpoint, targets: &BTreeMap<String, Value>) -> BTreeM
     out
 }
 pub fn profile(parent: &Profile, settings: &Settings, endpoint: &Endpoint) -> Profile {
-    let targets = settings
+    let mut targets: BTreeMap<String, Value> = settings
         .advanced
         .rules
         .iter()
@@ -30,6 +31,14 @@ pub fn profile(parent: &Profile, settings: &Settings, endpoint: &Endpoint) -> Pr
             )
         })
         .collect();
+    for r in &settings.advanced.services.rules {
+        if r.mode == "profile" {
+            targets.insert(
+                r.target.clone(),
+                json!({"type":"socks","server":"127.0.0.1","server_port":19349,"version":"5"}),
+            );
+        }
+    }
     build(parent, settings, endpoint, &targets)
         .expect("validated rules")
         .0
@@ -50,8 +59,30 @@ pub fn build(
         &outputs,
         false,
     )?;
+    #[cfg(windows)]
+    let compiled = {
+        let mut policy = compiled;
+        super::zapret::append_routes(settings, &mut policy);
+        policy
+    };
+    #[cfg(any(test, target_os = "android"))]
+    let compiled = {
+        let mut policy = compiled;
+        if settings.advanced.routing_mode == "rules" {
+            super::mobile_services::append_routes(
+                &settings.advanced.services,
+                &mut policy,
+                &outputs,
+            )?;
+        }
+        policy
+    };
     let mut rules = Vec::new();
-    if settings.advanced.network.sniff {
+    if settings.advanced.network.sniff
+        || (cfg!(target_os = "android")
+            && !settings.advanced.services.rules.is_empty()
+            && settings.advanced.routing_mode == "rules")
+    {
         rules.push(json!({"action":"sniff"}));
     }
     if settings.advanced.dns_mode != "engine"

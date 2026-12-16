@@ -1,0 +1,370 @@
+/* Keep quick actions quiet, with consistent icon and shortcut columns. */
+.app .profiles-page .configuration-options,
+.app .profiles-page .profile-context {
+  color: var(--text);
+  overscroll-behavior: contain;
+  scroll-padding: 5px;
+}
+.app .profiles-page .configuration-options button,
+.app .profiles-page .profile-context :is(button, summary),
+.app .profiles-page .profile-context .server-disclosure > span:last-child {
+  display: flex;
+  justify-content: flex-start;
+  align-items: center;
+  gap: 8px;
+  word-break: normal;
+  font-weight: 400;
+}
+.app .profiles-page :is(.configuration-options, .profile-context) :is(button, summary) svg {
+  color: var(--muted);
+  flex: none;
+  stroke-width: 1.75;
+}
+.app .profiles-page :is(.configuration-options, .profile-context) :is(button, summary):is(:hover, :focus-visible) {
+  background: var(--hover);
+  box-shadow: none;
+}
+.app .profiles-page :is(.configuration-options, .profile-context) :is(button, summary):is(:hover, :focus-visible) svg {
+  color: var(--accent-ink);
+}
+.app .profiles-page :is(.configuration-options, .profile-context) kbd {
+  color: var(--muted);
+  margin-left: auto;
+  font: inherit;
+  font-size: 10px;
+  white-space: nowrap;
+  opacity: 1;
+}
+.app .profiles-page .profile-context .context-delete,
+.app .profiles-page .profile-context .context-delete svg { color: var(--danger); }
+.app .profiles-page .profile-context .context-protocols {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0,1fr));
+  padding: 2px 0 2px 6px;
+}
+.app .profile-context .context-protocols button:nth-last-child(-n+3),
+.app .profiles-page .protocols-title { grid-column: 1 / -1; }
+.app .profiles-page .protocols-title {
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 20px;
+  padding-inline: 7px;
+}
+.app .profiles-page .profile-context details[open] > summary { color: var(--accent-ink); }
+.app .profiles-page .test-progress,
+.app .profiles-page .action-notice {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.app .profiles-page .action-notice svg { flex: none; }
+.app .profiles-page .test-progress span { white-space: nowrap; font-variant-numeric: tabular-nums; }
+
+/* A stable footer keeps validation and saving available on short displays. */
+.app .modal.profile-editor.connection-editor {
+  width: min(660px,100%);
+  max-height: 100%;
+}
+.app .modal.connection-editor .editor-scroll {
+  padding: 0 4px 10px 0;
+  margin-right: -6px;
+  overscroll-behavior: contain;
+  scroll-padding: 6px;
+}
+.app .modal.connection-editor form label { gap: 4px; color: var(--text); margin-bottom: 9px; }
+.app .modal.connection-editor .editor-grid { gap: 0 10px; }
+.app .modal.connection-editor .server-fields { grid-template-columns: minmax(0,1fr) 100px; }
+.app .modal.connection-editor .editor-grid :is(input, .server-select) { min-width: 0; width: 100%; }
+.app .modal :is(.editor-grid,.setting-row) span.editable-group {
+  position: relative;
+  display: block;
+  min-width: 0;
+  width: 100%;
+}
+.app .modal .editable-group input[list] { width: 100%; min-width: 0; }
+/* Keep the native datalist hit area, use the same chevron as other selectors. */
+.app .modal .editable-group input::-webkit-calendar-picker-indicator {
+  opacity: 0;
+  cursor: pointer;
+  width: 14px;
+}
+.app .modal .editable-group .server-chevron {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  right: 7px;
+  color: var(--muted);
+}
+.app .modal.connection-editor textarea {
+  resize: vertical;
+  min-height: 96px;
+  max-height: 42dvh;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.app .modal.connection-editor .editor-scroll > label:last-child { margin-bottom: 0; }
+.app .modal.connection-editor .managed-copy {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+.app .modal.connection-editor .managed-copy svg { color: var(--accent-ink); flex: none; margin-top: 2px; }
+.app .connection-editor .editor-secret { position: relative; }
+.app .modal.connection-editor .editor-grid .editor-secret input { padding-right: 32px; }
+.app .connection-editor .editor-secret .reveal-field {
+  position: absolute;
+  inset: auto 1px 1px auto;
+  height: 26px;
+  width: 28px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+}
+.app .connection-editor details { padding-top: 7px; margin-top: 3px; border-color: var(--subtle-border); }
+.app .connection-editor details > .server-disclosure { min-height: 22px; margin-bottom: 6px; color: var(--text); }
+.app .connection-editor .modal-actions { flex-wrap: wrap; }
+.app .modal.connection-editor .modal-actions > button:first-child { margin-left: 0; margin-right: 0; }
+.app .modal.connection-editor .validation-result {
+  flex: 1 1 180px;
+  max-width: none;
+  line-height: 16px;
+  color: var(--good);
+}
+.app .modal.connection-editor .validation-result svg { flex: none; }
+.app .modal.connection-editor .validation-error { color: var(--danger); }
+.app .modal.connection-editor .member-guidance {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  margin: 6px 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+.app .connection-editor .member-order:not(:empty) + .member-guidance { color: var(--warning); }
+.app .connection-editor .member-order .chain-role,
+.app .connection-editor .member-options small .chain-role {
+  flex: none;
+  color: var(--accent-ink);
+  font-size: 11px;
+}
+.app .modal.connection-editor .modal-actions .button:disabled {
+  background: var(--field);
+  color: var(--muted);
+  border-color: var(--subtle-border);
+}
+.app .connection-editor .member-order { max-height: 22dvh; overflow-y: auto; }
+.app .connection-editor .member-order .node-number {
+  display: inline-block;
+  min-width: 22px;
+  color: var(--accent-ink);
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+}
+.app .connection-editor .member-filter { position: relative; display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+.app .connection-editor .member-filter svg { position: absolute; left: 8px; pointer-events: none; color: var(--muted); }
+.app .modal.connection-editor .member-filter input[type="search"] { min-width: 0; flex: 1; padding-left: 28px; }
+.app .connection-editor .member-filter span { font-size: 11px; color: var(--muted); }
+.app .modal.connection-editor .member-options { margin-top: 6px; max-height: min(250px, 31dvh); }
+.app .modal.connection-editor .member-options label { margin: 0; gap: 8px; }
+.app .modal.connection-editor .member-options label:hover { background: var(--hover); }
+.app .modal.connection-editor .member-options label:has(input:checked) { background: var(--selected); }
+.app .modal.connection-editor .member-options .editor-note { margin: 16px 8px; }
+.app .modal.share-dialog .modal-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 10px;
+}
+.app .modal.share-dialog .modal-heading h2 { margin: 0; }
+.app .modal.share-dialog .share-qr { width: min(260px,100%,40dvh); }
+.app .modal.share-dialog textarea { margin-top: 8px; font-size: 12px; }
+.app .modal.share-dialog p { line-height: 1.5; margin-bottom: 4px; }
+@media (max-width: 700px) {
+  .app .profiles-page .toolbar .configuration-menu .configuration-options {
+    position: fixed;
+    inset-inline: auto 8px;
+    width: min(340px, calc(100vw - 16px));
+    max-width: none;
+  }
+  .app:not(.android) .profiles-page .toolbar .configuration-options { top: 74px; }
+  .app .modal.connection-editor .editor-secret .reveal-field { height: 32px; }
+  .app .modal.connection-editor .modal-actions .validation-result { flex-basis: 100%; font-size: 12px; }
+  .app .modal.connection-editor .modal-actions .button { flex: 1 1 auto; }
+}
+.app.android .modal.connection-editor .editor-grid.server-fields { grid-template-columns: minmax(0,1fr) 82px; }
+.app.android .modal.connection-editor .editor-grid.profile-identity {
+  grid-template-columns: minmax(0,1fr) minmax(0, 40%);
+}
+.app.android .modal.connection-editor .editor-grid:not(.profile-identity, .server-fields) {
+  grid-template-columns: repeat(2,minmax(0,1fr));
+}
+.app.android .modal.connection-editor .editor-grid > label:only-child,
+.app.android .modal.connection-editor .editor-grid > label[data-field="alpn"]:has(+ label[data-field="pbk"]),
+.app.android .modal.connection-editor .editor-grid > label[data-field="id"],
+.app.android .modal.connection-editor .editor-grid > label[data-field="id"] + label:is([data-field="flow"], [data-field="password"]),
+.app.android .modal.connection-editor .editor-grid > label[data-field$="_key"],
+.app.android .modal.connection-editor .editor-grid > label:has(input[aria-label^="SHA-256"]),
+.app.android .modal.connection-editor .editor-grid > label:has(input[aria-label="Публичный ключ Reality"]) {
+  grid-column: 1 / -1;
+}
+.app.android .modal.connection-editor .editor-grid label { justify-content: flex-end; }
+.app.android .modal.connection-editor .editor-secret .reveal-field { height: 34px; }
+
+.app .modal.subscription-dialog .subscription-add-heading h2 { margin: 0; }
+.app .modal.subscription-dialog .subscription-link-field {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.app .modal.subscription-dialog .subscription-link-field input { flex: 1; min-width: 0; }
+.app .modal.subscription-dialog .subscription-link-field .icon-button {
+  flex: none;
+  width: 30px;
+  height: 30px;
+}
+.app .subscription-options .interval-caption {
+  grid-column: -2 / -1;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+}
+.app .modal.subscription-dialog .subscription-add-form small { line-height: 1.5; font-size: 11px; }
+.app .modal.subscription-dialog .subscription-add-form .muted { color: var(--muted); }
+.app .modal.subscription-dialog .subscription-add-form input[aria-invalid="true"],
+.app .subscription-options input[aria-invalid="true"] { border-color: var(--danger-border); }
+.app .modal.subscription-dialog .subscription-issue,
+.app .subscription-inline-settings .subscription-options .subscription-issue {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  line-height: 18px;
+  color: var(--danger);
+  overflow-wrap: anywhere;
+}
+.app .subscription-issue svg { flex: none; margin-top: 2px; }
+.app .modal.trust-dialog h2,
+.app .subscription-origin span:first-child { display: flex; align-items: center; gap: 6px; }
+.app .modal.trust-dialog h2 svg { color: var(--warning); }
+.app .modal.trust-dialog strong {
+  display: block;
+  overflow-wrap: anywhere;
+  padding: 8px;
+  border-radius: 4px;
+  background: var(--field);
+  line-height: 18px;
+  font: 12px/1.5 Consolas, monospace;
+}
+.app .modal.trust-dialog .editor-note { margin: 8px 0; font-size: 12px; }
+.app .modal.trust-dialog input { width: 100%; }
+.app .modal.subscription-dialog .button.primary:disabled,
+.app .subscription-inline-settings .subscription-options .button.primary:disabled {
+  color: var(--dim);
+  border-color: var(--border);
+  background-color: var(--field);
+  opacity: 1;
+}
+.app .subscription-inline-settings .subscription-options .subscription-origin span:first-child {
+  flex-direction: row;
+  align-items: center;
+  flex-shrink: 0;
+}
+.app .subscription-inline-settings {
+  white-space: normal;
+  max-width: 700px;
+  font-size: 11px;
+}
+.app .subscription-inline-settings .subscription-options > summary { display: none; }
+.app .subscription-inline-settings .subscription-options > .setting-row {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 30px;
+  gap: 6px;
+  margin: 0;
+  padding: 2px 0;
+}
+.app .subscription-inline-settings .subscription-options > .subscription-origin {
+  border-bottom: 1px solid var(--subtle-border);
+  color: var(--muted);
+}
+.app .subscription-origin span:last-child { min-width: 0; overflow-wrap: anywhere; }
+.app .subscription-inline-settings .subscription-options > .editor-grid {
+  align-items: end;
+  gap: 0 10px;
+  grid-template-columns: minmax(0, 1fr) minmax(160px, 30%);
+}
+.app .subscription-inline-settings .subscription-options input:not([type="checkbox"]) {
+  width: 100%;
+  min-width: 0;
+  height: 28px;
+}
+.app .subscription-options details > summary { width: fit-content; min-height: 24px; }
+.app .subscription-routing > div {
+  display: grid;
+  grid-template-columns: auto minmax(0,1fr) auto;
+  gap: 12px;
+  padding-block: 4px;
+  overflow-wrap: anywhere;
+}
+.app .subscription-routing > div span:first-child { color: var(--muted); }
+.app .subscription-routing > div span:last-child { color: var(--accent-ink); }
+.app .subscription-inline-settings > .inline-actions {
+  border-top: 1px solid var(--subtle-border);
+  padding-top: 8px;
+}
+.app .subscription-inline-settings > .inline-actions .danger { margin-left: auto; }
+.app.android .subscription-inline-settings { font-size: 12px; }
+.app.android .subscription-inline-settings .subscription-options input:not([type="checkbox"]) { height: 34px; }
+.app.android .subscription-inline-settings .subscription-options > .setting-row { min-height: 36px; }
+.app.android .subscription-inline-settings .subscription-options > .editor-grid {
+  grid-template-columns: minmax(0, 1fr) minmax(142px, 44%);
+}
+.app.android .subscription-inline-settings .subscription-options .inline-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.app.android .subscription-inline-settings .inline-actions .button {
+  min-width: 0;
+  padding-inline: 5px;
+  gap: 4px;
+  font-size: 12px;
+}
+@media (max-width: 390px) {
+  .app .modal.subscription-dialog .subscription-add-actions .button { padding-inline: 6px; font-size: 12px; }
+  .app .subscription-inline-settings > .inline-actions .danger { margin-left: 0; }
+}
+
+.app .modal.connection-editor form[data-validation-error] :is(input, textarea):invalid {
+  border-color: var(--danger-border);
+}
+.app .editor-search-empty,
+.app .routing-rules .rule-undo {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.app .editor-search-empty {
+  justify-content: center;
+  padding-block: 8px;
+  color: var(--muted);
+}
+.app .routing-rules .rule-undo {
+  padding: 0 0 6px;
+  font-size: 12px;
+  color: var(--text);
+}
+.app .routing-rules .rule-undo .icon-button { margin-left: auto; }
+.app .modal.rule-editor .modal-actions { flex-wrap: wrap; }
+.app .modal.rule-editor .rule-guidance {
+  flex: 1 1 90px;
+  color: var(--muted);
+  line-height: 1.4;
+  font-size: 12px;
+}
+.app .modal.rule-editor .rule-guidance[role="alert"] { color: var(--danger); flex-basis: 100%; }

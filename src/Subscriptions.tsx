@@ -3,9 +3,10 @@ import { subscriptionTarget, unwrapLink } from "./subscriptionLink";
 import { useDialogFocus } from "./useDialogFocus";
 import { SettingLabel } from "./SettingHint";
 import { ServerDisclosure } from "./ServerChevron";
-import { useRef, useState } from "react";
-import { Plus, X, Check, RefreshCw, FileUp, Download, Link2 } from "lucide-react";
-import { call, errorText, type Library, type Subscription } from "./api";
+import { useId, useRef, useState } from "react";
+import { invoke, isTauri } from "@tauri-apps/api/core";
+import { Plus, X, Check, RefreshCw, FileUp, Download, Link2, CircleAlert, Server, ShieldQuestion, ClipboardPaste } from "lucide-react";
+import { call, errorText, isAndroid, type Library, type Subscription } from "./api";
 
 type Task = (work: () => Promise<void>) => Promise<void>;
 type PanelCertificate = { origin: string; pin: string };
@@ -188,20 +189,19 @@ export function useSubscriptionTrust(
     <div className="modal-backdrop">
       <section
         ref={dialogRef}
-        className="modal subscription-dialog"
+        className="modal subscription-dialog trust-dialog"
         role="dialog"
         aria-modal="true"
         aria-label={heading}
       >
-        <h2>{heading}</h2>
-        <strong dir="ltr" style={{ overflowWrap: "anywhere" }}>
+        <h2><ShieldQuestion size={16} aria-hidden="true" />{heading}</h2>
+        <strong dir="ltr">
           {challenge.origin}
         </strong>
         {external ? (
           <>
-            <p className="editor-note" style={{ marginTop: 8 }}>
-              Не удалось проверить сертификат. Если поставщик подписки передал
-              вам его отпечаток, вставьте его сюда.
+            <p className="editor-note">
+              Не удалось проверить сертификат. Вставьте отпечаток, полученный от поставщика подписки.
             </p>
             <input
               aria-label="Отпечаток сертификата"
@@ -211,17 +211,14 @@ export function useSubscriptionTrust(
               value={providerPin}
               readOnly={importing}
               onChange={(e) => setProviderPin(e.target.value)}
-              style={{ width: "100%" }}
             />
           </>
         ) : (
-          <p className="editor-note" style={{ marginTop: 8 }}>
-            Не удалось подтвердить, кому принадлежит сервер. Продолжайте, только
-            если вы получили ссылку из надёжного источника и узнаёте адрес
-            панели.
+          <p className="editor-note">
+            Не удалось подтвердить владельца сервера. Продолжайте, только если узнаёте адрес панели и доверяете источнику ссылки.
           </p>
         )}
-        <div className="modal-actions" style={{ marginTop: 0 }}>
+        <div className="modal-actions">
           <button
             type="button"
             className="button"
@@ -244,7 +241,7 @@ export function useSubscriptionTrust(
               <RefreshCw className="spin" size={14} aria-hidden="true" />
             )}
             {importing
-              ? (replaceId ? "Обновляем…" : "Добавляем…")
+              ? (replaceId ? "Обновляем" : "Добавляем")
               : external
                 ? (replaceId ? "Проверить и заменить" : "Проверить и добавить")
                 : (replaceId ? "Доверять и заменить" : "Доверять и добавить")}
@@ -288,12 +285,38 @@ export function SubscriptionAdd({
   busy: boolean;
 }) {
   const [url, setUrl] = useState(initialUrl ?? "");
+  const input = useRef<HTMLInputElement>(null);
+  const [pasteError, setPasteError] = useState("");
   const { addSubscription, importFile, trustDialog, importing, error, clearError } =
     useSubscriptionTrust(task, (library) => {
       accept(library);
       close();
     }, replaceId);
   const pending = busy || importing || !!trustDialog;
+  const [invalid, setInvalid] = useState(false);
+  function changeUrl(text: string) {
+    setUrl(unwrapLink(text));
+    setInvalid(false);
+    setPasteError("");
+    clearError();
+  }
+  async function editUrl() {
+    input.current?.focus();
+    if (url) return changeUrl("");
+    try {
+      const text = isTauri() ? await invoke<string>("read_clipboard") : await navigator.clipboard.readText();
+      if (!input.current || input.current.value || input.current.readOnly) return;
+      const link = unwrapLink(text);
+      if (!/^(?:https?|sbp):\/\/[^\s<>]+$/i.test(link)) {
+        setPasteError("Скопируйте одну ссылку на подписку и повторите попытку.");
+        return;
+      }
+      changeUrl(link);
+    } catch {
+      if (input.current && !input.current.value) setPasteError("Не удалось прочитать буфер обмена. Вставьте ссылку в поле вручную.");
+    }
+  }
+  const issue = invalid ? "Вставьте полную ссылку, включая протокол." : pasteError || error;
   const dialogRef = useDialogFocus(!trustDialog, () => {
     if (!pending) close();
   });
@@ -317,14 +340,20 @@ export function SubscriptionAdd({
         >
           <form
             className="subscription-add-form"
+            noValidate
             aria-label={title}
             onSubmit={(e) => {
               e.preventDefault();
+              if (!e.currentTarget.checkValidity()) {
+                setInvalid(true);
+                e.currentTarget.querySelector("input")?.focus();
+                return;
+              }
               if (!pending) void addSubscription(url);
             }}
           >
             <div className="subscription-add-heading">
-              <strong>{title}</strong>
+              <h2>{title}</h2>
               <button
                 type="button"
                 className="icon-button"
@@ -335,28 +364,43 @@ export function SubscriptionAdd({
                 <X size={15} />
               </button>
             </div>
-            <input
-              autoFocus
-              type="url"
-              aria-label="Ссылка подписки"
-              placeholder={replaceId ? "Вставьте новую ссылку на подписку" : "Вставьте ссылку на подписку"}
-              required
-              autoComplete="off"
-              spellCheck={false}
-              value={url}
-              readOnly={pending}
-              onChange={(e) => {
-                setUrl(unwrapLink(e.target.value));
-                clearError();
-              }}
-            />
-            <small className="muted">
+            <div className="subscription-link-field">
+              <input
+                ref={input}
+                autoFocus
+                type="url"
+                aria-label="Ссылка подписки"
+                aria-invalid={invalid}
+                aria-describedby={issue ? "subscription-issue" : "subscription-formats"}
+                placeholder={replaceId ? "Вставьте новую ссылку на подписку" : "Вставьте ссылку на подписку"}
+                required
+                autoComplete="off"
+                spellCheck={false}
+                value={url}
+                readOnly={pending}
+                onChange={(e) => changeUrl(e.target.value)}
+              />
+              {(url || !isAndroid) && (
+                <button
+                  type="button"
+                  className="icon-button"
+                  aria-label={url ? "Очистить ссылку" : "Вставить ссылку из буфера обмена"}
+                  title={url ? "Очистить ссылку" : "Вставить ссылку из буфера обмена"}
+                  disabled={pending}
+                  onClick={editUrl}
+                >
+                  {url ? <X size={15} /> : <ClipboardPaste size={15} />}
+                </button>
+              )}
+            </div>
+            <small id="subscription-formats" className="muted">
               {replicas ? "Если основная панель недоступна, SBP проверит резервные адреса."
-                : "SBP, V2Ray / Base64, Clash / Clash Meta, Xray и sing-box JSON."}
+                : "SBP, V2Ray, Base64, Clash, Clash Meta, Xray и sing-box JSON"}
             </small>
-            {error && (
-              <small role="alert" style={{ color: "var(--danger)" }}>
-                {error}
+            {issue && (
+              <small role="alert" id="subscription-issue" className="subscription-issue">
+                <CircleAlert size={14} aria-hidden="true" />
+                {issue}
               </small>
             )}
             <div className="subscription-add-actions">
@@ -364,7 +408,7 @@ export function SubscriptionAdd({
                 <SubscriptionFileButton
                   label="Открыть файл .sbp"
                   disabled={pending}
-                  open={importFile}
+                  open={(file) => { setInvalid(false); setPasteError(""); importFile(file); }}
                 />
               )}
               <button
@@ -381,7 +425,7 @@ export function SubscriptionAdd({
                 ) : (
                   <Plus size={14} aria-hidden="true" />
                 )}
-                {importing ? "Загружаем подписку…" : title}
+                {importing ? "Загружаем подписку" : title}
               </button>
             </div>
           </form>
@@ -391,6 +435,15 @@ export function SubscriptionAdd({
     </>
   );
 }
+function intervalCaption(seconds: number) {
+  if (!seconds) return "По расписанию сервера";
+  return [
+    Math.floor(seconds / 3600) && `${Math.floor(seconds / 3600)} ч`,
+    Math.floor(seconds % 3600 / 60) && `${Math.floor(seconds % 3600 / 60)} мин`,
+    seconds % 60 && `${seconds % 60} с`,
+  ].filter(Boolean).join(" ");
+}
+
 export function SubscriptionOptions({
   subscription,
   busy,
@@ -409,6 +462,7 @@ export function SubscriptionOptions({
   save: (v: NonNullable<Subscription["preferences"]>) => void;
 }) {
   const files = useSubscriptionFiles(task, accept, subscription.id);
+  const intervalId = useId();
   const [preferences, set] = useState(
     subscription.preferences ?? {
       name: "",
@@ -416,12 +470,18 @@ export function SubscriptionOptions({
       use_proxy: false,
     },
   );
+  const intervalValid = Number.isInteger(preferences.refresh_seconds) &&
+    preferences.refresh_seconds >= 0 && preferences.refresh_seconds <= 86400;
+  const modified = preferences.name !== (subscription.preferences?.name ?? "") ||
+    preferences.refresh_seconds !== (subscription.preferences?.refresh_seconds ?? 0) ||
+    !!preferences.use_proxy !== !!subscription.preferences?.use_proxy ||
+    !!preferences.ignore_routing !== !!subscription.preferences?.ignore_routing;
   return (
     <details className="subscription-options" open={expanded || undefined}>
       <ServerDisclosure>Параметры подписки</ServerDisclosure>
       {!!subscription.mirror_count && subscription.refreshed_at !== 0 && (
-        <div className="setting-row">
-          <span>{subscription.using_mirror ? "Резервная панель" : "Основная панель"}</span>
+        <div className="setting-row subscription-origin">
+          <span><Server size={13} aria-hidden="true" />{subscription.using_mirror ? "Резервная панель" : "Основная панель"}</span>
           <span>{subscription.last_authority || subscription.server}</span>
         </div>
       )}
@@ -441,17 +501,28 @@ export function SubscriptionOptions({
           </SettingLabel>
           <input
             type="number"
+            inputMode="numeric"
+            aria-describedby={intervalId}
             min={0}
             max={86400}
-            value={preferences.refresh_seconds}
+            aria-invalid={!intervalValid}
+            value={Number.isNaN(preferences.refresh_seconds) ? "" : preferences.refresh_seconds}
             onChange={(e) =>
-              set({ ...preferences, refresh_seconds: Number(e.target.value) })
+              set({ ...preferences, refresh_seconds: e.target.valueAsNumber })
             }
           />
         </label>
+        {intervalValid && (
+          <small id={intervalId} className="interval-caption">
+            {intervalCaption(preferences.refresh_seconds)}
+          </small>
+        )}
       </div>
+      {!intervalValid && <small id={intervalId} role="alert" className="subscription-issue">
+        <CircleAlert size={14} />Введите целое число от 0 до 86 400 секунд.
+      </small>}
       <label className="setting-row">
-        <span>Автообновление через подключённый прокси</span>
+        <span>Автообновление через прокси</span>
         <ToggleSwitch
           checked={preferences.use_proxy}
           onChange={(e) => set({ ...preferences, use_proxy: e.target.checked })}
@@ -473,7 +544,9 @@ export function SubscriptionOptions({
             <div className="subscription-routing">
               {subscription.routing.map((r, i) => (
                 <div key={i}>
-                  {r.kind}: {r.value} → {r.action}
+                  <span>{r.kind}</span>
+                  <span>{r.value}</span>
+                  <span>{({ direct: "Напрямую", block: "Блокировать", proxy: "Через сервер", profile: "Через профиль" } as Record<string, string>)[r.action] ?? r.action}</span>
                 </div>
               ))}
             </div>
@@ -481,7 +554,7 @@ export function SubscriptionOptions({
         </>
       )}
       <div className="inline-actions">
-        <button className="button" disabled={busy} onClick={() => save(preferences)}>
+        <button className="button primary" disabled={busy || !modified || !intervalValid} onClick={() => save(preferences)}>
           <Check size={14} />
           Сохранить
         </button>
@@ -504,7 +577,7 @@ export function SubscriptionOptions({
         )}
       </div>
       {files.error && (
-        <small role="alert" style={{ color: "var(--danger)" }}>{files.error}</small>
+        <small role="alert" className="subscription-issue"><CircleAlert size={14} />{files.error}</small>
       )}
     </details>
   );

@@ -1,4 +1,4 @@
-import { defaultAdvanced, defaultNetwork, type Settings } from "./api";
+import { defaultAdvanced, defaultNetwork, defaultZapret, defaultServices, type Settings } from "./api";
 
 export type QuickSettingsPatch = Pick<Partial<Settings>, "connection_mode" | "system_proxy"> & {
   routing_mode?: NonNullable<Settings["advanced"]>["routing_mode"];
@@ -48,6 +48,8 @@ function normalized(settings: Settings) {
       block_ads: false,
       default_route: "proxy",
       ...settings.advanced,
+      services: { ...defaultServices, ...settings.advanced?.services },
+      zapret: { ...defaultZapret, ...settings.advanced?.zapret },
       network: { ...defaultNetwork, ...settings.advanced?.network },
     },
   });
@@ -73,6 +75,8 @@ export function connectionSettingsChanged(current: Settings, saved: Settings) {
       test_url: value.test_url,
       advanced: {
         ...advanced,
+        // The strategy belongs to the explicit Zapret launch, not the VPN session.
+        zapret: { ...defaultZapret, ...advanced.zapret, strategy: defaultZapret.strategy },
         hotkey_show: "",
         hotkey_toggle: "",
         network: { ...network, test_timeout_secs: 0, speed_test_mib: 0 },

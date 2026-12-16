@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/hex"
@@ -10,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/amnezia-vpn/amneziawg-go/v3/conn"
@@ -221,6 +223,9 @@ func parseAWGProfile(raw string, chained bool) (awgConfig, error) {
 }
 
 type awgSession struct {
+	dnsReady    atomic.Uint64
+	dnsFailed   atomic.Uint64
+	handshake   bool
 	mu          sync.Mutex
 	device      *device.Device
 	upstream    *awgSOCKSBind
@@ -230,16 +235,6 @@ type awgSession struct {
 	done        chan struct{}
 	state       string
 	once        sync.Once
-}
-
-type awgResolver struct{ network *netstack.Net }
-
-func (r awgResolver) Resolve(ctx context.Context, name string) (context.Context, net.IP, error) {
-	addresses, err := r.network.LookupContextHost(ctx, name)
-	if err != nil || len(addresses) == 0 {
-		return ctx, nil, errors.New("tunnel DNS lookup failed")
-	}
-	return ctx, net.ParseIP(addresses[0]), nil
 }
 
 func newAWG(config Config, params map[string]any) (*awgSession, error) {
@@ -275,12 +270,21 @@ func newAWG(config Config, params map[string]any) (*awgSession, error) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &awgSession{device: d, upstream: upstream, listener: listener, cancel: cancel, connections: map[net.Conn]bool{}, done: make(chan struct{}), state: "connected"}
+	resolver := newAWGResolver(ctx, s, c, network.DialContext)
 	server := socks.NewServer(
 		socks.WithCredential(socks.StaticCredentials{config.Username: config.Password}),
-		socks.WithResolver(awgResolver{network}),
+		socks.WithResolver(resolver),
 		socks.WithDial(func(_ context.Context, protocol, address string) (net.Conn, error) {
 			dialCtx, stop := context.WithTimeout(ctx, 20*time.Second)
 			defer stop()
+			// SOCKS UDP datagrams can carry a domain without going through Resolve.
+			if host, port, err := net.SplitHostPort(address); err == nil && net.ParseIP(host) == nil {
+				_, ip, err := resolver.Resolve(dialCtx, host)
+				if err != nil {
+					return nil, err
+				}
+				address = net.JoinHostPort(ip.String(), port)
+			}
 			return network.DialContext(dialCtx, protocol, address)
 		}),
 	)
@@ -310,13 +314,51 @@ func newAWG(config Config, params map[string]any) (*awgSession, error) {
 	return s, nil
 }
 
+// The device writes a single UAPI snapshot including private keys. Inspect
+// just the handshake flag in place, never retain or log the payload.
+type handshakeReader struct{ seen, ready bool }
+
+func (h *handshakeReader) Write(data []byte) (int, error) {
+	n := len(data)
+	for line := range bytes.Lines(data) {
+		if value, ok := bytes.CutPrefix(line, []byte("last_handshake_time_sec=")); ok {
+			seconds, err := strconv.ParseUint(string(bytes.TrimSpace(value)), 10, 64)
+			if err == nil {
+				h.seen = true
+				h.ready = h.ready || seconds != 0
+			}
+		}
+	}
+	return n, nil
+}
+
 func (s *awgSession) Snapshot() Snapshot {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.state == "connected" && s.upstream != nil && s.upstream.failed.Load() {
 		return Snapshot{State: "failed", ErrorCode: "awg_upstream_failed"}
 	}
-	return Snapshot{State: s.state}
+	snap := Snapshot{State: s.state}
+	if s.state != "connected" {
+		return snap
+	}
+	snap.Metrics = map[string]uint64{
+		"dns_ready": s.dnsReady.Load(), "dns_failed": s.dnsFailed.Load(),
+	}
+	// This is an initial handshake, not a liveness signal. Stop polling
+	// UAPI once the peer has authenticated. Runtime still checks HTTPS.
+	if !s.handshake {
+		var result handshakeReader
+		if s.device.IpcGetOperation(&result) != nil || !result.seen {
+			return snap
+		}
+		s.handshake = result.ready
+	}
+	snap.Metrics["awg_handshake"] = 0
+	if s.handshake {
+		snap.Metrics["awg_handshake"] = 1
+	}
+	return snap
 }
 
 func (s *awgSession) Stop(timeout time.Duration) bool {

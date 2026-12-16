@@ -30,6 +30,8 @@ pub struct Endpoint {
 #[derive(Clone)]
 pub(super) struct Backend {
     pub endpoint: Endpoint,
+    // The health check goes straight to the selected transport, before routing.
+    pub probe: Option<(String, Endpoint)>,
     pub registry: Option<Registry>,
 }
 
@@ -121,6 +123,7 @@ mod tests {
         assert!(probe().await.is_err());
         tx.send_replace(Some(Backend {
             registry: None,
+            probe: None,
             endpoint: Endpoint {
                 port: 1,
                 username: String::new(),

@@ -60,7 +60,7 @@ export function useDialogFocus(open: boolean, close: () => void) {
     const key = (event: KeyboardEvent) => {
       if (
         event.defaultPrevented ||
-        [...document.querySelectorAll('.modal[role="dialog"]')].at(-1) !==
+        [...document.querySelectorAll('.modal[role="dialog"]')].pop() !==
           dialog
       )
         return;
@@ -76,10 +76,10 @@ export function useDialogFocus(open: boolean, close: () => void) {
           dialog.focus();
         } else if (
           !dialog.contains(current) ||
-          (event.shiftKey ? current === all[0] : current === all.at(-1))
+          (event.shiftKey ? current === all[0] : current === all[all.length - 1])
         ) {
           event.preventDefault();
-          (event.shiftKey ? all.at(-1)! : all[0]).focus({
+          (event.shiftKey ? all[all.length - 1] : all[0]).focus({
             preventScroll: true,
           });
         }

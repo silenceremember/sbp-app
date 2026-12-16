@@ -1,9 +1,10 @@
 import { JournalRows } from "./JournalRows";
+import { localServiceId } from "./serviceRules";
 import { useJournal, type EngineEvent, type TrafficEvent, type Entry } from "./journal";
 import { ToggleSwitch } from "./ToggleSwitch";
 import { ServerSelect } from "./ServerSelect";
 import { Connections } from "./ActiveConnections";
-import { TrafficBackdrop, useTrafficHistory } from "./TrafficBackdrop";
+import { TrafficBackdrop, type TrafficPoint } from "./TrafficBackdrop";
 import {
   useCallback,
   useEffect,
@@ -15,13 +16,16 @@ import {
   type PointerEvent,
 } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { getCurrentWindow, ProgressBarStatus } from "@tauri-apps/api/window";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   Minus,
+  Monitor,
+  Smartphone,
   Square,
   Copy,
   X,
   Terminal,
+  ListEnd,
   Trash2,
   Activity,
   Download,
@@ -30,44 +34,65 @@ import {
 import {
   call,
   demoEnabled,
+  isAndroid,
   errorText,
+  type ActiveConnection,
   type Library,
   type Profile,
   type Runtime,
 } from "./api";
 
-// The real client follows the native engine independently of the WebView.
-// Only the development stand mirrors its simulated connection here.
-export function useDemoTaskbar(runtime: Runtime) {
-  useEffect(() => {
-    if (!demoEnabled || !isTauri() || !/Windows/i.test(navigator.userAgent))
-      return;
-    const status =
-      runtime.state === "connected" && runtime.session_active
-        ? ProgressBarStatus.Normal
-        : ["connecting", "switching"].includes(runtime.state)
-          ? ProgressBarStatus.Indeterminate
-          : runtime.state === "failed"
-            ? ProgressBarStatus.Error
-            : ProgressBarStatus.None;
-    void getCurrentWindow()
-      .setProgressBar({
-        status,
-        progress:
-          status === ProgressBarStatus.Normal ||
-          status === ProgressBarStatus.Error
-            ? 100
-            : undefined,
-      })
-      .catch(console.error);
-  }, [runtime.state, runtime.session_active]);
+type Diagnostics = {
+  dns_udp: boolean;
+  https: boolean;
+  youtube?: { page: string; thumbnails: string; redirector: string };
+};
+
+function youtubeCheck(code: string) {
+  switch (code) {
+    case "ok": return "OK";
+    case "timeout": return "нет ответа вовремя";
+    case "consent": return "требуется согласие";
+    case "network": return "ошибка сети";
+    default: return /^http_\d{3}$/.test(code) ? "HTTP " + code.slice(5) : "неожиданный ответ";
+  }
 }
+
+// Keep only aggregate counts from the live snapshot, separate from the report.
+function youtubeStreams(rows: ActiveConnection[]) {
+  const groups = new Map<string, { total: number; received: number }>();
+  for (const { host, action, network, download } of rows) {
+    if (!/^r(?!edirector\.)[a-z0-9-]+\.googlevideo\.com\.?$/i.test(host)) continue;
+    const route = action === "direct" ? "напрямую"
+      : action === "byedpi" ? "через ByeDPI"
+      : action === "proxy" ? "через сервер"
+      : action === "profile" ? "через профиль правила"
+      : action === "block" ? "заблокировано" : "маршрут неизвестен";
+    const protocol = /^(tcp|udp)$/i.test(network) ? network.toUpperCase() : "протокол неизвестен";
+    const key = protocol + " " + route;
+    const counts = groups.get(key) ?? { total: 0, received: 0 };
+    counts.total++;
+    if (download > 0) counts.received++;
+    groups.set(key, counts);
+  }
+  if (!groups.size) return "YouTube. При проверке активных видеопотоков не видно";
+  return "Видеопотоки YouTube. " + Array.from(groups, ([key, counts]) =>
+    key + ", данные получены в " + counts.received + " из " + counts.total
+  ).join(". ");
+}
+
 export function WindowBar({
   navigation,
   onError,
+  compact,
+  onChangeLayout,
+  resizing,
 }: {
   navigation: ReactNode;
   onError: (e: string) => void;
+  compact: boolean;
+  onChangeLayout: () => void;
+  resizing: boolean;
 }) {
   const [maximized, setMaximized] = useState(false);
   const desktop = !/Android|iPhone|iPad/i.test(navigator.userAgent);
@@ -105,12 +130,23 @@ export function WindowBar({
       onError(errorText(e));
     }
   }
+  const layoutLabel = compact ? "Обычный вид" : "Компактный вид";
   return (
     <header className="window-bar" aria-label="Управление окном">
       {navigation}
       <div className="window-drag" data-tauri-drag-region />
       {desktop && (
         <>
+          <button
+            type="button"
+            className="layout-toggle"
+            aria-label={layoutLabel}
+            title={layoutLabel}
+            disabled={resizing}
+            onClick={onChangeLayout}
+          >
+            {compact ? <Monitor size={15} /> : <Smartphone size={15} />}
+          </button>
           <button
             aria-label="Свернуть окно"
             onClick={() => void action("minimize")}
@@ -165,12 +201,16 @@ function fitLogHeight(value: number, maximum: number) {
   return Math.max(logExpandedMinimum, Math.min(value, maximum));
 }
 export function ConnectionLog({
+  mobileOpen,
+  traffic,
   labels,
   runtime,
   profiles,
   library,
   onSaved,
 }: {
+  mobileOpen?: boolean;
+  traffic: TrafficPoint[];
   library?: Library | null;
   onSaved?: (lib: Library) => void;
   runtime: Runtime;
@@ -181,14 +221,16 @@ export function ConnectionLog({
   const dock = useRef<HTMLElement>(null);
   const [maximum, setMaximum] = useState(window.innerHeight - 100);
   const [bottom, setBottom] = useState(0);
-  const traffic = useTrafficHistory(runtime);
   const journal = useJournal();
   const entries = useSyncExternalStore(journal.subscribe, journal.snapshot);
   const append = journal.append;
   const [follow, setFollow] = useState(true);
   const pauseFollow = useCallback(() => setFollow(false), []);
   const [height, setHeight] = useState(155);
+  const docked = mobileOpen === undefined;
+  const collapsed = docked && height === logStripHeight;
   const [query, setQuery] = useState("");
+  const [connectionQuery, setConnectionQuery] = useState("");
   const [checking, setChecking] = useState(false);
   const [copied, setCopied] = useState(false);
   useEffect(() => {
@@ -203,11 +245,11 @@ export function ConnectionLog({
   const profileNames = useRef(new Map<string, string>());
   useEffect(() => {
     profileNames.current = new Map(profiles.map((profile) => [
-      profile.id, profile.server_label ? profile.server_label + " / " + (labels.get(profile.id) ?? profile.protocol.toUpperCase()) : profile.name,
+      profile.id, profile.server_label ? profile.server_label + " (" + (labels.get(profile.id) ?? profile.protocol.toUpperCase()) + ")" : profile.name,
     ]));
   }, [profiles, labels]);
   const [level, setLevel] = useState<
-    "all" | "traffic" | "proxy" | "direct" | "block" | "service" | Entry["level"]
+    "all" | "traffic" | "proxy" | "direct" | "byedpi" | "block" | "service" | Entry["level"]
   >("all");
   const gesture = useRef<{ y: number; height: number } | null>(null);
   const boundedHeight = (value: number) => fitLogHeight(value, maximum);
@@ -227,14 +269,16 @@ export function ConnectionLog({
     gesture.current = null;
   }
   useLayoutEffect(() => {
+    if (!docked) return;
     const parent = dock.current?.parentElement;
     if (!parent) return;
     // Keep the server scrollbar above the dock and the last settings field
     // reachable. Update before paint so the viewport and dock move together.
     parent.style.setProperty("--dock-overlap", `${Math.max(0, height - logStripHeight)}px`);
     return () => { parent.style.removeProperty("--dock-overlap"); };
-  }, [height]);
+  }, [height, docked]);
   useEffect(() => {
+    if (!docked) return;
     const parent = dock.current?.parentElement;
     if (!parent) return;
     const resize = () => {
@@ -278,7 +322,7 @@ export function ConnectionLog({
       observer.disconnect();
       children.disconnect();
     };
-  }, []);
+  }, [docked]);
   const list = useRef<HTMLDivElement>(null),
     last = useRef("");
   // The engine queue and the status poll are independent. Drain the queue
@@ -313,7 +357,8 @@ export function ConnectionLog({
     };
   }, [readEngine]);
   useEffect(() => {
-    if (demoEnabled) return;
+    // Load the profile labels before consuming the first batch of routes.
+    if (demoEnabled || !library) return;
     let disposed = false;
     let timer: ReturnType<typeof setTimeout>;
     async function poll() {
@@ -340,7 +385,7 @@ export function ConnectionLog({
       disposed = true;
       clearTimeout(timer);
     };
-  }, [journal, runtime.session_active]);
+  }, [journal, runtime.session_active, !!library]);
   async function clearLogs() {
     if (clearing.current) return;
     clearing.current = true;
@@ -359,13 +404,26 @@ export function ConnectionLog({
     try {
       if (demoEnabled)
         throw new Error("Для проверки требуется реальное VPN-подключение.");
-      const report = await call<{ dns_udp: boolean; https: boolean }>(
-        "connection_diagnostics",
-      );
+      const generation = reset.current;
+      const [report, streams] = await Promise.all([
+        call<Diagnostics>("connection_diagnostics"),
+        call<ActiveConnection[]>("active_connections")
+          .then(youtubeStreams)
+          .catch(() => "YouTube. Список активных видеопотоков недоступен"),
+      ]);
+      if (generation !== reset.current) return;
       append(
-        `Проверка подключения. DNS/UDP: ${report.dns_udp ? "OK" : "ошибка"}, HTTPS: ${report.https ? "OK" : "ошибка"}`,
+        `Проверка подключения. DNS по UDP: ${report.dns_udp ? "OK" : "ошибка"}, HTTPS: ${report.https ? "OK" : "ошибка"}`,
         report.dns_udp && report.https ? "info" : "error",
       );
+      if (report.youtube) {
+        const { page, thumbnails, redirector } = report.youtube;
+        append(
+          `YouTube через локальный прокси. Страница Shorts: ${youtubeCheck(page)}, обложки: ${youtubeCheck(thumbnails)}, видеосервер: ${youtubeCheck(redirector)}`,
+          [page, thumbnails, redirector].every((code) => code === "ok") ? "info" : "warn",
+        );
+        append(streams);
+      }
     } catch (e) {
       append(errorText(e), "error");
     } finally {
@@ -390,7 +448,8 @@ export function ConnectionLog({
     };
     const profile = profiles.find((p) => p.id === runtime.profile_id);
     const status = state[runtime.state] || runtime.state;
-    const details = runtime.state === "connected" && runtime.mode === "vpn" ? "VPN устройства" : "";
+    const details = runtime.state === "connected" && runtime.mode === "vpn"
+      ? runtime.profile_id === localServiceId ? "Без сервера" : "VPN устройства" : "";
     const message = [status, profile && (profileNames.current.get(profile.id) || profile.name), details, runtime.error && errorText(runtime.error)]
       .filter(Boolean).join(": ");
     const generation = reset.current;
@@ -435,7 +494,7 @@ export function ConnectionLog({
     journal.sync("subscription:", faults);
   }, [journal, library?.subscriptions]);
 
-  const showing = pane === "logs" && height !== logStripHeight;
+  const showing = mobileOpen !== false && pane === "logs" && !collapsed;
   const [seen, setSeen] = useState(0);
   const latestError = entries.reduce((id, entry) => entry.level === "error" ? entry.id : id, 0);
   const unread = !showing && latestError > seen;
@@ -473,10 +532,11 @@ export function ConnectionLog({
     <>
       <div className="log-anchor" aria-hidden="true" />
       <section
-        className={`connection-log log-docked ${pane === "connections" ? "connections-mode" : ""}${height === logStripHeight ? " log-compact log-strip" : ""}`}
+        className={`connection-log log-docked ${pane === "connections" ? "connections-mode" : ""}${collapsed ? " log-compact log-strip" : ""}`}
         ref={dock}
+        hidden={mobileOpen === false}
         aria-label="Логи подключения"
-        style={{ height, bottom }}
+        style={docked ? { height, bottom } : undefined}
       >
         <div
           className="log-resize"
@@ -519,6 +579,11 @@ export function ConnectionLog({
           >
             Соединения
           </button>
+          {pane === "connections" && !collapsed && (
+            <input className="connections-search" type="search" aria-label="Фильтр соединений"
+              placeholder="Поиск по приложению, адресу или правилу"
+              value={connectionQuery} onChange={(e) => setConnectionQuery(e.target.value)} />
+          )}
           <div className="log-filters">
             <input
               type="search"
@@ -537,6 +602,7 @@ export function ConnectionLog({
               <option value="traffic">Трафик</option>
               <option value="proxy">Через сервер</option>
               <option value="direct">Напрямую</option>
+              {isAndroid && <option value="byedpi">ByeDPI</option>}
               <option value="block">Блокировки</option>
               <option value="service">Служебные</option>
               <option value="info">Информация</option>
@@ -544,17 +610,18 @@ export function ConnectionLog({
               <option value="error">Ошибки</option>
             </ServerSelect>
           </div>
-          <label>
+          <label className="follow-log" title="Автопрокрутка логов">
             <ToggleSwitch
               title="Автопрокрутка логов"
               checked={follow}
               onChange={(e) => setFollow(e.target.checked)}
             />
-            Автопрокрутка
+            <ListEnd className="follow-log-icon" size={14} aria-hidden="true" />
+            <span>Автопрокрутка</span>
           </label>
           <button
             className="icon-button"
-            title="Проверить DNS и HTTPS через подключение"
+            title="Проверить DNS, HTTPS и доступ к YouTube через локальный прокси. Проверка не запускает видео. Для анализа потоков откройте Shorts перед проверкой."
             aria-label="Диагностика подключения"
             disabled={checking || runtime.state !== "connected"}
             onClick={() => void diagnose()}
@@ -600,11 +667,13 @@ export function ConnectionLog({
         <div className="dock-content">
           <div className="dock-pane" hidden={pane !== "connections"}>
             <Connections
+              query={connectionQuery}
+              onClearFilter={() => setConnectionQuery("")}
               runtime={runtime}
               library={library}
               profileNames={profileNames}
               onSaved={onSaved}
-              active={pane === "connections" && height !== logStripHeight}
+              active={mobileOpen !== false && pane === "connections" && !collapsed}
             />
           </div>
           <div className="log-content" hidden={pane !== "logs"}>
@@ -612,10 +681,12 @@ export function ConnectionLog({
             <div className="log-lines" ref={list} role="log" aria-live="polite">
               <JournalRows entries={visible} onInspect={pauseFollow} />
               {!visible.length && (
-                <span className="muted">
-                  {entries.length
-                    ? "Нет событий по фильтру"
-                    : "Событий пока нет"}
+                <span className="muted log-empty">
+                  {entries.length ? "Нет событий по фильтру" : "Событий пока нет"}
+                  {(query || level !== "all") && (
+                    <button type="button" className="clear-dock-filter"
+                      onClick={() => { setQuery(""); setLevel("all"); }}>Сбросить фильтры</button>
+                  )}
                 </span>
               )}
             </div>

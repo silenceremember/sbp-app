@@ -1,0 +1,88 @@
+import { useLayoutEffect, useRef, useState } from "react";
+import { isTauri } from "@tauri-apps/api/core";
+import {
+  currentMonitor, getCurrentWindow, PhysicalPosition, PhysicalSize,
+} from "@tauri-apps/api/window";
+
+const storageKey = "sbp.desktop.layout";
+const desktop = !/Android|iPhone|iPad/i.test(navigator.userAgent);
+type Bounds = { x: number; y: number; width: number; height: number };
+type Frame = Bounds & { scale: number; maximized: boolean };
+
+// Coordinates are physical screen pixels. The two layouts use logical sizes.
+export function fitFrame(area: Bounds, frame: Bounds) {
+  const width = Math.min(area.width, Math.round(frame.width));
+  const height = Math.min(area.height, Math.round(frame.height));
+  return {
+    x: Math.max(area.x, Math.min(Math.round(frame.x), area.x + area.width - width)),
+    y: Math.max(area.y, Math.min(Math.round(frame.y), area.y + area.height - height)),
+    width, height,
+  };
+}
+
+export function layoutFrame(area: Bounds, scale: number, previous: Frame, compact: boolean) {
+  const width = compact ? 420 * scale : previous.width * scale / previous.scale;
+  const height = compact ? 800 * scale : previous.height * scale / previous.scale;
+  return fitFrame(area, {
+    x: previous.x + (previous.width - width) / 2,
+    y: previous.y + (previous.height - height) / 2,
+    width, height,
+  });
+}
+
+function savedCompact() {
+  try { return desktop && localStorage.getItem(storageKey) === "compact"; }
+  catch { return false; }
+}
+
+export function useDesktopLayout(onError: (message: string) => void) {
+  const [compact, setCompact] = useState(savedCompact);
+  const [resizing, setResizing] = useState(false);
+  const regular = useRef<Frame | null>(null);
+  const applied = useRef(false);
+  const busy = useRef(false);
+
+  async function resize(next: boolean) {
+    const win = getCurrentWindow();
+    const maximized = await win.isMaximized();
+    if (maximized) await win.unmaximize();
+    const [position, size, scale, monitor] = await Promise.all([
+      win.outerPosition(), win.innerSize(), win.scaleFactor(), currentMonitor(),
+    ]);
+    const current = { ...position, ...size, scale, maximized };
+    if (next) regular.current = current;
+    const original = regular.current ?? current;
+    const area = monitor?.workArea;
+    const bounds = area ? { ...area.position, ...area.size } : {
+      x: position.x, y: position.y,
+      width: screen.availWidth * scale, height: screen.availHeight * scale,
+    };
+    const target = layoutFrame(bounds, scale, original, next);
+    await win.setSize(new PhysicalSize(target.width, target.height));
+    await win.setPosition(new PhysicalPosition(target.x, target.y));
+    if (!next && original.maximized) await win.maximize();
+  }
+
+  function change(next: boolean) {
+    if (!desktop || busy.current) return;
+    setCompact(next);
+    try { localStorage.setItem(storageKey, next ? "compact" : "regular"); } catch {}
+    if (!isTauri()) return;
+    busy.current = true;
+    setResizing(true);
+    void resize(next).catch(() => {
+      onError("Не удалось изменить размер окна. Можно изменить его вручную.");
+    }).finally(() => {
+      busy.current = false;
+      setResizing(false);
+    });
+  }
+
+  useLayoutEffect(() => {
+    if (applied.current) return;
+    applied.current = true;
+    if (compact) change(true);
+  }, []);
+
+  return { compact, resizing, change };
+}

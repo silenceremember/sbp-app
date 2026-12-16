@@ -2,13 +2,24 @@ import { ServerChevron } from "./ServerChevron";
 import { useEffect, useRef, useState } from "react";
 import {
   ClipboardPaste,
+  FileCode2,
   FileImage,
+  FileUp,
+  GitFork,
   Plus,
+  Route,
   ScanQrCode,
   Link2,
 } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
-import { errorText, protocols } from "./api";
+import { errorText, isAndroid, protocols } from "./api";
+
+export const customProfiles = [
+  ["custom", "Конфигурация JSON", FileCode2, "Custom config"],
+  ["policy", "Группа с автовыбором", GitFork, "Policy Group"],
+  ["chain", "Цепочка прокси", Route, "Proxy Chain"],
+] as const;
+
 export function ConfigurationMenu({
   disabled,
   onCreate,
@@ -49,15 +60,17 @@ export function ConfigurationMenu({
     }
   }
   useEffect(() => {
+    if (isAndroid) return;
     const handler = (e: KeyboardEvent) => {
-      if (disabled || busy || !(e.ctrlKey || e.metaKey) || e.altKey) return;
+      if (disabled || busy || e.defaultPrevented || !(e.ctrlKey || e.metaKey) || e.altKey) return;
+      if (document.querySelector('[role="dialog"][aria-modal="true"]')) return;
       if (
         (e.target as HTMLElement)?.closest(
           'input,textarea,select,[contenteditable="true"]',
         )
       )
         return;
-      const key = e.key.toLowerCase();
+      const key = e.code === "KeyV" ? "v" : e.code === "KeyS" ? "s" : e.key.toLowerCase();
       if (key === "v" || key === "s") {
         e.preventDefault();
         void read(key === "v" ? "read_clipboard" : "scan_qr_screen");
@@ -89,7 +102,46 @@ export function ConfigurationMenu({
             e.stopPropagation();
             menu.current.open = false;
             menu.current.querySelector("summary")?.focus();
+            return;
           }
+          if (disabled || busy || e.ctrlKey || e.metaKey || e.altKey) return;
+          const el = e.currentTarget;
+          const initial = el.open && /^[a-zа-яё0-9]$/i.test(e.key);
+          if (!initial && !["ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) return;
+          if (!el.open && e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+          const target = e.target as HTMLElement;
+          const grid = target.closest(".protocol-options");
+          const horizontal = e.key === "ArrowRight" || e.key === "ArrowLeft";
+          if (horizontal && !grid) return;
+          e.preventDefault();
+          e.stopPropagation();
+          el.open = true;
+          const buttons = Array.from(el.querySelectorAll<HTMLButtonElement>("button:not(:disabled)"));
+          const index = buttons.findIndex((b) => b === target);
+          if (initial) {
+            const ordered = [...buttons.slice(index + 1), ...buttons.slice(0, index + 1)];
+            ordered.find((button) => button.textContent?.trim().toLowerCase().startsWith(e.key.toLowerCase()))?.focus();
+            return;
+          }
+          const next = e.key === "ArrowDown" || e.key === "ArrowRight";
+          const step = next ? 1 : -1;
+          let dest = index + step;
+          if (e.key === "Home" || (index === -1 && next)) dest = 0;
+          else if (e.key === "End" || index === -1) dest = buttons.length - 1;
+          else if (grid) {
+            // Stay in the visible column, then land on the adjacent full-width action.
+            const neighbour = buttons[dest];
+            const sameRow = grid.contains(neighbour) && neighbour.offsetTop === target.offsetTop;
+            if (horizontal && !sameRow) return;
+            if (!horizontal && sameRow) dest += step;
+            else if (!horizontal && grid.contains(neighbour) && neighbour.offsetLeft !== target.offsetLeft
+                && grid.contains(buttons[dest + step])) dest += step;
+          }
+          dest = (dest + buttons.length) % buttons.length;
+          buttons[dest]?.focus();
+        }}
+        onBlur={(e) => {
+          if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) e.currentTarget.open = false;
         }}
       >
         <summary
@@ -100,7 +152,7 @@ export function ConfigurationMenu({
           }}
         >
           <Plus size={16} />
-          {busy ? "Чтение…" : "Добавить"}
+          {busy ? "Чтение" : "Добавить"}
           <ServerChevron />
         </summary>
         <div className="configuration-options">
@@ -119,17 +171,17 @@ export function ConfigurationMenu({
               onImport("");
             }}
           >
-            <Plus size={15} />
-            Ссылки / файл<kbd>Ctrl I</kbd>
+            <FileUp size={15} />
+            Ссылки или файл<kbd>Ctrl I</kbd>
           </button>
-          <button onClick={() => void read("read_clipboard")}>
+          {!isAndroid && <button onClick={() => void read("read_clipboard")}>
             <ClipboardPaste size={15} />
             Из буфера обмена<kbd>Ctrl V</kbd>
-          </button>
-          <button onClick={() => void read("scan_qr_screen")}>
+          </button>}
+          {!isAndroid && <button onClick={() => void read("scan_qr_screen")}>
             <ScanQrCode size={15} />
             QR на экране<kbd>Ctrl S</kbd>
-          </button>
+          </button>}
           <button
             onClick={() => {
               if (menu.current) menu.current.open = false;
@@ -139,16 +191,19 @@ export function ConfigurationMenu({
             <FileImage size={15} />
             QR из изображения
           </button>
-          <div className="protocol-options">
+          <div className="protocol-options" role="group" aria-label="Протоколы">
+            <span className="protocols-title">Добавить вручную</span>
             {protocols.map(([key, label]) => (
               <button key={key} onClick={() => create(key)}>
                 {label}
               </button>
             ))}
           </div>
-          <button onClick={() => create("custom")}>Custom config</button>
-          <button onClick={() => create("policy")}>Policy Group</button>
-          <button onClick={() => create("chain")}>Proxy Chain</button>
+          {customProfiles.map(([key,label,Icon,term]) => (
+            <button key={key} onClick={() => create(key)} title={term}>
+              <Icon size={15} aria-hidden="true" />{label}
+            </button>
+          ))}
         </div>
       </details>
       <input

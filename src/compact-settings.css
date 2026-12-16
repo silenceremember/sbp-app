@@ -1,0 +1,61 @@
+/* The narrow Windows window uses the mobile layout but keeps the desktop controls. */
+.app.android.compact-desktop .advanced-settings {
+  --ui-field-height: 32px;
+  --ui-font-size: 13px;
+  font-size: var(--ui-font-size);
+}
+.app.android.compact-desktop .settings-page .settings-tabs-list {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  gap: 2px;
+}
+.app.android.compact-desktop .settings-page .settings-tab:nth-child(n) {
+  grid-column: span 3;
+  min-width: 0;
+  min-height: 30px;
+  height: 30px;
+  padding-inline: 3px;
+}
+.app.android.compact-desktop .settings-page .settings-tab:nth-child(n+9) {
+  grid-column: span 4;
+}
+.app.android.compact-desktop .advanced-settings > :is(form, .embedded-updates) {
+  padding: 2px 10px 12px;
+  scroll-padding-bottom: 12px;
+}
+.app.android.compact-desktop .advanced-settings :is(form, .embedded-updates) .setting-row {
+  min-height: 42px;
+  padding-block: 5px;
+  gap: 5px 8px;
+}
+.app.android.compact-desktop .advanced-settings .setting-row:has(> .proxy-port-field) {
+  grid-template-columns: minmax(0, 1fr) auto;
+  row-gap: 2px;
+}
+.app.android.compact-desktop .advanced-settings .setting-row > .proxy-port-field {
+  display: contents;
+}
+.app.android.compact-desktop .advanced-settings .proxy-port-status {
+  grid-column: 1 / -1;
+}
+.app.android.compact-desktop .advanced-settings .button {
+  min-height: 32px;
+  padding: 5px 8px;
+  white-space: normal;
+  line-height: 17px;
+}
+.app.android.compact-desktop .advanced-settings .settings-actions {
+  gap: 7px;
+}
+.app.android.compact-desktop .routing-table td:first-child {
+  padding-inline: 0;
+}
+.app.android.compact-desktop .routing-table button[draggable] {
+  width: 100%;
+}
+.app.android.compact-desktop .advanced-settings .zapret-options {
+  gap: 5px 10px;
+}
+.app.android.compact-desktop .advanced-settings form .zapret-settings .setting-row:has(> .ui-switch) {
+  grid-template-columns: minmax(0, 42%) minmax(0, 1fr);
+}

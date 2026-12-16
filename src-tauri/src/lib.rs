@@ -3,6 +3,8 @@ use std::{path::PathBuf, sync::Mutex};
 use tauri::{Manager, State};
 mod desktop;
 mod diagnostics;
+#[cfg(target_os = "android")]
+mod mobile;
 #[cfg(windows)]
 mod portable;
 mod profile_actions;
@@ -12,9 +14,9 @@ mod qr;
 #[cfg(windows)]
 mod subscription_links;
 mod subscriptions;
-#[cfg(windows)]
-mod taskbar;
 mod updates;
+#[cfg(windows)]
+mod zapret;
 
 struct AppState {
     #[cfg(target_os = "android")]
@@ -37,20 +39,35 @@ fn resolve_route_targets(
 ) -> Result<Vec<sbp_core::profiles::Profile>, &'static str> {
     let mut ids = std::collections::BTreeSet::new();
     let mut targets = Vec::new();
-    for rule in settings.advanced.rules.iter().filter(|rule| {
-        sbp_core::route_policy::active_profile(
-            rule,
-            &settings.connection_mode,
-            &settings.advanced.routing_mode,
+    for target in settings
+        .advanced
+        .rules
+        .iter()
+        .filter(|rule| {
+            sbp_core::route_policy::active_profile(
+                rule,
+                &settings.connection_mode,
+                &settings.advanced.routing_mode,
+            )
+        })
+        .map(|r| &r.target)
+        .chain(
+            settings
+                .advanced
+                .services
+                .rules
+                .iter()
+                .filter(|r| cfg!(target_os = "android") && r.mode == "profile")
+                .map(|r| &r.target),
         )
-    }) {
-        if !ids.insert(rule.target.clone()) {
+    {
+        if !ids.insert(target.clone()) {
             continue;
         }
         let p = lib
             .profiles
             .iter()
-            .find(|p| p.id == rule.target)
+            .find(|p| &p.id == target)
             .ok_or("routing_target_not_found")?;
         if !lib.profile_available(p, sbp_core::subscription::now()) {
             return Err("subscription_expired");
@@ -94,6 +111,8 @@ async fn runtime_status(state: State<'_, AppState>) -> Result<sbp_runtime::Statu
 #[tauri::command]
 async fn disconnect(state: State<'_, AppState>, _app: tauri::AppHandle) -> Result<(), String> {
     let _connection = state.connection.lock().await;
+    #[cfg(windows)]
+    zapret::pause_automatic();
     state.runtime.disconnect().await;
     #[cfg(target_os = "android")]
     state
@@ -128,6 +147,9 @@ async fn connect_locked(
     _app: tauri::AppHandle,
     select: bool,
 ) -> Result<(), String> {
+    // A user connection takes priority over an isolated probe of the same key.
+    state.cancel_test.notify_waiters();
+    let _test_slot = state.profile_testing.lock().await;
     let (profile, settings, targets) = {
         let mut guard = state.store.lock().map_err(|_| "state_unavailable")?;
         let store = guard.as_mut().ok_or("settings_loading")?;
@@ -136,6 +158,17 @@ async fn connect_locked(
             .clone()
             .unwrap_or_else(|| store.library.settings.clone());
         settings.validate()?;
+        #[cfg(target_os = "android")]
+        let local = id == mobile::LOCAL_ID;
+        #[cfg(not(target_os = "android"))]
+        let local = false;
+        #[cfg(target_os = "android")]
+        let profile = if local {
+            mobile::local_profile(&mut settings)?
+        } else {
+            store.library.connection_profile(&id)?
+        };
+        #[cfg(not(target_os = "android"))]
         let profile = store.library.connection_profile(&id)?;
         sbp_core::advanced::effective(
             &mut settings,
@@ -150,7 +183,7 @@ async fn connect_locked(
         } else {
             Vec::new()
         };
-        if select && store.library.selected.as_ref() != Some(&id) {
+        if select && !local && store.library.selected.as_ref() != Some(&id) {
             store.transaction(|lib| {
                 lib.selected = Some(id);
                 Ok(())
@@ -159,36 +192,46 @@ async fn connect_locked(
         (profile, settings, targets)
     };
     #[cfg(target_os = "android")]
-    {
+    let android = {
         let app = _app.clone();
         let vpn = settings.connection_mode == "vpn";
-        let port = settings.proxy_port;
-        let paths = tauri::async_runtime::spawn_blocking(move || {
-            let platform = app.state::<tauri_plugin_sbp_platform::Platform<tauri::Wry>>();
-            let paths = platform.paths()?;
-            platform.stop_background()?;
-            if vpn {
-                platform.start_vpn(port)?;
-            } else {
-                platform.start_background()?;
-            }
-            Ok::<_, String>(paths)
-        })
-        .await
-        .map_err(|_| "android_paths_failed")??;
-        state
-            .runtime
-            .set_engine_directory(paths.engine_directory)
-            .await;
-        state
-            .background
-            .store(true, std::sync::atomic::Ordering::Relaxed);
-    }
+        let services = settings.advanced.services.clone();
+        (app, vpn, services)
+    };
     let result = state
         .runtime
         .connect_with_targets(vec![profile], settings, targets)
         .await
         .map_err(str::to_owned);
+    // Bind our listener first. Only pass the port the runtime actually owns
+    // to Android, including when another application has taken the default.
+    #[cfg(target_os = "android")]
+    let result = match result {
+        Ok(()) => {
+            let (app, vpn, services) = android;
+            let port = state.runtime.status().await.port;
+            let start = tauri::async_runtime::spawn_blocking(move || {
+                let platform = app.state::<tauri_plugin_sbp_platform::Platform<tauri::Wry>>();
+                let port = port.ok_or("proxy_port_unavailable")?;
+                platform.stop_background()?;
+                if vpn {
+                    platform.start_vpn(port, &services.app_mode, &services.apps)
+                } else {
+                    platform.start_background()
+                }
+            })
+            .await
+            .unwrap_or_else(|_| Err("android_background_failed".into()));
+            if start.is_err() {
+                state.runtime.disconnect().await;
+            }
+            state
+                .background
+                .store(start.is_ok(), std::sync::atomic::Ordering::Relaxed);
+            start
+        }
+        Err(e) => Err(e),
+    };
     if result.is_ok() {
         *state
             .session_preview
@@ -208,6 +251,8 @@ async fn connect_locked(
 
 #[tauri::command]
 async fn initialize(app: tauri::AppHandle) -> Result<LibraryView, String> {
+    #[cfg(target_os = "android")]
+    mobile::init(&app).await?;
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
         let mut guard = state.store.lock().map_err(|_| "state_unavailable")?;
@@ -216,6 +261,8 @@ async fn initialize(app: tauri::AppHandle) -> Result<LibraryView, String> {
                 &state.path,
                 std::sync::Arc::new(protection::PlatformProtector(app.clone())),
             )?;
+            #[cfg(target_os = "android")]
+            mobile::restore(&app, &mut store.library);
             // Render saved profiles immediately; refresh their server-owned data in the
             // background even when the previous process scheduled a later refresh.
             for subscription in &mut store.library.subscriptions {
@@ -337,6 +384,8 @@ async fn save_settings(
 ) -> Result<LibraryView, String> {
     settings.validate()?;
     let _operation = state.connection.lock().await;
+    #[cfg(target_os = "android")]
+    let network = mobile::network(&app, settings.advanced.services.remember_wifi).await?;
     let (previous, profile) = {
         let guard = state.store.lock().map_err(|_| "state_unavailable")?;
         let store = guard.as_ref().ok_or("settings_loading")?;
@@ -377,6 +426,8 @@ async fn save_settings(
     let mut guard = state.store.lock().map_err(|_| "state_unavailable")?;
     let store = guard.as_mut().ok_or("settings_loading")?;
     if let Err(e) = store.transaction(|lib| {
+        #[cfg(target_os = "android")]
+        mobile::save_network(lib, &settings.advanced.services, &network)?;
         lib.settings = settings;
         Ok(())
     }) {
@@ -444,6 +495,8 @@ pub fn run() {
             let path = portable::launcher()
                 .map(|launcher| launcher.with_file_name("sbp-app.json"))
                 .unwrap_or(path);
+            #[cfg(target_os = "android")]
+            app.manage(mobile::Monitor::default());
             app.manage(AppState {
                 #[cfg(target_os = "android")]
                 background: std::sync::atomic::AtomicBool::new(false),
@@ -464,11 +517,17 @@ pub fn run() {
             #[cfg(not(target_os = "android"))]
             let update_dir = dir.join("updates");
             app.manage(updates::Updater::new(update_dir));
+            #[cfg(target_os = "android")]
+            {
+                tauri::async_runtime::spawn(mobile::maintain(app.handle().clone()));
+            }
+            #[cfg(windows)]
+            {
+                tauri::async_runtime::spawn(zapret::maintain(app.handle().clone()));
+            }
             tauri::async_runtime::spawn(updates::maintain(app.handle().clone()));
             tauri::async_runtime::spawn(subscriptions::maintain(app.handle().clone()));
             tauri::async_runtime::spawn(subscriptions::supervise(app.handle().clone()));
-            #[cfg(windows)]
-            tauri::async_runtime::spawn(taskbar::maintain(app.handle().clone()));
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -476,13 +535,23 @@ pub fn run() {
             // ordinary close unless installation on exit was explicitly saved.
             #[cfg(windows)]
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                if window.label() != "main" || !window.state::<AppState>().store.lock().ok()
-                    .and_then(|store| store.as_ref().map(|s| s.library.settings.updates.install_on_exit))
-                    .unwrap_or(false)
+                if window.label() != "main"
+                    || !window
+                        .state::<AppState>()
+                        .store
+                        .lock()
+                        .ok()
+                        .and_then(|store| {
+                            store
+                                .as_ref()
+                                .map(|s| s.library.settings.updates.install_on_exit)
+                        })
+                        .unwrap_or(false)
                 {
                     return;
                 }
-                static CLOSING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+                static CLOSING: std::sync::atomic::AtomicBool =
+                    std::sync::atomic::AtomicBool::new(false);
                 api.prevent_close();
                 if CLOSING.swap(true, std::sync::atomic::Ordering::AcqRel) {
                     return;
@@ -491,8 +560,11 @@ pub fn run() {
                 tauri::async_runtime::spawn(async move {
                     let app = window.app_handle().clone();
                     let scheduled = updates::install_update(
-                        app.clone(), app.state::<updates::Updater>(), Some(true),
-                    ).await;
+                        app.clone(),
+                        app.state::<updates::Updater>(),
+                        Some(true),
+                    )
+                    .await;
                     if !matches!(scheduled, Ok(true)) && window.destroy().is_err() {
                         CLOSING.store(false, std::sync::atomic::Ordering::Release);
                     }
@@ -537,6 +609,32 @@ pub fn run() {
             connect_profile,
             disconnect,
             check_udp,
+            #[cfg(windows)]
+            zapret::zapret_status,
+            #[cfg(windows)]
+            zapret::start_zapret,
+            #[cfg(windows)]
+            zapret::stop_zapret,
+            #[cfg(windows)]
+            zapret::download_zapret,
+            #[cfg(windows)]
+            zapret::check_zapret_update,
+            #[cfg(windows)]
+            zapret::open_zapret_folder,
+            #[cfg(windows)]
+            zapret::automatic::set_zapret_auto_update,
+            #[cfg(windows)]
+            zapret::automatic::set_zapret_auto_vpn,
+            #[cfg(target_os = "android")]
+            mobile::android_apps,
+            #[cfg(target_os = "android")]
+            mobile::android_local,
+            #[cfg(target_os = "android")]
+            mobile::android_wifi,
+            #[cfg(target_os = "android")]
+            mobile::service_status,
+            #[cfg(target_os = "android")]
+            mobile::service_probe,
             diagnostics::check_proxy_port,
             diagnostics::engine_events,
             diagnostics::traffic_events,

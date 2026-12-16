@@ -66,6 +66,28 @@ test("demo API never falls through to native IPC, including unknown commands", a
   expect(invoke).not.toHaveBeenCalled();
 });
 
+test("Zapret download, update and strategy changes never start the demo process automatically", async () => {
+  const demo = new DemoBackend();
+  const fresh = { running: false, available: false, owned: false };
+  const options = { discord: true, youtube: false, strategy: "ALT12" };
+  expect(await demo.call("zapret_status")).toMatchObject(fresh);
+  expect(await demo.call("stop_zapret")).toMatchObject(fresh);
+  expect(await demo.call("download_zapret")).toMatchObject({
+    available: true, version: "2.0.0", running: false, strategies: expect.arrayContaining(["ALT12"]),
+  });
+  await expect(demo.call("open_zapret_folder")).resolves.toBeUndefined();
+  await expect(demo.call("start_zapret", { ...options, discord: false })).rejects.toThrow("zapret_start_failed");
+  await expect(demo.call("start_zapret", { ...options, strategy: "gone" })).rejects.toThrow("zapret_strategy_missing");
+  expect(await demo.call("start_zapret", options)).toMatchObject({
+    running: true, owned: true, active_strategy: "ALT12",
+  });
+  expect(await demo.call("check_zapret_update")).toMatchObject({ version: "2.0.0", latest: "2.0.1" });
+  await expect(demo.call("download_zapret")).rejects.toThrow("zapret_stop_first");
+  expect(await demo.call("stop_zapret")).toMatchObject({ running: false, owned: false, active_strategy: null });
+  expect(await demo.call("download_zapret")).toMatchObject({ running: false, version: "2.0.1" });
+  expect(await demo.call("start_zapret", { ...options, strategy: "ALT2" })).toMatchObject({ active_strategy: "ALT2" });
+});
+
 test("production cannot enable the demo backend using the environment flag", async () => {
   vi.stubEnv("DEV", false);
   vi.stubEnv("VITE_SBP_DEMO", "1");

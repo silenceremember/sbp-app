@@ -1,5 +1,5 @@
 use super::AppState;
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "android")))]
 use sbp_core::subscription::SubscriptionSource;
 use sbp_core::{
     subscription,
@@ -28,13 +28,13 @@ pub struct View {
 struct Ledger {
     highest_sequence: u64,
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "android")))]
 struct Source {
     base: url::Url,
     token: String,
     pin: String,
 }
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "android"))]
 struct Source;
 struct Candidate {
     artifact: Artifact,
@@ -104,12 +104,12 @@ fn target() -> String {
         )
     }
 }
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "android"))]
 fn sources(_: &AppState) -> Result<Vec<Source>, String> {
     Ok(vec![Source])
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "android"))]
 fn github_redirect_allowed(url: &url::Url) -> bool {
     url.scheme() == "https"
         && url.port_or_known_default() == Some(443)
@@ -126,14 +126,17 @@ fn github_redirect_allowed(url: &url::Url) -> bool {
         )
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "android"))]
 impl Source {
     fn request(url: url::Url) -> Result<reqwest::RequestBuilder, String> {
         let client = reqwest::Client::builder()
             .https_only(true)
+            .read_timeout(std::time::Duration::from_secs(30))
             .user_agent(concat!("SBP-App/", env!("CARGO_PKG_VERSION")))
             .connect_timeout(std::time::Duration::from_secs(10))
-            .timeout(std::time::Duration::from_secs(30))
+            .timeout(std::time::Duration::from_secs(
+                if cfg!(target_os = "android") { 600 } else { 30 },
+            ))
             .redirect(reqwest::redirect::Policy::custom(|attempt| {
                 if attempt.previous().len() > 5 || !github_redirect_allowed(attempt.url()) {
                     attempt.error("update_source_invalid")
@@ -147,11 +150,13 @@ impl Source {
     }
 
     fn manifest(&self) -> Result<reqwest::RequestBuilder, String> {
-        let url = url::Url::parse(
-            "https://raw.githubusercontent.com/silenceremember/sbp-app/master/release/latest.json",
-        )
+        let url = url::Url::parse(if cfg!(target_os = "android") {
+            "https://raw.githubusercontent.com/silenceremember/sbp-app/master/release/android.json"
+        } else {
+            "https://raw.githubusercontent.com/silenceremember/sbp-app/master/release/latest.json"
+        })
         .map_err(|_| "update_source_invalid")?;
-        Self::request(url)
+        Ok(Self::request(url)?.timeout(std::time::Duration::from_secs(30)))
     }
 
     fn asset(&self, version: &str, filename: &str) -> Result<reqwest::RequestBuilder, String> {
@@ -166,7 +171,7 @@ impl Source {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "android")))]
 impl Source {
     fn request(&self, path: &str) -> Result<reqwest::RequestBuilder, String> {
         let url = self.base.join(path).map_err(|_| "update_source_invalid")?;
@@ -184,7 +189,7 @@ impl Source {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "android")))]
 fn sources(state: &AppState) -> Result<Vec<Source>, String> {
     let guard = state.store.lock().map_err(|_| "state_unavailable")?;
     let store = guard.as_ref().ok_or("settings_loading")?;
@@ -242,6 +247,11 @@ async fn check(state: &AppState, updater: &Updater) -> Result<(), String> {
                 .get(&target())
                 .cloned()
                 .ok_or("update_target_unavailable")?;
+            if cfg!(target_os = "android")
+                && (artifact.kind != "apk" || !artifact.filename.ends_with(".apk"))
+            {
+                return Err("update_artifact_invalid".into());
+            }
             let newer = updates::is_newer(&release.version, env!("CARGO_PKG_VERSION"))?;
             updater.save(
                 "ledger.json",
@@ -574,7 +584,7 @@ pub async fn maintain(app: tauri::AppHandle) {
         let Some(preferences) = preferences else {
             continue;
         };
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "android")))]
         if sources(&state).is_err() {
             continue;
         }

@@ -1,9 +1,10 @@
 import { useJournal, type TrafficEvent } from "./journal";
 import { useEffect, useRef, useState } from "react";
-import { Plus, X } from "lucide-react";
+import { ArrowDown, ArrowUp, Ban, CornerUpRight, ListFilterPlus, Network, Server, X } from "lucide-react";
 import {
   call,
   demoEnabled,
+  isAndroid,
   errorText,
   defaultAdvanced,
   type ActiveConnection,
@@ -13,13 +14,23 @@ import {
 } from "./api";
 import { RuleEditor, newRule } from "./RoutingRules";
 
+function flowSize(bytes: number) {
+  const unit = bytes >= 1048576 ? 1048576 : bytes >= 1024 ? 1024 : 1;
+  return (bytes / unit).toLocaleString("ru", { maximumFractionDigits: 1 }) +
+    (unit === 1 ? " Б" : unit === 1024 ? " КиБ" : " МиБ");
+}
+
 export function Connections({
+  query,
+  onClearFilter,
   runtime,
   library,
   onSaved,
   profileNames,
   active = true,
 }: {
+  query: string;
+  onClearFilter: () => void;
   profileNames: { current: Map<string, string> };
   active?: boolean;
   runtime: Runtime;
@@ -28,12 +39,13 @@ export function Connections({
 }) {
   const journal = useJournal();
   const [rows, setRows] = useState<ActiveConnection[]>([]),
-    [query, setQuery] = useState(""),
     [draft, setDraft] = useState<RouteRule | null>(null);
   // Windows TUN has its own controller, outside the local proxy observer.
   // Keep only new active IDs from the latest snapshot. Never store full process paths.
   const seen = useRef(new Set<string>());
-  const trackTun = runtime.session_active && runtime.mode === "vpn" &&
+  // Android routes VPN flows through the monitored local proxy. Reading the
+  // same flows from both sources would duplicate traffic in the journal.
+  const trackTun = !isAndroid && runtime.session_active && runtime.mode === "vpn" &&
     runtime.state === "connected" && library?.settings.advanced?.network?.log_level !== "none";
   useEffect(() => {
     if (!trackTun) seen.current.clear();
@@ -52,7 +64,7 @@ export function Connections({
             const events: TrafficEvent[] = [];
             for (const row of next) {
               if (!row.id || seen.current.has(row.id)) continue;
-              const route = row.action === "proxy" || row.action === "direct" ||
+              const route = row.action === "proxy" || row.action === "direct" || row.action === "byedpi" ||
                 row.action === "profile" || row.action === "block" ? row.action : "unknown";
               events.push({
                 seq: 0, at_ms: now, protocol: row.network.toUpperCase(),
@@ -80,11 +92,11 @@ export function Connections({
   }, [runtime.session_active, active, trackTun, runtime.profile_id, journal]);
   function createException(r: ActiveConnection) {
     const rule = newRule();
-    rule.name = r.host || r.process.split(/[\\/]/).pop() || r.ip;
+    rule.name = r.host || (isAndroid ? r.ip : r.process.split(/[\\/]/).pop() || r.ip);
     rule.conditions = [];
-    if (r.process)
+    if (!isAndroid && r.process)
       rule.conditions.push({
-        kind: "process_path",
+        kind: /[\\/]/.test(r.process) ? "process_path" : "process_name",
         values: [r.process],
       });
     if (r.host)
@@ -97,6 +109,8 @@ export function Connections({
         kind: "ip_cidr",
         values: [r.ip],
       });
+    else if (isAndroid)
+      rule.conditions.push({ kind: "domain", values: [] });
     if (r.port)
       rule.conditions.push({
         kind: "port",
@@ -111,22 +125,19 @@ export function Connections({
       rule.conditions = [{ kind: "domain", values: [] }];
     setDraft(rule);
   }
-  const filtered = rows.filter((r) =>
-    `${r.process} ${r.host} ${r.ip} ${r.port} ${r.rule}`
-      .toLowerCase()
-      .includes(query.toLowerCase()),
-  );
+  const path = (r: ActiveConnection) => {
+    if (r.action === "direct") return "Напрямую";
+    if (r.action === "block") return "Блокировка";
+    if (r.action === "byedpi") return "ByeDPI";
+    if (r.action !== "profile" && r.action !== "proxy") return "Не определено";
+    const target = r.action === "profile" ? r.target : runtime.profile_id;
+    return (target && profileNames.current.get(target)) || "Через сервер";
+  };
+  const needle = query.trim().toLowerCase();
+  const filtered = rows.filter((r) => !needle ||
+    [r.process, r.host, r.ip, r.port, r.network, r.rule, path(r)].join(" ").toLowerCase().includes(needle));
   return (
     <div className="connections-pane">
-      <div className="connections-toolbar">
-        <input
-          type="search"
-          aria-label="Фильтр соединений"
-          placeholder="Приложение, адрес или правило…"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-        />
-      </div>
       <div className="connections-scroll">
         <table className="policy-table connection-table">
           <thead>
@@ -134,8 +145,8 @@ export function Connections({
               <th>Приложение</th>
               <th>Адрес</th>
               <th>Сеть</th>
-              <th>Правило / выход</th>
-              <th>↓ / ↑</th>
+              <th>Маршрут</th>
+              <th>Трафик</th>
               <th />
             </tr>
           </thead>
@@ -155,27 +166,33 @@ export function Connections({
                   {r.host || r.ip}:{r.port}
                 </td>
                 <td>{r.network.toUpperCase()}</td>
-                <td title={r.rule}>
-                  {r.rule}
-                  {r.target &&
-                    ` → ${library?.profiles.find((p) => p.id === r.target)?.name || r.target}`}
+                <td title={path(r) + (r.rule ? " (" + r.rule + ")" : "")} data-route={r.action}>
+                  <div className="flow-route">
+                    {r.action === "block" ? <Ban size={13} /> : r.action === "direct" ? <CornerUpRight size={13} /> : <Server size={13} />}
+                    <span>{path(r)}</span>
+                  </div>
+                  {r.rule && r.rule !== "По умолчанию" && <small className="flow-rule">{r.rule}</small>}
                 </td>
                 <td>
-                  {Math.round(r.download / 1024)} /{" "}
-                  {Math.round(r.upload / 1024)} КиБ
+                  <div className="flow-bytes">
+                    <span title="Получено"><ArrowDown aria-label="Получено" size={12}/>{flowSize(r.download)}</span>
+                    <span title="Отправлено"><ArrowUp aria-label="Отправлено" size={12}/>{flowSize(r.upload)}</span>
+                  </div>
                 </td>
                 <td className="rule-actions">
                   <button
                     className="icon-button"
                     aria-label={`Создать исключение ${r.id}`}
+                    title="Создать исключение для соединения"
                     disabled={!library}
                     onClick={() => createException(r)}
                   >
-                    <Plus size={13} />
+                    <ListFilterPlus size={15} />
                   </button>
                   <button
                     className="icon-button"
                     aria-label={`Закрыть соединение ${r.id}`}
+                    title="Закрыть соединение"
                     onClick={() =>
                       void call("close_active_connection", { id: r.id }).catch(
                         journal.error,
@@ -190,18 +207,21 @@ export function Connections({
           </tbody>
         </table>
         {!filtered.length && (
-          <p className="muted">
-            {demoEnabled
-              ? "Соединения появятся при работе реального VPN."
-              : runtime.session_active
-                ? "Нет активных соединений по фильтру"
-                : "Подключите VPN, чтобы видеть соединения."}
+          <p className="muted flow-empty">
+            <Network aria-hidden="true" size={15} />
+            {needle ? <>
+              Нет совпадений
+              <button className="clear-dock-filter" type="button" onClick={onClearFilter}>Сбросить фильтр</button>
+            </> : runtime.session_active
+                ? "Активных соединений пока нет"
+                : "Подключите профиль, чтобы видеть соединения."}
           </p>
         )}
       </div>
       {draft && library && (
         <RuleEditor
           initial={draft}
+          fromConnection={isAndroid}
           profiles={library.profiles}
           onClose={() => setDraft(null)}
           saveLabel={

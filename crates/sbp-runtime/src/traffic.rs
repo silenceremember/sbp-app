@@ -327,6 +327,8 @@ impl Router {
             let label = self.labels.get(tag);
             let action = label.map_or(tag, |rule| rule.action.as_str());
             flow.event.route = match (kind, action) {
+                ("socks", "byedpi") if label.is_some() => "byedpi",
+                ("socks", "proxy") if self.primary == "sbp.android.local" => "direct",
                 ("socks", "proxy") => "proxy",
                 ("direct", "direct") => "direct",
                 ("socks", "profile") if label.is_some() => "profile",
@@ -346,7 +348,7 @@ impl Router {
             };
             let target = match (action, label) {
                 ("profile", Some(rule)) => rule.target.as_str(),
-                ("proxy", _) => self.primary.as_str(),
+                ("proxy", _) if flow.event.route == "proxy" => self.primary.as_str(),
                 _ => "",
             };
             if target.len() <= 100
@@ -402,6 +404,31 @@ mod tests {
         router.registry.register(port, &trace);
         router.observe(&format!("INFO[0001] [{id} 1ms] inbound/socks[local]: [secret-username] inbound connection to private.example:443"));
         trace
+    }
+
+    #[test]
+    fn local_service_routes_show_byedpi_and_direct_instead_of_a_vpn_server() {
+        let journal = Journal::default();
+        let label = RuleInfo {
+            id: "youtube".into(),
+            name: "youtube".into(),
+            action: "byedpi".into(),
+            target: String::new(),
+        };
+        let mut router = Router::new(
+            BTreeMap::from([("sbpm-youtube-byedpi".into(), label)]),
+            "sbp.android.local".into(),
+        );
+        let local = attach(&mut router, &journal, 50100, 13);
+        let direct = attach(&mut router, &journal, 50101, 42);
+        router.observe("INFO[0001] [13 3ms] outbound/socks[sbpm-youtube-byedpi]: outbound connection to private.example:443");
+        router.observe("INFO[0001] [42 3ms] outbound/socks[proxy]: outbound connection to private.example:443");
+        local.answered();
+        direct.answered();
+        let entries = journal.events(0);
+        assert_eq!(entries[0].route, "byedpi");
+        assert_eq!(entries[1].route, "direct");
+        assert!(entries.iter().all(|e| e.target.is_empty()));
     }
 
     #[test]

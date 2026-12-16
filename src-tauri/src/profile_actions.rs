@@ -51,12 +51,19 @@ pub async fn profile_cleanup_candidates(
     if kind != "failed" {
         return Err("invalid_profile_action".into());
     }
+    let mut in_use = std::collections::HashSet::new();
+    for id in &ids {
+        if state.runtime.uses_profile(id).await {
+            in_use.insert(id.clone());
+        }
+    }
     let results = state.profile_results.lock().await;
     let guard = state.store.lock().map_err(|_| "state_unavailable")?;
     let lib = &guard.as_ref().ok_or("settings_loading")?.library;
     actions::selected(lib, &ids)?;
     Ok(ids
         .into_iter()
+        .filter(|id| !in_use.contains(id))
         .filter(|id| {
             results.get(&format!("{id}:delay")).is_some_and(|r| {
                 !r.result.ok
@@ -72,10 +79,13 @@ pub async fn test_profile(
     kind: String,
     state: State<'_, AppState>,
 ) -> Result<sbp_runtime::TestResult, String> {
+    let starting = state.connection.try_lock().map_err(|_| "profile_test_busy")?;
+    let cancelled = state.cancel_test.notified();
     let _slot = state
         .profile_testing
         .try_lock()
         .map_err(|_| "profile_test_busy")?;
+    drop(starting);
     let (p, settings, hash) = {
         let guard = state.store.lock().map_err(|_| "state_unavailable")?;
         let lib = &guard.as_ref().ok_or("settings_loading")?.library;
@@ -95,8 +105,19 @@ pub async fn test_profile(
     };
     let result = tokio::select! {
         result=state.runtime.test_profile(&p,&settings,&kind)=>result,
-        _=state.cancel_test.notified()=>return Err("test_cancelled".into()),
+        _=cancelled=>return Err("test_cancelled".into()),
     };
+    if matches!(
+        result.error.as_deref(),
+        Some("profile_test_in_use" | "profile_test_no_response")
+    ) {
+        state
+            .profile_results
+            .lock()
+            .await
+            .remove(&format!("{id}:{kind}"));
+        return Ok(result);
+    }
     state.profile_results.lock().await.insert(
         format!("{id}:{kind}"),
         RecordedTest {

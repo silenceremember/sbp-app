@@ -9,6 +9,10 @@ pub struct Controller {
     pub port: u16,
     pub secret: String,
     pub labels: BTreeMap<String, RuleInfo>,
+    #[cfg(any(test, target_os = "android"))]
+    pub services: Vec<sbp_core::services::ServiceRule>,
+    #[cfg(any(test, target_os = "android"))]
+    pub local_port: Option<u16>,
 }
 #[derive(Clone, Serialize)]
 pub struct Connection {
@@ -37,6 +41,10 @@ impl Controller {
                 .port(),
             secret: super::credential(48),
             labels,
+            #[cfg(any(test, target_os = "android"))]
+            services: Vec::new(),
+            #[cfg(any(test, target_os = "android"))]
+            local_port: None,
         })
     }
     pub fn config(&self) -> Value {
@@ -79,11 +87,14 @@ impl Controller {
                     .filter_map(Value::as_str)
                     .find_map(|tag| self.labels.get(tag));
                 let action = label.map(|l| l.action.as_str()).or_else(|| {
-                    v["chains"].as_array()?.iter().find_map(|tag| match tag.as_str()? {
-                        "tunnel" | "proxy" => Some("proxy"),
-                        "transport" | "direct" => Some("direct"),
-                        _ => None,
-                    })
+                    v["chains"]
+                        .as_array()?
+                        .iter()
+                        .find_map(|tag| match tag.as_str()? {
+                            "tunnel" | "proxy" => Some("proxy"),
+                            "transport" | "direct" => Some("direct"),
+                            _ => None,
+                        })
                 });
                 let string = |key: &str| {
                     m[key]

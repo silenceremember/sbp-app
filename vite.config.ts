@@ -12,5 +12,5 @@ export default defineConfig({
     },
   },
   clearScreen: false,
-  build: { target: "es2022" },
+  build: { target: process.env.TAURI_ANDROID_PROJECT_PATH ? "chrome83" : "es2022" },
 });

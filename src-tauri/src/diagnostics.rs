@@ -1,6 +1,7 @@
 use super::AppState;
 use tauri::State;
-static LAST_REPORT: std::sync::Mutex<Option<sbp_runtime::diagnostics::Report>> =
+// Bind cached test results to the tested profile, without serializing its ID.
+static LAST_REPORT: std::sync::Mutex<Option<(Option<String>, sbp_runtime::diagnostics::Report)>> =
     std::sync::Mutex::new(None);
 
 #[derive(serde::Serialize)]
@@ -74,7 +75,8 @@ pub async fn connection_diagnostics(
     {
         return Err("connection_changed".into());
     }
-    *LAST_REPORT.lock().map_err(|_| "state_unavailable")? = Some(report.clone());
+    *LAST_REPORT.lock().map_err(|_| "state_unavailable")? =
+        Some((status.profile_id, report.clone()));
     Ok(report)
 }
 #[tauri::command]
@@ -82,15 +84,26 @@ pub async fn export_diagnostics(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> Result<bool, String> {
-    let mut report = sbp_runtime::diagnostics::report(&state.runtime.status().await, false).await;
-    if let Some(previous) = LAST_REPORT
+    let current = state.runtime.status().await;
+    let mut report = sbp_runtime::diagnostics::report(&current, false).await;
+    if let Some((_, previous)) = LAST_REPORT
         .lock()
         .map_err(|_| "state_unavailable")?
         .as_ref()
+        .filter(|(id, last)| {
+            current.state == "connected"
+                && *id == current.profile_id
+                && current.mode == last.mode
+                && current.switches == last.switches
+                && last
+                    .checked_at
+                    .is_some_and(|at| (0..=300).contains(&(sbp_core::subscription::now() - at)))
+        })
     {
         report.checked_at = previous.checked_at;
         report.dns_udp = previous.dns_udp;
         report.https = previous.https;
+        report.youtube = previous.youtube.clone();
     }
     let text = serde_json::to_vec_pretty(&report).map_err(|_| "export_failed")?;
     #[cfg(desktop)]

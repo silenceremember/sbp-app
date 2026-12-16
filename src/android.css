@@ -1,0 +1,280 @@
+/* Shared phone layout for Android and the compact desktop window. */
+.app.android {
+  --ui-font-size: 13px;
+  --ui-control-height: 36px;
+  --ui-compact-height: 32px;
+  --ui-field-height: 36px;
+  --ui-dialog-action-height: 38px;
+  --safe-top: env(safe-area-inset-top, 0px);
+  display: flex;
+  flex-direction: column;
+  padding: var(--safe-top) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
+  font-size: 13px;
+  line-height: 1.4;
+  -webkit-text-size-adjust: 100%;
+}
+.app.android > main { flex: 1; min-height: 0; width: 100%; }
+.app.android .window-bar {
+  position: static; flex: none; height: auto; min-height: 44px;
+}
+.app.android .window-drag, .app.android .window-bar nav .nav b,
+.app.android .log-anchor, .app.android .log-resize, .app.android kbd { display: none; }
+.app.android .window-bar nav { width: 100%; padding: 0; gap: 0; }
+.app.android .window-bar nav .nav {
+  display: flex; flex: 1 1 auto; min-width: 0; height: 44px;
+  justify-content: center; padding: 0 3px; gap: 5px;
+  font: 500 13px/18px "Segoe UI", system-ui, sans-serif;
+}
+.app.android .window-bar nav .nav span { display: inline; flex: none; }
+.app.android .window-bar nav .nav svg { width: 16px; height: 16px; }
+.app.android .window-bar nav .nav.active {
+  background: var(--surface); color: var(--accent-ink);
+  box-shadow: inset 0 -2px var(--accent);
+}
+.app.android:has(.dock-tab[data-unread]) .nav-journal:not(.active) { color: var(--danger); }
+.app.android .button, .app.android .button:not(.advanced-settings *),
+.app.android .advanced-settings .button {
+  min-height: 36px; height: auto; font-size: 13px; padding: 6px 10px;
+}
+.app.android :is(.advanced-settings, .android-connection-modes) select {
+  display: block; min-width: 0; max-width: 100%; width: 100%;
+  height: 36px; padding: 4px 6px; font-size: 13px; text-overflow: ellipsis;
+}
+.app.android .settings-floating-actions {
+  position: static; order: 2; flex: none; flex-wrap: wrap; background: var(--bg);
+  border-top: 1px solid var(--border); border-radius: 0; gap: 8px; padding: 7px 10px;
+}
+.app.android .settings-floating-actions small { flex: 1 0 100%; color: var(--muted); font-size: 12px; }
+.app.android .settings-floating-actions .button { width: auto; flex: 1; gap: 6px; }
+.app.android .android-error {
+  display: flex; align-items: center; justify-content: space-between;
+  flex: none; min-height: 38px; max-height: 18vh; overflow-y: auto;
+  padding: 5px 10px; color: var(--danger); background: var(--error-bg); overflow-wrap: anywhere;
+}
+.app.android .bottom-connection {
+  display: flex; flex-direction: row; flex-wrap: wrap; flex: none;
+  padding: 8px 10px; gap: 8px; margin: 0; background: var(--sidebar);
+}
+.app.android .bottom-connection .connection-name { flex: 1 1 0; min-width: 0; max-width: none; }
+.app.android .bottom-connection .connection-name strong { font-size: 13px; font-weight: 500; line-height: 19px; }
+.app.android .bottom-connection strong[data-connected="true"] { color: var(--good); }
+.app.android .bottom-connection .connection-name span { font-size: 12px; line-height: 17px; }
+.app.android .bottom-connection .traffic { display: grid; gap: 2px; font-size: 11px; }
+.app.android .bottom-connection .connection-actions { display: flex; margin: 0; gap: 5px; }
+.app.android .bottom-connection .connection-actions .button { min-height: 40px; padding: 6px 10px; gap: 6px; font-size: 13px; }
+.app.android .bottom-connection .connection-actions .button:disabled {
+  color: var(--dim); background: var(--badge); border-color: var(--subtle-border);
+}
+.app.android .android-connection-modes {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 8px;
+  flex: 1 0 100%; min-width: 0; order: -1;
+}
+.app.android .android-connection-modes small { grid-column: 1 / -1; color: var(--muted); font-size: 12px; }
+
+/* The server table keeps one row per host. Protocols respond to a single tap. */
+.app.android .profiles-page .toolbar { padding: 8px 10px; flex-wrap: wrap; gap: 6px; }
+.app.android .profiles-page .toolbar .search { flex: 1 1 90px; min-width: 0; height: 36px; }
+.app.android .profiles-page .toolbar .search input { height: 34px; font-size: 13px; }
+.app.android .profiles-page .toolbar :is(.button, summary) { min-height: 36px; height: auto; padding: 5px 8px; font-size: 12px; gap: 4px; }
+.app.android .configuration-options {
+  position: fixed; top: calc(var(--safe-top) + 94px);
+  right: max(10px, env(safe-area-inset-right, 0px)); left: auto;
+  width: min(340px, calc(100vw - 20px)); min-width: 0; max-width: none;
+  max-height: calc(100dvh - var(--safe-top) - env(safe-area-inset-bottom, 0px) - 108px);
+  overflow: auto;
+}
+.app.android .profile-context { max-width: calc(100vw - 12px); max-height: calc(100dvh - 16px); overflow: auto; }
+.app.android :is(.configuration-options, .profile-context) :is(button, summary) { min-height: 36px; font-size: 13px; }
+.app.android .profiles-page .table-wrap { padding-bottom: 0; }
+.app.android .profiles-page { --profile-header-height: 32px; }
+.app.android .profiles-page th { font-size: 12px; height: var(--profile-header-height); }
+.app.android .profiles-page th button { font-size: inherit; }
+.app.android .profiles-page .server-entry td { height: 46px; padding: 5px 2px; }
+.app.android .profiles-page .server-entry td:last-child { padding: 2px; }
+.app.android .profiles-page .server-entry .server-cell { padding-left: 10px; }
+.app.android .profiles-page .server-entry.selected td { background: color-mix(in srgb, var(--accent) 8%, var(--bg)); }
+.app.android .profiles-page .server-entry.selected .server-cell { box-shadow: inset 2px 0 var(--accent); }
+.app.android .server-title strong { font-size: 13px; font-weight: 500; }
+.app.android .protocol-blocks { gap: 4px; }
+.app.android .protocol-block {
+  padding: 4px 5px; min-height: 32px; font-size: 11px; white-space: normal; overflow-wrap: anywhere;
+}
+.app.android .protocol-block.picked:not(.live) { color: var(--accent-ink); border-color: var(--accent); }
+.app.android .profiles-page .subscription-row .section-heading { min-height: 38px; flex-wrap: wrap; gap: 2px 5px; }
+.app.android .subscription-row .tree-toggle { min-height: 36px; min-width: 85px; flex: 1; }
+.app.android .subscription-row .tree-toggle strong { font-size: 12px; line-height: 16px; }
+.app.android .subscription-row .group-drag-handle { width: 25px; height: 34px; }
+.app.android :is(.subscription-row, .server-entry, .service-row, .android-error, .modal) .icon-button {
+  flex: none; width: 36px; height: 36px; padding: 0;
+}
+.app.android .subscription-row :is(.subscription-expiry, .subscription-usage, .subscription-error) { font-size: 11px; }
+.app.android .subscription-row .subscription-error { padding-bottom: 4px; }
+.app.android .start-profiles { display: grid; gap: 10px; justify-content: stretch; padding: 12px; }
+.app.android .empty-profiles-label { flex: 1; color: var(--muted); }
+.app.android .profiles-page:has(.empty-profiles-label) :is(.toolbar > .search, .toolbar > .button, thead) { display: none; }
+.app.android .profiles-page:has(.empty-profiles-label) table { table-layout: auto; }
+
+/* All secondary tabs remain reachable without a sideways swipe. */
+.app.android .advanced-settings .settings-tabs {
+  flex: none; padding: 4px 6px; background: var(--bg); box-shadow: inset 0 -1px var(--subtle-border);
+}
+.app.android .settings-tabs-viewport { overflow: visible; }
+.app.android .settings-tabs-list { width: 100%; flex-wrap: wrap; gap: 1px; }
+.app.android .advanced-settings .settings-tabs .settings-tab {
+  flex: 1 0 auto; padding: 0 6px; height: 36px; min-height: 36px; font-size: 12px;
+  border: none; border-radius: 4px;
+}
+.app.android .advanced-settings .settings-tabs .settings-tab.active { background: var(--selected); color: var(--text); }
+.app.android .advanced-settings :is(form, .embedded-updates) .setting-row {
+  min-height: 48px; gap: 6px 10px; grid-template-columns: minmax(0, 42%) minmax(0, 1fr);
+  border-bottom: 1px solid var(--subtle-border); border-radius: 0; padding-block: 7px;
+}
+.app.android .advanced-settings :is(form, .embedded-updates) .setting-row:has(> input[type="url"]) {
+  grid-template-columns: minmax(0, 1fr);
+}
+.app.android .advanced-settings :is(form, .embedded-updates) .setting-row:has(> .ui-switch, > input[type="number"]) {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+.app.android .advanced-settings > :is(form, .embedded-updates) { scrollbar-gutter: auto; padding: 5px 12px 12px; }
+.app.android .advanced-settings :is(.update-status-row strong, .update-status-row small, .ui-select-value, .ui-select-option, .update-notes, .update-status-row, .proxy-port-status) { font-size: 12px; }
+.app.android .advanced-settings .ui-select-option { min-height: 36px; }
+.app.android input.ui-switch[type="checkbox"][role="switch"] { width: 38px; height: 22px; }
+.app.android input.ui-switch[type="checkbox"][role="switch"]::before { width: 16px; height: 16px; }
+.app.android input.ui-switch[type="checkbox"][role="switch"]:checked::before { transform: translateX(16px); }
+.app.android .routing-table, .app.android .connection-table { min-width: 0; width: 100%; }
+.app.android .routing-table .rule-target-column { width: 25%; }
+.app.android .routing-table .rule-actions-column { width: 72px; }
+.app.android .routing-table td { white-space: normal; overflow-wrap: anywhere; }
+.app.android .routing-table .rule-actions { white-space: normal; }
+.app.android .modal { max-height: calc(100dvh - 24px); max-width: calc(100vw - 24px); }
+.app.android .modal .editor-grid { grid-template-columns: minmax(0, 1fr); }
+.app.android .modal :is(form label, .setting-label, .editor-note, .ui-select-value) { font-size: 13px; }
+.app.android .modal .modal-actions { flex-wrap: wrap; }
+.app.android .modal :is(input:not([type="checkbox"], [type="radio"], [type="file"]), .ui-select-trigger, select) { height: 36px; font-size: 13px; }
+
+.app.android .connection-log.log-docked {
+  position: static; flex: 1; max-height: none; min-height: 0; overflow: hidden;
+}
+.app.android .connection-log.log-docked .log-heading {
+  height: auto; min-height: 42px; padding: 5px 8px; flex-wrap: wrap; gap: 3px;
+}
+.app.android .log-heading .dock-tab { min-height: 34px; font-size: 13px; }
+.app.android .log-heading .icon-button { min-width: 33px; height: 34px; }
+.app.android .log-heading .log-filters :is(input[type="search"], .ui-select-trigger) { height: 34px; font-size: 13px; }
+.app.android .connections-toolbar input { width: 100%; height: 36px; font-size: 13px; }
+.app.android .connection-table thead { display: none; }
+.app.android .connection-table tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px; padding: 8px 10px; border-bottom: 1px solid var(--border); }
+.app.android .connection-table td { font-size: 12px; height: auto; width: auto; padding: 0; white-space: normal; overflow-wrap: anywhere; border: 0; }
+.app.android .connection-table td:nth-child(2) { grid-row: 2; grid-column: 1; }
+.app.android .connection-table td:nth-child(4) { grid-row: 3; grid-column: 1; }
+
+/* Service routing is a list of independent, compact choices. */
+.app.android .services-page { display: flex; flex-direction: column; min-height: 0; flex: 1; }
+.app.android .service-content { width: 100%; max-width: 820px; margin: 0 auto; flex: 1; min-height: 0; overflow-y: auto; padding: 0 12px 12px; }
+.app.android .services-page p {
+  margin: 8px 0; color: var(--muted); font-size: 12px; line-height: 17px; overflow-wrap: anywhere;
+}
+.app.android .service-head, .app.android .service-toggle, .app.android .app-tools {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  min-height: 50px; padding: 8px 0; margin: 0; font-size: 14px; color: var(--text);
+  border-bottom: 1px solid var(--subtle-border);
+}
+.app.android .service-head { border: 0; padding: 10px 0 0; }
+.app.android .local-service {
+  display: flex; align-items: center; gap: 10px; padding: 7px 0;
+  border-bottom: 1px solid var(--subtle-border);
+}
+.app.android .local-service p { flex: 1; margin: 0; }
+.app.android .local-service .button:enabled { color: var(--accent-ink); }
+.app.android .local-stop-hint { flex: 1 0 100%; color: var(--muted); font-size: 12px; order: -1; }
+.app.android .service-head strong { font-size: 14px; font-weight: 500; color: var(--text); }
+.app.android .service-head .button svg { width: 16px; height: 16px; color: var(--accent-ink); }
+.app.android .service-toggle > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.app.android :is(.service-toggle, .service-head) small { display: block; color: var(--muted); font-size: 12px; margin-top: 1px; line-height: 17px; }
+.app.android .service-toggle > select { width: 56%; }
+.app.android .service-toggle > input:not(.ui-switch) { width: 20px; height: 20px; }
+.app.android .service-mode { margin: 8px 0; }
+.app.android .service-mode p { color: var(--warning); }
+.app.android .service-rules { border-top: 1px solid var(--border); }
+.app.android .service-row {
+  display: grid; grid-template-columns: 19px minmax(0, 1fr) 44%;
+  gap: 2px 8px; align-items: center; min-height: 48px;
+  padding: 5px 0; border-bottom: 1px solid var(--subtle-border);
+}
+.app.android .service-row:has(.icon-button) { grid-template-columns: 18px minmax(0, 1fr) 41% 36px; gap: 2px 5px; }
+.app.android .service-row > svg, .app.android .service-toggle > svg { color: var(--muted); }
+.app.android .service-name { overflow-wrap: anywhere; font-size: 14px; line-height: 18px; }
+.app.android .service-row select { height: 36px; font-size: 13px; }
+.app.android .service-result {
+  display: flex; grid-column: 2 / -1; flex-wrap: wrap; gap: 2px 12px; padding-bottom: 1px;
+  color: var(--muted); font-size: 12px; line-height: 16px; font-variant-numeric: tabular-nums;
+}
+.app.android .services-page :is([data-route="direct"], [data-route="byedpi"]) { color: var(--good); }
+.app.android .service-privacy .setting-hint { vertical-align: middle; width: 26px; }
+.app.android .service-privacy .setting-hint svg { width: 15px; height: 15px; }
+.app.android .services-page :is([data-route="profile"], [data-route="vpn"], [data-route="proxy"]) { color: var(--accent-ink); }
+.app.android .services-page :is(.service-warning, [data-route="offline"], [data-route="block"], [aria-invalid="true"]) { color: var(--danger); }
+.app.android .services-page .add-site {
+  display: grid; grid-template-columns: minmax(0, 1fr) 41% 38px; align-items: center; gap: 6px;
+  padding: 0 0 10px; margin: 0; border: 0;
+}
+.app.android .add-site .service-warning { grid-column: 1 / -1; }
+.app.android .app-tools { color: var(--muted); font-size: 12px; border: none; }
+.app.android .app-filter { display: flex; align-items: center; position: relative; }
+.app.android .app-filter > svg { position: absolute; left: 9px; color: var(--muted); }
+.app.android .app-filter input[type="search"] { width: 100%; padding-left: 32px; }
+
+.app.android .connection-log.log-docked:not(.log-strip) .log-heading {
+  flex: none; height: auto; overflow: visible;
+}
+@media (max-width: 520px) {
+  .app.android .settings-page .settings-tabs-list { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); }
+  .app.android .settings-page .settings-tab { grid-column: span 3; }
+  .app.android .settings-page .settings-tab:nth-child(n+5) { grid-column: span 4; }
+}
+.subscription-summary { display: contents; }
+@media (max-width: 520px) {
+  /* Leave the first line to the name and its controls. Keep quota and date together. */
+  .app.android .subscription-row .subscription-summary:has(.subscription-usage) {
+    display: flex; align-items: center; flex-wrap: wrap; gap: 3px 12px;
+    order: 1; flex: 1 0 100%; padding: 0 0 5px 30px;
+  }
+  .app.android .subscription-row .subscription-usage { padding-inline: 0; }
+  .app.android .subscription-row .subscription-error { order: 2; padding-left: 30px; }
+  .app.android .subscription-row .subscription-expiry:empty { display: none; }
+  .app.android .subscription-row .subscription-expiry.pending {
+    padding-left: 30px; white-space: normal;
+  }
+  .app.android .subscription-summary:has(.subscription-usage) .subscription-expiry.pending { padding-left: 0; }
+}
+@media (max-width: 400px) {
+  .app.android .window-bar nav .nav { font-size: 12px; gap: 4px; }
+  .app.android .window-bar nav .nav svg { width: 14px; height: 14px; }
+  .app.android .service-name { font-size: 13px; }
+}
+@media (max-width: 350px) {
+  .app.android .window-bar nav .nav svg { display: none; }
+  .app.android .advanced-settings .settings-tabs .settings-tab { padding-inline: 3px; font-size: 11px; }
+}
+@media (max-width: 700px) {
+  .app.android .profiles-page th:nth-child(1) { width: 36%; }
+  .app.android .profiles-page th:nth-child(2) { width: calc(64% - 40px); }
+  .app.android .subscription-row .tree-toggle strong,
+  .app.android .profiles-page .server-title strong {
+    display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+    white-space: normal; overflow-wrap: anywhere;
+  }
+  /* A cell with overflow:hidden would become the sticky element's scroll container. */
+  .app.android .profiles-page .server-entry:has(.protocol-block:nth-child(7)) > :is(.server-cell, .actions-cell) {
+    overflow: visible;
+  }
+  .app.android .profiles-page .server-entry:has(.protocol-block:nth-child(7)) :is(.server-identity, .actions-cell > .icon-button) {
+    position: sticky; top: calc(var(--profile-header-height) + 7px);
+  }
+}
+@media (max-height: 470px) {
+  .app.android .bottom-connection { padding-block: 4px; }
+  .app.android .android-connection-modes { flex: 1 1 305px; }
+  .app.android .bottom-connection .connection-name { min-width: 110px; }
+  .app.android:has(input:focus, textarea:focus) .bottom-connection { display: none; }
+}

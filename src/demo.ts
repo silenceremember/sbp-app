@@ -5,12 +5,19 @@ import {
   type Profile,
   type Runtime,
   type Settings,
+  type ZapretStatus,
 } from "./api";
+import { localServiceId, needsServiceProfile, services } from "./serviceRules";
 
 const key = "sbp-interface-demo-v1";
 const now = () => Math.floor(Date.now() / 1000);
 const date = (days: number) =>
   new Date(Date.now() + days * 86400000).toISOString();
+const emptyZapret = (): ZapretStatus => ({
+  running: false, available: false, owned: false,
+  auto_update: true, auto_vpn: false, update_error: null,
+  version: "", latest: null, strategies: [], active_strategy: null,
+});
 const disconnected = (): Runtime => ({
   mode: "vpn",
   session_active: false,
@@ -166,6 +173,8 @@ export class DemoBackend {
   private drafts = new Map<string, ProfileDraft>();
   private library = seed();
   private runtime = disconnected();
+  private zapret = emptyZapret();
+  private serviceTested = false;
   private transitionAt = 0;
   private trafficAt = Date.now();
   private update = {
@@ -258,6 +267,7 @@ export class DemoBackend {
       : (this.library.profiles[0]?.id ?? null);
     if (
       this.runtime.profile_id &&
+      this.runtime.profile_id !== localServiceId &&
       !this.library.profiles.some((p) => p.id === this.runtime.profile_id)
     )
       this.runtime = disconnected();
@@ -279,6 +289,91 @@ export class DemoBackend {
       case "initialize":
       case "library":
         return this.view();
+      case "android_wifi":
+        return true;
+      case "android_local": {
+        if (!args.enabled) return this.call("disconnect");
+        if (this.runtime.session_active && this.runtime.profile_id !== localServiceId)
+          throw new Error("service_busy");
+        if (needsServiceProfile(this.library.settings.advanced?.services?.rules))
+          throw new Error("local_requires_profile");
+        this.runtime = {
+          ...disconnected(), mode: "vpn", session_active: true,
+          state: "connected", profile_id: localServiceId,
+        };
+        this.trafficAt = Date.now();
+        return;
+      }
+      case "android_apps":
+        return [
+          { id: "org.telegram.messenger", name: "Telegram" },
+          { id: "com.discord", name: "Discord" },
+          { id: "com.android.chrome", name: "Chrome" },
+          { id: "com.google.android.youtube", name: "YouTube" },
+          { id: "com.spotify.music", name: "Spotify" },
+        ];
+      case "service_probe":
+      case "service_status": {
+        if (command === "service_probe") this.serviceTested = true;
+        const config = this.library.settings.advanced?.services;
+        const rules = config?.rules ?? [];
+        const active = this.runtime.state === "connected";
+        const local = this.runtime.profile_id === localServiceId;
+        const ids = [...services.map(([id]) => id), ...rules.filter(rule => rule.domain).map(rule => rule.id)];
+        return {
+          network: config?.remember_wifi ? "Wi-Fi (сохранена)" : "Wi-Fi",
+          active, local, checking: false,
+          rows: ids.map((id, i) => {
+            const mode = rules.find(r => r.id === id)?.mode;
+            const tested = (this.serviceTested && !["block", "proxy", "profile"].includes(mode || "")
+              && (mode !== "byedpi" || active)) || (active && (mode === "auto" || mode === "byedpi"));
+            const reachable = i !== 2 && i !== 3;
+            const route = mode === "auto" ? reachable ? "direct" : local ? "pending" : "proxy"
+              : mode === "byedpi" && !reachable ? local ? "pending" : "proxy" : mode;
+            return {
+              id, route: active && route ? route : "off",
+              reachable: tested ? reachable : null,
+              latency_ms: tested && reachable ? 25 + i * 7 : null,
+              direct_bytes: active && (route === "direct" || route === "byedpi") ? 725000 * (i + 1) : 0,
+            };
+          }),
+        };
+      }
+      case "set_zapret_auto_update":
+        this.zapret.auto_update = Boolean(args.enabled);
+        return structuredClone(this.zapret);
+      case "set_zapret_auto_vpn":
+        this.zapret.auto_vpn = Boolean(args.enabled);
+        return structuredClone(this.zapret);
+      case "zapret_status":
+        return structuredClone(this.zapret);
+      case "check_zapret_update":
+        this.zapret.latest = "2.0.1";
+        return structuredClone(this.zapret);
+      case "download_zapret":
+        if (this.zapret.running) throw new Error("zapret_stop_first");
+        this.zapret = {
+          ...this.zapret, available: true, version: this.zapret.latest || "2.0.0",
+          strategies: ["ALT1", "ALT2", "ALT12"],
+        };
+        return structuredClone(this.zapret);
+      case "open_zapret_folder":
+        if (!this.zapret.available) throw new Error("zapret_download_failed");
+        return;
+      case "start_zapret":
+        if (this.zapret.running) return structuredClone(this.zapret);
+        if (!args.discord && !args.youtube) throw new Error("zapret_start_failed");
+        if (!this.zapret.strategies.includes(String(args.strategy)))
+          throw new Error("zapret_strategy_missing");
+        this.zapret = {
+          ...this.zapret, running: true, owned: true, active_strategy: String(args.strategy),
+          active_discord: !!args.discord, active_youtube: !!args.youtube,
+        };
+        return structuredClone(this.zapret);
+      case "stop_zapret":
+        if (this.zapret.owned)
+          this.zapret = { ...this.zapret, running: false, owned: false, active_strategy: null, active_discord: false, active_youtube: false };
+        return structuredClone(this.zapret);
       case "profile_action": {
         const ids = args.ids as string[],
           action = String(args.action),
@@ -628,6 +723,7 @@ export class DemoBackend {
         return;
       case "demo_scenario": {
         this.runtime = disconnected();
+        this.zapret = emptyZapret();
         this.library = seed();
         switch (args.scenario) {
           case "empty":

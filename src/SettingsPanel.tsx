@@ -1,8 +1,10 @@
+import "./ux-settings.css";
 import { ProxyPortField } from "./ProxyPortField";
 import { ToggleSwitch } from "./ToggleSwitch";
 import { connectionMode } from "./connectionModes";
 import { SettingHint, SettingLabel } from "./SettingHint";
 import { RoutingRules } from "./RoutingRules";
+import { ZapretSettings } from "./ZapretSettings";
 import { NetworkControls } from "./NetworkControls";
 import { ServerSelect } from "./ServerSelect";
 import { Updates } from "./Updates";
@@ -14,10 +16,11 @@ import {
   type Dispatch,
   type SetStateAction,
 } from "react";
-import { Archive, FolderOpen, RotateCcw, ShieldCheck } from "lucide-react";
+import { Search, X, SlidersHorizontal, Network, Globe, Archive, Boxes, CircleCheck, FolderOpen, Gauge, RotateCcw, ShieldCheck, RefreshCw, FileJson, Undo2, TriangleAlert } from "lucide-react";
 import {
   call,
   defaultAdvanced,
+  isAndroid,
   defaultNetwork,
   type Settings,
   type Library,
@@ -25,6 +28,10 @@ import {
   type RouteRule,
 } from "./api";
 type Props = {
+  compact?: boolean;
+  servicesOnly?: boolean;
+  tab: string;
+  setTab: (id: string) => void;
   library: Library;
   draft: Settings;
   setDraft: Dispatch<SetStateAction<Settings | null>>;
@@ -35,6 +42,10 @@ type Props = {
   busy: boolean;
 };
 export function SettingsPanel({
+  compact = false,
+  servicesOnly = false,
+  tab,
+  setTab,
   draft,
   setDraft,
   onSave,
@@ -45,16 +56,10 @@ export function SettingsPanel({
   library,
 }: Props) {
   const set = (value: Settings) => setDraft(value);
-  const [tab, setTab] = useState(() => {
-      try {
-        return sessionStorage.getItem("sbp.settings-tab") || "general";
-      } catch {
-        return "general";
-      }
-    }),
-    [notice, setNotice] = useState(""),
+  const [notice, setNotice] = useState(""),
     [backup, setBackup] = useState(""),
     [backupName, setBackupName] = useState(""),
+    [confirmRestore, setConfirmRestore] = useState(false),
     [preview, setPreview] = useState<{
       profiles: number;
       subscriptions: number;
@@ -66,36 +71,76 @@ export function SettingsPanel({
     [appQuery, setAppQuery] = useState("");
   const input = useRef<HTMLInputElement>(null);
   const panel = useRef<HTMLElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const [finding, setFinding] = useState(false);
+  const [selected, setSelected] = useState<SearchHit | null>(null);
   const advanced = { ...defaultAdvanced, ...draft.advanced };
   const network = { ...defaultNetwork, ...advanced.network };
   const change = (patch: Partial<AdvancedSettings>) =>
     set({ ...draft, advanced: { ...advanced, ...patch } });
-  const tabs = [
+  const windows = /Windows/i.test(navigator.userAgent);
+  const splitSections = compact && windows && !isAndroid;
+  const services = splitSections && servicesOnly;
+  const sections = isAndroid ? [
+    ["general", "Основные"],
+    ["routing", "Маршруты"],
+    ["dns", "DNS"],
+    ["engine", "Движки"],
+    ["templates", "Шаблоны"],
+    ["backup", "Копии"],
+    ["updates", "Обновления"],
+  ] : [
     ["general", "Основные"],
     ["proxy", "Прокси"],
     ["tun", "TUN"],
     ["engine", "Движки"],
-    ["routing", "Маршрутизация"],
+    ["routing", compact ? "Маршруты" : "Маршрутизация"],
+    ...(windows ? [["zapret", "Zapret"]] : []),
     ["dns", "DNS"],
     ["templates", "Шаблоны"],
     ["hotkeys", "Клавиши"],
-    ["backup", "Резервные копии"],
+    ["backup", compact ? "Копии" : "Резервные копии"],
     ["system", "Windows"],
     ["updates", "Обновления"],
   ];
+  const tabs = splitSections
+    ? sections.filter(([id]) => (id === "zapret") === services)
+    : sections;
   useLayoutEffect(() => {
+    setNotice("");
+    setConfirmRestore(false);
     if (!tabs.some(([id]) => id === tab)) {
-      setTab("general");
+      setTab(services ? "zapret" : "general");
       return;
     }
-    try {
-      sessionStorage.setItem("sbp.settings-tab", tab);
-    } catch {}
+    if (!services) {
+      try {
+        sessionStorage.setItem("sbp.settings-tab", tab);
+      } catch {}
+    }
     const scroll = panel.current?.querySelector<HTMLElement>(
       "#settings-form, .embedded-updates",
     );
     if (scroll) scroll.scrollTop = 0;
-  }, [tab]);
+  }, [tab, splitSections, services]);
+  useLayoutEffect(() => {
+    if (!selected || selected.tab !== tab) return;
+    const page = panel.current?.querySelector<HTMLElement>("#settings-form, .embedded-updates");
+    if (page) focusSetting(page, selected);
+    setSelected(null);
+  }, [selected, tab]);
+  useLayoutEffect(() => {
+    const shortcut = (event: KeyboardEvent) => {
+      if (!(event.ctrlKey || event.metaKey) || event.code !== "KeyF" ||
+          document.querySelector('[role="dialog"], .modal')) return;
+      event.preventDefault();
+      event.stopPropagation();
+      setFinding(true);
+      panel.current?.querySelector<HTMLInputElement>(".settings-find input")?.select();
+    };
+    window.addEventListener("keydown", shortcut, true);
+    return () => window.removeEventListener("keydown", shortcut, true);
+  }, []);
   const preset = (name: string) => {
     const rules: RouteRule[] =
       name === "all"
@@ -113,7 +158,7 @@ export function SettingsPanel({
     if (name === "cn")
       for (const value of ["cn", "xn--fiqs8s", "xn--fiqz9s"])
         rules.push({ kind: "domain_suffix", value, action: "direct" });
-    change({ rules });
+    return rules;
   };
   return (
     <section
@@ -121,16 +166,45 @@ export function SettingsPanel({
       className="settings-page advanced-settings ui-compact-form"
     >
       <SettingsTabs
+        grid={isAndroid || compact}
+        finder={
+          <button
+            ref={trigger}
+            type="button"
+            className="settings-find-trigger"
+            aria-label="Найти настройку"
+            aria-expanded={finding}
+            aria-keyshortcuts="Control+F"
+            onClick={() => setFinding(!finding)}
+          >
+            <Search size={14} aria-hidden="true" />
+            <span>Найти</span>
+          </button>
+        }
         items={tabs}
         active={tab}
-        onChange={(id) => {
-          setTab(id);
-          setNotice("");
-        }}
+        onChange={setTab}
+        label={services ? "Разделы сервисов" : undefined}
       />
+      {finding && (
+        <SettingsSearch
+          tabs={tabs}
+          lan={network.lan_enabled}
+          windows={windows}
+          close={(restore) => {
+            setFinding(false);
+            if (restore) trigger.current?.focus({ preventScroll: true });
+          }}
+          choose={(hit) => {
+            setFinding(false);
+            setSelected(hit);
+            setTab(hit.tab);
+          }}
+        />
+      )}
       {notice && (
         <p role="status" className="settings-notice">
-          {notice}
+          <CircleCheck size={14} aria-hidden="true" /> {notice}
         </p>
       )}
       {tab === "updates" ? (
@@ -160,8 +234,9 @@ export function SettingsPanel({
           )}
           {tab === "general" && (
             <div className="settings-section settings-general">
-              <label className="setting-row">
-                <SettingLabel hint="Укажите адрес локального HTTP/SOCKS5-прокси в нужных приложениях самостоятельно. VPN устройства и системный прокси будут недоступны. Изменение применяется после сохранения.">
+              <h2 className="settings-title"><SlidersHorizontal size={14} /> Приложение</h2>
+              {!isAndroid && <label className="setting-row">
+                <SettingLabel hint="После сохранения укажите адрес прокси в нужных приложениях. SBP примет подключения по HTTP и SOCKS5. Режимы VPN и системного прокси будут недоступны.">
                   Локальный прокси вручную
                 </SettingLabel>
                 <ToggleSwitch
@@ -170,7 +245,7 @@ export function SettingsPanel({
                   disabled={busy}
                   onChange={event => onManualProxyChange(event.target.checked)}
                 />
-              </label>
+              </label>}
               <ProxyPortField
                 value={draft.proxy_port}
                 mode={connectionMode(draft)}
@@ -187,10 +262,12 @@ export function SettingsPanel({
                   <option value="system">Системная</option>
                 </ServerSelect>
               </label>
+              <h2 className="settings-title"><Gauge size={14} /> Проверка соединения</h2>
               <label className="setting-row">
-                <SettingLabel>Адрес проверки подключения</SettingLabel>
+                <SettingLabel hint="После подключения SBP проверит, отвечает ли этот адрес через выбранный профиль.">Адрес проверки подключения</SettingLabel>
                 <input
                   type="url"
+                  aria-label="Адрес проверки подключения"
                   required
                   value={draft.test_url}
                   onChange={(e) => set({ ...draft, test_url: e.target.value })}
@@ -223,11 +300,21 @@ export function SettingsPanel({
               change={(patch) => change({ network: { ...network, ...patch } })}
             />
           )}
+          {windows && tab === "zapret" && (
+            <ZapretSettings
+              draft={draft}
+              saved={library.settings}
+              onChange={(zapret) => change({ zapret })}
+              task={task}
+              busy={busy}
+            />
+          )}
           {tab === "routing" && (
             <div className="settings-section">
               <label className="setting-row">
-                <SettingLabel>Локальная сеть напрямую</SettingLabel>
+                <SettingLabel hint="Подключаться к устройствам домашней сети без VPN, например к принтеру или роутеру.">Локальная сеть напрямую</SettingLabel>
                 <ToggleSwitch
+                  aria-label="Локальная сеть напрямую"
                   checked={!!advanced.bypass_lan}
                   onChange={(e) => change({ bypass_lan: e.target.checked })}
                 />
@@ -242,7 +329,7 @@ export function SettingsPanel({
                 />
               </label>
               <label className="setting-row">
-                <SettingLabel>Если ни одно правило не совпало</SettingLabel>
+                <SettingLabel hint="Действует, если запрос не подходит ни под одно правило.">Маршрут по умолчанию</SettingLabel>
                 <ServerSelect
                   aria-label="Маршрут по умолчанию"
                   value={advanced.default_route || "proxy"}
@@ -252,7 +339,7 @@ export function SettingsPanel({
                     })
                   }
                 >
-                  <option value="proxy">Через VPN / прокси</option>
+                  <option value="proxy">Выбранный профиль</option>
                   <option value="direct">
                     Напрямую, VPN только по правилам
                   </option>
@@ -263,30 +350,34 @@ export function SettingsPanel({
                 profiles={library.profiles}
                 onChange={(rules) => change({ rules })}
                 heading={
-                  <SettingLabel hint="Первое совпадение определяет маршрут. Правила приложений действуют в режиме VPN устройства. Личные исключения применяются раньше правил подписки и готовых настроек. GeoSite/GeoIP загружаются с MetaCubeX и обновляются раз в сутки во время работы движка.">
-                    Личные исключения
+                  <SettingLabel hint={isAndroid
+                    ? "Первое совпадение определяет маршрут. Личные правила действуют раньше правил подписки. Выбрать приложения для VPN можно на вкладке «Приложения» в разделе «Сервисы»."
+                    : "Первое совпадение определяет маршрут. Правила приложений действуют в режиме VPN устройства. Личные исключения применяются раньше правил подписки и готовых настроек. GeoSite и GeoIP обновляются раз в сутки при работающем движке."}>
+                    Личные правила
                   </SettingLabel>
                 }
-                presets={
+                presets={(apply) =>
                   <ServerSelect
                     aria-label="Региональный шаблон"
                     defaultValue=""
                     onChange={(e) => {
-                      preset(e.target.value);
+                      apply(preset(e.target.value));
                       e.target.value = "";
                     }}
                   >
                     <option disabled hidden value="">
-                      Применить шаблон…
+                      Выбрать шаблон
                     </option>
-                    <option value="all">Всё через VPN</option>
                     <option value="lan">Локальные сети напрямую</option>
                     <option value="ru">
-                      Локальные сети + домены РФ напрямую
+                      Локальная сеть и домены РФ напрямую
                     </option>
                     <option value="cn">
-                      Локальные сети + домены КНР напрямую
+                      Локальная сеть и домены КНР напрямую
                     </option>
+                    {advanced.rules.length > 0 && (
+                      <option value="all">Очистить личные правила</option>
+                    )}
                   </ServerSelect>
                 }
               />
@@ -294,6 +385,7 @@ export function SettingsPanel({
           )}
           {tab === "dns" && (
             <div className="settings-section">
+              <h2 className="settings-title"><Globe size={14} /> Обработка запросов</h2>
               <label className="setting-row">
                 <SettingLabel>Разрешение имён</SettingLabel>
                 <ServerSelect
@@ -302,13 +394,13 @@ export function SettingsPanel({
                 >
                   <option value="engine">Настройки движка</option>
                   <option value="proxy">
-                    Выбранный DNS через VPN / прокси
+                    DNS через профиль
                   </option>
-                  <option value="direct">Выбранный DNS напрямую</option>
+                  <option value="direct">DNS напрямую</option>
                 </ServerSelect>
               </label>
               <label className="setting-row">
-                <SettingLabel hint="IP-адреса через запятую. В режиме выбранного DNS используется первый адрес; Xray получает весь список.">
+                <SettingLabel hint="Введите IP-адреса через запятую. Используется первый адрес, а Xray получает весь список.">
                   DNS-серверы
                 </SettingLabel>
                 <input
@@ -324,8 +416,9 @@ export function SettingsPanel({
                 />
               </label>
               <label className="setting-row">
-                <SettingLabel>IP-версия</SettingLabel>
+                <SettingLabel hint="Приоритет оставляет запасной вариант. Режим «Только» ограничивает ответы выбранной версией IP.">Версия IP</SettingLabel>
                 <ServerSelect
+                  aria-label="Версия IP"
                   value={advanced.dns_strategy}
                   onChange={(e) => change({ dns_strategy: e.target.value })}
                 >
@@ -335,6 +428,7 @@ export function SettingsPanel({
                   <option value="ipv6_only">Только IPv6</option>
                 </ServerSelect>
               </label>
+              <h2 className="settings-title"><Network size={14} /> Серверы и исключения</h2>
             </div>
           )}
           {tab === "dns" && (
@@ -377,8 +471,8 @@ export function SettingsPanel({
           {tab === "hotkeys" && (
             <div className="settings-section">
               <label className="setting-row">
-                <SettingLabel hint="Сочетание работает для выбранного профиля, в том числе вне окна приложения. Пустое поле отключает сочетание.">
-                  Подключить / отключить
+                <SettingLabel hint="Сочетание подключает и отключает выбранный профиль даже вне окна SBP App. Пустое поле отключает сочетание.">
+                  Подключение
                 </SettingLabel>
                 <input
                   aria-label="Клавиши подключения"
@@ -388,7 +482,7 @@ export function SettingsPanel({
                 />
               </label>
               <label className="setting-row">
-                <SettingLabel hint="Работают и вне окна SBP App. Пустое поле отключает сочетание. Ctrl+V: импорт из буфера; Ctrl+S: QR с экрана; Ctrl+I: импорт; Ctrl+F: поиск внутри приложения.">
+                <SettingLabel hint="Открывает SBP App поверх других окон. Оставьте поле пустым, чтобы отключить сочетание.">
                   Показать SBP App
                 </SettingLabel>
                 <input
@@ -442,6 +536,7 @@ export function SettingsPanel({
                   const file = e.target.files?.[0];
                   e.target.value = "";
                   if (file) {
+                    setConfirmRestore(false);
                     setBackup("");
                     setBackupName("");
                     setPreview(null);
@@ -463,23 +558,41 @@ export function SettingsPanel({
               />
               {preview && (
                 <div className="backup-preview">
-                  <p className="backup-filename">{backupName}</p>
+                  <p className="backup-filename"><FileJson size={15} />{backupName}</p>
                   <p>
                     Профили: {preview.profiles}, подписки:{" "}
-                    {preview.subscriptions}. Текущие данные будут заменены.
+                    {preview.subscriptions}
                   </p>
+                  {confirmRestore && (
+                    <p className="backup-warning" role="alert">
+                      <TriangleAlert size={14} /> Копия заменит профили, подписки и настройки на этом устройстве.
+                    </p>
+                  )}
+                  <button
+                    type="button"
+                    className="button secondary"
+                    disabled={busy}
+                    onClick={() => {
+                      setPreview(null);
+                      setConfirmRestore(false);
+                      setBackup("");
+                      setBackupName("");
+                    }}
+                  >
+                    Отмена
+                  </button>
+                  {!confirmRestore ? (
+                    <button className="button secondary" type="button"
+                      disabled={busy} onClick={() => setConfirmRestore(true)}>
+                      <Undo2 size={14} /> Восстановить
+                    </button>
+                  ) : (
                   <button
                     type="button"
                     className="button danger"
                     disabled={busy}
                     onClick={() =>
                       void task(async () => {
-                        if (
-                          !window.confirm(
-                            "Заменить текущие профили и настройки выбранной копией?",
-                          )
-                        )
-                          return;
                         const result = await call<Library>("restore_backup", {
                           text: backup,
                         });
@@ -492,8 +605,9 @@ export function SettingsPanel({
                       })
                     }
                   >
-                    Восстановить
+                    Заменить данные
                   </button>
+                  )}
                 </div>
               )}
             </div>
@@ -542,9 +656,10 @@ export function SettingsPanel({
                   Перезапустить от администратора
                 </button>
               </div>
-              <h2>
-                <SettingLabel hint="Доступ приложений Microsoft Store к локальному прокси. Изменение требует подтверждения Windows.">
-                  UWP Loopback
+              <h2 className="settings-title">
+                <Boxes size={14} />
+                <SettingLabel hint="Разрешите UWP Loopback, чтобы приложения Microsoft Store могли использовать локальный прокси. Windows запросит подтверждение.">
+                  Приложения Microsoft Store
                 </SettingLabel>
               </h2>
 
@@ -552,7 +667,7 @@ export function SettingsPanel({
                 <input
                   type="search"
                   aria-label="Поиск приложений UWP"
-                  placeholder="Найти приложение…"
+                  placeholder="Найти приложение"
                   value={appQuery}
                   onChange={(e) => setAppQuery(e.target.value)}
                 />
@@ -568,7 +683,7 @@ export function SettingsPanel({
                     })
                   }
                 >
-                  <RotateCcw size={14} />
+                  <RefreshCw size={14} />
                   {appsLoaded ? "Обновить список" : "Получить список"}
                 </button>
               </div>
@@ -612,5 +727,209 @@ export function SettingsPanel({
         </form>
       )}
     </section>
+  );
+}
+
+type SearchHit = { tab: string; section: string; label: string; keywords: string; selector?: string };
+
+// Only expose controls available on this platform and in the current draft.
+function searchIndex(tabs: string[][], lan: boolean, windows: boolean): SearchHit[] {
+  type Item = [string, string?, string?] | false;
+  const fields: Record<string, Item[]> = {
+    general: [
+      !isAndroid && ["Локальный прокси вручную", "ручной proxy локальный"],
+      ["Порт SOCKS5 и HTTP", "порт локального прокси 10808 localhost port proxy"],
+      ["Тема", "оформление светлая темная системная цвет"],
+      ["Адрес проверки подключения", "url тест ping пинг задержка соединение"],
+      ["Адрес теста скорости", "url speedtest проверка скорости"],
+      ["Таймаут теста скорости, с", "timeout время ожидания"],
+      ["Объём теста скорости, МиБ", "лимит размер трафик"],
+    ],
+    proxy: [
+      ["Прокси для локальной сети", "lan"],
+      lan && ["Порт LAN-прокси", "port"],
+      lan && ["Логин LAN-прокси", "имя пользователя"],
+      lan && ["Пароль LAN-прокси", "password"],
+      ["Исключения системного прокси", "напрямую домены bypass"],
+      windows && ["Добавить из Windows", "импорт исключений", ".proxy-import button"],
+      ["Локальные имена напрямую", "local localhost"],
+    ],
+    tun: [
+      ["MTU", "размер пакета"],
+      ["Сетевой стек", "stack gvisor mixed system"],
+      ["Автоматические маршруты", "auto route"],
+      ["Строгая маршрутизация", "strict route"],
+      ["IPv6 в TUN"],
+    ],
+    engine: [
+      ["Определять домены из трафика", "sniffing сайты"],
+      ["Уровень журнала", "логи логирование debug отладка log"],
+      ["Отпечаток TLS", "fingerprint браузер"],
+    ],
+    routing: [
+      ["Локальная сеть напрямую", "lan устройства"],
+      ["Блокировать рекламу", "реклама блокировка ads"],
+      ["Маршрут по умолчанию", "напрямую профиль"],
+      ["Личные правила", "маршрутизация приложения исключения домены geosite geoip", ".routing-tools input"],
+      ["Региональный шаблон", "правила регион", ".routing-tools .ui-select-trigger"],
+    ],
+    dns: [
+      ["Разрешение имён", "режим профиль напрямую"],
+      ["DNS-серверы", "список адреса"],
+      ["Версия IP", "ipv4 ipv6 приоритет"],
+      ["DNS для VPN и прокси", "remote doh dot https"],
+      ["DNS для прямых подключений", "direct"],
+      ["Начальный DNS", "bootstrap"],
+      ["Отключить DNS-кэш", "кеш cache"],
+      ["Блокировать HTTPS и SVCB в DNS", "ech"],
+      ["Локальные имена DNS", "hosts домены"],
+    ],
+    templates: [["Шаблон Xray", "json"], ["Шаблон sing-box", "singbox json"]],
+    hotkeys: [["Подключение", "горячие клавиши vpn отключить"], ["Показать SBP App", "горячие клавиши окно"]],
+    backup: [["Создать резервную копию", "backup экспорт сохранить"], ["Выбрать копию для восстановления", "импорт восстановить backup"]],
+    system: [
+      ["Сбросить статистику", "счетчики трафик"],
+      ["Папка данных", "файлы"],
+      ["Перезапустить от администратора", "права admin"],
+      ["Приложения Microsoft Store", "uwp loopback", ".uwp-tools input"],
+    ],
+    updates: [
+      ["Проверить обновления", "версия github", ".update-actions button"],
+      ["Проверять автоматически", "автообновление"],
+      ["Загружать автоматически", "автообновление скачать"],
+      !isAndroid && ["Устанавливать при выходе", "автообновление"],
+    ],
+    zapret: [
+      ["Состояние", "запрет запустить остановить"],
+      ["Версия", "обновление"],
+      ["Автообновление Zapret", "запрет"],
+      ["Сервисы", "discord дискорд youtube ютуб"],
+      ["Включать VPN при сбое", "резерв"],
+      ["Стратегия", "запрет"],
+      ["Правила", "папка"],
+    ],
+  };
+  return tabs.flatMap(([tab, section]) =>
+    fields[tab].flatMap(item => {
+      if (!item) return [];
+      const [label, keywords = "", selector] = item;
+      return [{ tab, section, label, keywords, selector }];
+    }),
+  );
+}
+
+function focusSetting(page: HTMLElement, hit: SearchHit) {
+  const label = Array.from(page.querySelectorAll<HTMLElement>(".setting-label, button.button"))
+    .find(el => el.textContent?.trim() === hit.label);
+  const row = label?.closest<HTMLElement>(".setting-row, label") || label;
+  const control = hit.selector ? page.querySelector<HTMLElement>(hit.selector)
+    : row?.matches("button") ? row
+    : row?.querySelector<HTMLElement>("input, textarea, .ui-select-trigger, button.button");
+  const target = control && !control.matches(":disabled") ? control
+    : row || control?.closest<HTMLElement>(".setting-row, .toolbar");
+  if (!target) return;
+  const highlight = target.closest<HTMLElement>(".setting-row, label") || target;
+  const temporaryFocus = target.tabIndex < 0 && !target.hasAttribute("tabindex");
+  if (temporaryFocus) target.tabIndex = -1;
+  highlight.classList.add("found-setting");
+  target.addEventListener("blur", () => {
+    highlight.classList.remove("found-setting");
+    if (temporaryFocus) target.removeAttribute("tabindex");
+  }, { once: true });
+  target.focus({ preventScroll: true });
+  highlight.scrollIntoView({ block: "center", behavior: "instant" });
+}
+
+function terms(source: string) {
+  return source.toLowerCase().replace(/ё/g, "е").split(/[^а-яa-z0-9]+/).filter(Boolean);
+}
+
+function SettingsSearch({ tabs, lan, windows, choose, close }: {
+  tabs: string[][];
+  lan: boolean;
+  windows: boolean;
+  choose: (hit: SearchHit) => void;
+  close: (restore: boolean) => void;
+}) {
+  const box = useRef<HTMLDivElement>(null);
+  const [query, setQuery] = useState("");
+  const [index, setIndex] = useState(0);
+  const words = terms(query);
+  const results = searchIndex(tabs, lan, windows).flatMap(hit => {
+    const title = terms(hit.label);
+    const tokens = [...title, ...terms(hit.keywords), ...terms(hit.section), hit.tab];
+    if ((!words.length && query.trim()) ||
+        !words.every(word => tokens.some(token => token.startsWith(word)))) return [];
+    const score = words.reduce((sum, word) => sum +
+      (title.includes(word) ? 2 : title.some(token => token.startsWith(word)) ? 1 : 0), 0);
+    return [{ hit, score }];
+  }).sort((a, b) => b.score - a.score);
+  const active = Math.min(index, results.length - 1);
+  useLayoutEffect(() => {
+    const outside = (event: PointerEvent) => {
+      if (!(event.target instanceof Element) || event.target.closest(".settings-find-trigger") ||
+          box.current?.contains(event.target)) return;
+      close(false);
+    };
+    document.addEventListener("pointerdown", outside);
+    return () => document.removeEventListener("pointerdown", outside);
+  }, [close]);
+  useLayoutEffect(() => {
+    box.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
+  }, [active, query]);
+  return (
+    <div className="settings-find" ref={box}
+      onBlur={event => {
+        if (!event.currentTarget.contains(event.relatedTarget) &&
+            !(event.relatedTarget as Element | null)?.closest(".settings-find-trigger")) close(false);
+      }}
+      onKeyDown={event => {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          event.stopPropagation();
+          close(true);
+        }
+      }}
+    >
+      <div className="settings-find-bar">
+        <Search size={15} aria-hidden="true" />
+        <input
+          autoFocus
+          role="combobox"
+          aria-label="Поиск по настройкам"
+          aria-controls="settings-results"
+          aria-autocomplete="list"
+          aria-expanded="true"
+          aria-activedescendant={active >= 0 ? "setting-" + active : undefined}
+          placeholder="Найти параметр"
+          value={query}
+          onChange={e => { setQuery(e.target.value); setIndex(0); }}
+          onKeyDown={event => {
+            if (event.nativeEvent.isComposing) return;
+            if (event.key === "Enter" && active >= 0) {
+              event.preventDefault();
+              choose(results[active].hit);
+            }
+            if ((event.key === "ArrowDown" || event.key === "ArrowUp") && results.length) {
+              event.preventDefault();
+              setIndex((active + (event.key === "ArrowDown" ? 1 : -1) + results.length) % results.length);
+            }
+          }}
+        />
+        <button type="button" aria-label="Закрыть поиск" className="icon-button" onClick={() => close(true)}>
+          <X size={15} />
+        </button>
+      </div>
+      <div id="settings-results" role="listbox" aria-label="Результаты поиска" onMouseDown={event => event.preventDefault()}>
+        {results.map(({ hit }, i) => (
+          <div role="option" id={"setting-" + i} key={hit.tab + hit.label}
+            aria-selected={active === i} onClick={() => choose(hit)}>
+            <span>{hit.label}</span>
+            <small>{hit.section}</small>
+          </div>
+        ))}
+      </div>
+      {!results.length && <p role="status">Ничего не найдено</p>}
+    </div>
   );
 }

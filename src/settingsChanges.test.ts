@@ -10,6 +10,26 @@ const saved = {
   dns: ["1.1.1.1"],
 } as Settings;
 describe("settings change detection", () => {
+  it("keeps Zapret off for older settings and tracks each service independently", () => {
+    const withZapret = (discord: boolean, youtube: boolean, strategy = "ALT12") => ({
+      ...saved,
+      advanced: { ...defaultAdvanced, zapret: { discord, youtube, strategy } },
+    });
+    expect(settingsChanged(withZapret(false, false), saved)).toBe(false);
+    expect(settingsChanged(withZapret(false, false, "ALT1"), saved)).toBe(true);
+    expect(connectionSettingsChanged(withZapret(false, false, "ALT1"), saved)).toBe(false);
+    for (const draft of [withZapret(true, false), withZapret(false, true)]) {
+      expect(settingsChanged(draft, saved)).toBe(true);
+      expect(connectionSettingsChanged(draft, saved)).toBe(true);
+      expect(settingsChanged(draft, structuredClone(draft))).toBe(false);
+    }
+    const merged = mergeSettingsDraft(
+      withZapret(true, false),
+      withZapret(false, false),
+      withZapret(false, true),
+    );
+    expect(merged.advanced?.zapret).toEqual({ discord: true, youtube: true, strategy: "ALT12" });
+  });
   it("ignores the removed fallback preference from legacy settings", () => {
     const updated = { ...saved, auto_switch: false };
     expect(settingsChanged(updated, saved)).toBe(false);

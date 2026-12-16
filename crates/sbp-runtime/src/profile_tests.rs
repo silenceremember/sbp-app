@@ -11,7 +11,8 @@ pub struct TestResult {
     pub tested_at: i64,
 }
 impl Runtime {
-    /// Disposable engines: never touches the current session, TUN or OS proxy.
+    /// Reuse the active transport for probes. A second instance could take over
+    /// the device's WireGuard session or join the same conference twice.
     pub async fn test_profile(
         &self,
         profile: &Profile,
@@ -49,36 +50,65 @@ impl Runtime {
                 .map_err(|_| "tcp_test_failed")?;
                 result.latency_ms = Some(now.elapsed().as_millis() as u64);
             } else if kind == "delay" || kind == "speed" {
-                let mut isolated = settings.clone();
-                isolated.connection_mode = "proxy".into();
-                isolated.auto_switch = false;
-                isolated.system_proxy = false;
-                // Measure the selected transport, regardless of a direct/bypass UI route.
-                isolated.advanced.routing_mode = "global".into();
-                isolated.advanced.rules.clear();
-                isolated.advanced.dns_mode = "engine".into();
-                let root = self.root.read().await.clone();
+                let peers = awg_identity::session(std::slice::from_ref(profile), &[])?;
+                let session = self.operation.lock().await;
+                let requested = session_profiles(std::iter::once(profile));
+                let active = match session.as_ref() {
+                    Some(s) if !s.profile_ids.is_disjoint(&requested)
+                        || !s.awg_peers.is_disjoint(&peers) => {
+                        let backend = s.endpoint.borrow();
+                        let (_, endpoint) = backend
+                            .as_ref()
+                            .and_then(|b| b.probe.as_ref())
+                            .filter(|(id, _)| id == &profile.id)
+                            .ok_or("profile_test_in_use")?;
+                        Some(endpoint.clone())
+                    }
+                    _ => None,
+                };
                 #[cfg(windows)]
-                let bootstrap = self
-                    .operation
-                    .lock()
-                    .await
+                let bootstrap = session
                     .as_ref()
                     .and_then(|s| s.vpn.as_ref())
                     .and_then(|c| c.bootstrap.clone());
                 #[cfg(not(windows))]
                 let bootstrap = None;
-                let context = EngineContext { root, bootstrap };
-                let mut engine =
-                    start_routed(&context, profile, &isolated, &Default::default()).await?;
-                result.latency_ms = Some(wait_healthy(&mut engine, &settings.test_url).await?);
+                drop(session);
+                let (endpoint, _engine) = if let Some(endpoint) = active {
+                    let probe = check_connection(&endpoint, &settings.test_url, false)
+                        .await
+                        .map_err(|_| "profile_test_no_response")?;
+                    result.latency_ms = Some(probe.ms);
+                    (endpoint, None)
+                } else {
+                    let mut isolated = settings.clone();
+                    isolated.connection_mode = "proxy".into();
+                    isolated.auto_switch = false;
+                    isolated.system_proxy = false;
+                    isolated.advanced.routing_mode = "global".into();
+                    isolated.advanced.rules.clear();
+                    isolated.advanced.dns_mode = "engine".into();
+                    let root = self.root.read().await.clone();
+                    let context = EngineContext { root, bootstrap };
+                    let mut engine =
+                        start_routed(&context, profile, &isolated, &Default::default()).await?;
+                    let latency = wait_healthy(&mut engine, &settings.test_url).await;
+                    if let Err(error) = latency
+                        && profile.engine == Engine::AmneziaWg
+                    {
+                        let metrics = engine.metrics.read().await;
+                        return Err(awg_startup_failure(error, &metrics));
+                    }
+                    result.latency_ms = Some(latency?);
+                    (engine.endpoint.clone(), Some(engine))
+                };
                 if kind == "speed" {
                     let proxy = reqwest::Proxy::all(format!(
                         "socks5h://127.0.0.1:{}",
-                        engine.endpoint.port
+                        endpoint.port
                     ))
                     .map_err(|_| "proxy_invalid")?
-                    .basic_auth(&engine.endpoint.username, &engine.endpoint.password);
+                    .basic_auth(&endpoint.username, &endpoint.password);
                     let client = reqwest::Client::builder()
                         .no_proxy()
                         .proxy(proxy)
