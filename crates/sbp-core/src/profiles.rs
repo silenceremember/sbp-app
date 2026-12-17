@@ -8,7 +8,6 @@ use uuid::Uuid;
 mod premium;
 pub use premium::{
     PremiumCountry, PremiumKey, premium_awg_config, premium_key, premium_key_expiry,
-    premium_native_config,
 };
 
 const MAX_IMPORT: usize = 8 * 1024 * 1024;

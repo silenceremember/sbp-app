@@ -186,7 +186,6 @@ func TestPremiumActions(t *testing.T) {
 		{"account", "v1/account_info", `{"active_device_count":1,"max_device_count":2}`},
 		{"config", "v1/config", `{"http_status":200,"config":"vpn://synthetic"}`},
 		{"config", "v1/config", `{"http_status":200,"config":"vpn://synthetic"}`},
-		{"native_config", "v1/native_config", `{"http_status":200,"config":"[Interface]\nPrivateKey = $WIREGUARD_CLIENT_PRIVATE_KEY\n[Peer]"}`},
 		{"revoke", "v1/revoke_config", `{"http_status":200}`},
 		{"revoke_native_config", "v1/revoke_native_config", `{}`},
 	} {
@@ -220,7 +219,7 @@ func TestPremiumActions(t *testing.T) {
 			case "account":
 				expected["cli_version"] = testVersion
 				expected["subscription_status"] = "active"
-			case "config", "native_config":
+			case "config":
 				private, err := base64.StdEncoding.DecodeString(result.PrivateKey)
 				if err != nil || len(private) != 32 || private[0]&7 != 0 || private[31]&192 != 64 || result.PrivateKey == previousKey {
 					t.Fatal("device key is absent, invalid or reused")
@@ -233,9 +232,7 @@ func TestPremiumActions(t *testing.T) {
 				expected["public_key"] = base64.StdEncoding.EncodeToString(device.PublicKey().Bytes())
 				expected["server_country_code"] = "NL-2"
 				expected["service_protocol"] = "awg"
-				if test.action == "config" {
-					expected["is_connect_event"] = true
-				}
+				expected["is_connect_event"] = true
 			case "revoke":
 				expected["installation_uuid"] = testTarget
 				expected["server_country_code"] = "NL-2"
@@ -243,7 +240,7 @@ func TestPremiumActions(t *testing.T) {
 				expected["server_country_code"] = "NL-2"
 				expected["service_protocol"] = "awg"
 			}
-			if test.action != "config" && test.action != "native_config" && result.PrivateKey != "" {
+			if test.action != "config" && result.PrivateKey != "" {
 				t.Fatal("unexpected private key")
 			}
 			if testJSON(t, sent) != testJSON(t, expected) {
@@ -253,16 +250,16 @@ func TestPremiumActions(t *testing.T) {
 	}
 }
 
-func TestPremiumNativeAndRevocationResponses(t *testing.T) {
+func TestPremiumConfigAndRevocationResponses(t *testing.T) {
 	key, public := testRSA(t)
 	for _, test := range []struct {
 		action     string
 		status     int
 		body, code string
 	}{
-		{"native_config", 200, `{"config":"vpn://synthetic"}`, "premium_response"},
-		{"native_config", 200, `{"http_status":409}`, "premium_limit"},
-		{"native_config", 200, `{"http_status":404}`, "premium_not_found"},
+		{"config", 200, `{"config":""}`, "premium_response"},
+		{"config", 200, `{"http_status":409}`, "premium_limit"},
+		{"config", 200, `{"http_status":404}`, "premium_not_found"},
 		{"revoke", 200, `{"http_status":404}`, ""},
 		{"revoke_native_config", 200, `{"http_status":404}`, ""},
 		{"revoke_native_config", 404, `{"http_status":404}`, ""},
@@ -329,7 +326,9 @@ func TestPremiumRejectsInvalidInputBeforeNetwork(t *testing.T) {
 		req[name] = value
 		assertFailure(testJSON(t, req), "premium_input")
 	}
-	for _, action := range []string{"config", "revoke", "native_config", "revoke_native_config"} {
+	// Obsolete .conf issuance must never reach the provider or reserve a slot.
+	assertFailure(testJSON(t, testRequest(public, "native_config")), "premium_input")
+	for _, action := range []string{"config", "revoke", "revoke_native_config"} {
 		req := testRequest(public, action)
 		req["subscription_status"] = "active"
 		assertFailure(testJSON(t, req), "premium_input")
@@ -337,11 +336,9 @@ func TestPremiumRejectsInvalidInputBeforeNetwork(t *testing.T) {
 		delete(req, "server_country_code")
 		assertFailure(testJSON(t, req), "premium_input")
 	}
-	for _, action := range []string{"native_config", "revoke_native_config"} {
-		req := testRequest(public, action)
-		req["target_uuid"] = testTarget
-		assertFailure(testJSON(t, req), "premium_input")
-	}
+	badFileRevoke := testRequest(public, "revoke_native_config")
+	badFileRevoke["target_uuid"] = testTarget
+	assertFailure(testJSON(t, badFileRevoke), "premium_input")
 	badHint := testRequest(public, "account")
 	badHint["subscription_status"] = "invalid"
 	assertFailure(testJSON(t, badHint), "premium_input")

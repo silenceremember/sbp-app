@@ -173,7 +173,7 @@ func readPremiumInput(in io.Reader) (premiumInput, bool) {
 			return req, false
 		}
 		fallthrough
-	case "config", "native_config", "revoke_native_config":
+	case "config", "revoke_native_config":
 		return req, premiumLocation.MatchString(req.Location)
 	default:
 		return req, false
@@ -209,15 +209,9 @@ func premiumRequest(in io.Reader, transport http.RoundTripper) premiumReply {
 		endpoint = "v1/account_info"
 		payload["cli_version"] = req.Version
 		payload["subscription_status"] = req.SubscriptionStatus
-	case "config", "native_config":
-		if req.Action == "native_config" {
-			// A file consumes a country slot. Only issue on explicit export,
-			// never on account refresh or when connecting this installation.
-			endpoint = "v1/native_config"
-		} else {
-			endpoint = "v1/config"
-			payload["is_connect_event"] = true
-		}
+	case "config":
+		endpoint = "v1/config"
+		payload["is_connect_event"] = true
 		if _, err := rand.Read(private[:]); err != nil {
 			return premiumReply{Error: "premium_rejected"}
 		}
@@ -307,7 +301,7 @@ func premiumRequest(in io.Reader, transport http.RoundTripper) premiumReply {
 		return premiumReply{Data: summary}
 	}
 	reply := premiumReply{Data: res.Body}
-	if req.Action == "config" || req.Action == "native_config" {
+	if req.Action == "config" {
 		reply.PrivateKey = base64.StdEncoding.EncodeToString(private[:])
 	}
 	return reply
@@ -411,14 +405,9 @@ func premiumFailure(action string, status int, body []byte) string {
 			(countries == nil && devices == nil && doc["active_device_count"] == nil && doc["max_device_count"] == nil) {
 			return "premium_response"
 		}
-	case "config", "native_config":
+	case "config":
 		var config string
 		if json.Unmarshal(doc["config"], &config) != nil || strings.TrimSpace(config) == "" {
-			return "premium_response"
-		}
-		// native_config returns an INI template. The host supplies the
-		// generated private key, sanitizes the INI and validates the peer.
-		if action == "native_config" && !strings.Contains(config, "$WIREGUARD_CLIENT_PRIVATE_KEY") {
 			return "premium_response"
 		}
 	}

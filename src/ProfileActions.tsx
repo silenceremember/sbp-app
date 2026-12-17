@@ -12,7 +12,7 @@ import {
   ArrowUpDown, CheckCheck, CircleCheck, ClipboardPaste, Copy, CopyCheck,
   Download, FileJson, Files, FileText, FileUp, FolderInput, Gauge, GitFork, Link2, ListFilter,
   ListChecks, Network, Pencil, Plus, RefreshCw, ScanQrCode, Settings2, Square, Timer,
-  PanelTopClose, PanelTopOpen, ExternalLink, FileKey, MonitorSmartphone, Power, KeyRound,
+  PanelTopClose, PanelTopOpen, ExternalLink, Share2, MonitorSmartphone, Power, KeyRound,
   Trash2, X, type LucideIcon,
 } from "lucide-react";
 import { customProfiles } from "./ConfigurationMenu";
@@ -459,12 +459,6 @@ export function ProfileActions(p: Props) {
                 {item("Выбрать активным", "select", "Enter")}
                 {!pendingLocation(single.id) && item("Реальная задержка", "delay", "Ctrl R")}
                 <hr />
-                {account.status.native && !country.has_file && (
-                  <button role="menuitem" disabled={disabled}
-                    onClick={() => account.open({ country })}>
-                    <FileKey size={14} />Для другого устройства
-                  </button>
-                )}
               </>}
               {mixed ? (
                 <button role="menuitem" onClick={() => selectProfiles([])}>
@@ -474,6 +468,9 @@ export function ProfileActions(p: Props) {
                 <button role="menuitem" disabled={disabled} onClick={() => account.open("devices")}>
                   <MonitorSmartphone size={14} />Устройства
                   {account.status.limit != null && <kbd>{account.status.active ?? account.status.devices.length} из {account.status.limit}</kbd>}
+                </button>
+                <button role="menuitem" disabled={disabled} onClick={() => account.open("share")}>
+                  <Share2 size={14} />Поделиться подпиской
                 </button>
                 <button role="menuitem" disabled={disabled} onClick={() => { close(); account.refresh(); }}>
                   <RefreshCw size={14} />Обновить подписку

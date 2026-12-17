@@ -261,13 +261,6 @@ pub fn premium_awg_config(encoded: &str, private_key: &str) -> Result<String, &'
     )
 }
 
-/// v1/native_config returns a device INI directly, not a Gateway envelope.
-/// Strip owner comments before inserting the locally generated device key.
-/// Pass the result through premium_device_config before use or export.
-pub fn premium_native_config(ini: &str, private_key: &str) -> Result<String, &'static str> {
-    device_template(ini, private_key, "", None, None)
-}
-
 fn device_template(
     ini: &str,
     private_key: &str,
@@ -346,8 +339,8 @@ fn device_template(
 #[cfg(test)]
 mod tests {
     use super::{
-        BAD_CONFIG, MAX_INI, PRIVATE, premium_awg_config, premium_key, premium_key_expiry,
-        premium_native_config,
+        BAD_CONFIG, MAX_INI, PRIVATE, device_template, premium_awg_config, premium_key,
+        premium_key_expiry,
     };
     use base64::{
         Engine as _,
@@ -411,9 +404,10 @@ mod tests {
     }
 
     #[test]
-    fn native_config_is_a_raw_device_template_without_account_comments() {
+    fn device_template_strips_account_comments() {
         let private = STANDARD.encode([3u8; 32]);
-        let clean = premium_native_config(&native_template(), &private).unwrap();
+        let clean =
+            device_template(&native_template(), &private, "synthetic-owner", None, None).unwrap();
         assert_eq!(
             clean,
             format!(
@@ -431,7 +425,7 @@ mod tests {
     }
 
     #[test]
-    fn native_config_rejects_non_ini_and_misplaced_or_repeated_placeholders() {
+    fn device_template_rejects_non_ini_and_misplaced_or_repeated_placeholders() {
         let private = STANDARD.encode([3u8; 32]);
         let ini = native_template();
         for invalid in [
@@ -447,12 +441,12 @@ mod tests {
             format!("{ini}#{}", "x".repeat(MAX_INI)),
         ] {
             assert_eq!(
-                premium_native_config(&invalid, &private).err(),
+                device_template(&invalid, &private, "synthetic-owner", None, None).err(),
                 Some(BAD_CONFIG)
             );
         }
         assert_eq!(
-            premium_native_config(&ini, "invalid").err(),
+            device_template(&ini, "invalid", "synthetic-owner", None, None).err(),
             Some(BAD_CONFIG)
         );
     }

@@ -1,7 +1,8 @@
 import { Channel } from "@tauri-apps/api/core";
 import {
-  CircleAlert, CircleCheck, Download, ExternalLink, FileKey, KeyRound, Laptop,
-  LoaderCircle, MonitorSmartphone, RefreshCw, Unplug, X,
+  ChevronLeft, ChevronRight, CircleAlert, CircleCheck, Copy, Download, ExternalLink, EyeOff,
+  FileKey, KeyRound, Laptop, LoaderCircle, MonitorSmartphone, QrCode, RefreshCw, Share2,
+  ShieldAlert, Unplug, X,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { call, errorText, type Library } from "./api";
@@ -10,7 +11,7 @@ import "./premium.css";
 
 type Preview = { id: string; server: string; port: number };
 type DownloadResult = { Ok: Preview } | { Err: string };
-export type PremiumCountry = { code: string; name: string; protocols: string[]; has_file: boolean };
+export type PremiumCountry = { code: string; name: string; protocols: string[] };
 type Device = { id: string; name: string; location: string; last_seen: string; current: boolean; file: boolean };
 export type PremiumStatus = {
   saved: boolean;
@@ -24,19 +25,14 @@ export type PremiumStatus = {
   profile_id?: string;
   country?: string;
 };
-export type PremiumAction = "devices" | "forget" | "dashboard" | { country: PremiumCountry };
-type Confirmation = "forget" | "discard" | { country: PremiumCountry } | { device: Device };
+export type PremiumAction = "devices" | "forget" | "dashboard" | "share";
+type Confirmation = "forget" | "discard" | { device: Device };
+type ShareFormat = "copy" | "qr" | "file";
+type ShareResult = { done: boolean; frames: string[] };
+const qrLifetimeSeconds = 90;
 
 function occupied(status: PremiumStatus) {
   return status.active ?? status.devices.length;
-}
-
-function grantIssue(status: PremiumStatus, code: string) {
-  if (!status.native) return status.issue || "premium_changed";
-  const country = status.countries.find(item => item.code === code);
-  if (!country) return "premium_location";
-  if (country.has_file) return "premium_file_exists";
-  return status.limit != null && occupied(status) >= status.limit ? "premium_limit" : "";
 }
 
 // Only local translations are safe to display, including for errors on the download channel.
@@ -105,26 +101,88 @@ function Devices({ status, busy, confirm }: {
   </>;
 }
 
-function confirmationDetails(action: Confirmation, status: PremiumStatus) {
+function ShareSubscription({ busy, run, notify }: {
+  busy: boolean;
+  run: (work: () => Promise<void>) => Promise<void>;
+  notify: (message: string) => void;
+}) {
+  const [frames, setFrames] = useState<string[]>([]);
+  const [index, setIndex] = useState(0);
+  const visible = frames.length > 0;
+
+  useEffect(() => {
+    if (!visible) return;
+    const hide = () => setFrames([]);
+    const onVisibilityChange = () => { if (document.hidden) hide(); };
+    const timer = window.setTimeout(hide, qrLifetimeSeconds * 1000);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, [visible]);
+
+  const share = (format: ShareFormat) => void run(async () => {
+    const result = await call<ShareResult>("premium_share", { format });
+    if (!result.done) return;
+    if (format !== "qr") {
+      notify(format === "copy" ? "Ключ скопирован." : "Файл сохранён.");
+      return;
+    }
+    if (!result.frames.length || !result.frames.every(frame => frame.startsWith("data:image/png;base64,"))) {
+      throw new Error("premium_share_failed");
+    }
+    if (document.hidden) return;
+    setIndex(0);
+    setFrames(result.frames);
+  });
+
+  return <>
+    <p className="premium-share-warning">
+      <ShieldAlert size={16} aria-hidden="true" />
+      <span><strong>Ключ даёт полный доступ к подписке.</strong> Получатель сможет управлять всеми устройствами и передавать ключ дальше.</span>
+    </p>
+    {visible ? (
+      <div className="premium-qr">
+        <img src={frames[index]} alt="QR-код подписки" draggable={false} />
+        {frames.length > 1 && <div className="premium-qr-controls">
+          <button type="button" className="button" aria-label="Предыдущая часть" disabled={!index}
+            onClick={() => setIndex(index - 1)}><ChevronLeft size={15} /></button>
+          <span aria-live="polite">Часть {index + 1} из {frames.length}</span>
+          <button type="button" className="button" aria-label="Следующая часть" disabled={index === frames.length - 1}
+            onClick={() => setIndex(index + 1)}><ChevronRight size={15} /></button>
+        </div>}
+        <p>Код скроется через {qrLifetimeSeconds} секунд.</p>
+        <button type="button" className="button" onClick={() => setFrames([])}>
+          <EyeOff size={14} />Скрыть QR-код
+        </button>
+      </div>
+    ) : (
+      <div className="premium-actions">
+        <button type="button" className="button" disabled={busy} onClick={() => share("copy")}>
+          <Copy size={14} />Скопировать ключ
+        </button>
+        <button type="button" className="button" disabled={busy} onClick={() => share("qr")}>
+          <QrCode size={14} />Показать QR-код
+        </button>
+        <button type="button" className="button" disabled={busy} onClick={() => share("file")}>
+          <Download size={14} />Сохранить .vpn
+        </button>
+      </div>
+    )}
+  </>;
+}
+
+function confirmationDetails(action: Confirmation) {
   if (action === "forget") return {
     title: "Забыть ключ на этом ПК?",
     body: <p>SBP удалит ключ и список стран. Если вы уже подключались, последний профиль останется в списке как обычный. Подписка и устройства останутся активными.</p>,
     button: "Удалить ключ",
   };
   if (action === "discard") return {
-    title: "Закрыть без сохранения?",
+    title: "Закрыть без добавления профиля?",
     body: <p>Файл продолжит занимать место в подписке. Повторно скачать его нельзя. Для замены отзовите файл в разделе «Устройства».</p>,
-    button: "Закрыть без сохранения",
-  };
-  if ("country" in action) return {
-    title: "Файл для другого устройства",
-    body: <>
-      <strong>{action.country.name}</strong>
-      <p>Файл AmneziaWG займёт одно место в подписке.
-        {status.limit != null && ` Сейчас занято ${occupied(status)} из ${status.limit}.`}</p>
-      <p>Сохраните файл сразу после выпуска. Закрытие окна не освободит место.</p>
-    </>,
-    button: "Выпустить файл",
+    button: "Закрыть без добавления",
   };
   const { device } = action;
   return {
@@ -148,9 +206,7 @@ export function PremiumActionDialog({ action, status, setStatus, close, accept }
   accept: (library: Library) => void;
 }) {
   const [profile, setProfile] = useState<Preview | null>(null);
-  const [confirmation, setConfirmation] = useState<Confirmation | null>(
-    action === "forget" || typeof action === "object" ? action : null,
-  );
+  const [confirmation, setConfirmation] = useState<Confirmation | null>(action === "forget" ? action : null);
   const [issue, setIssue] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(action === "devices" || action === "dashboard");
@@ -166,10 +222,9 @@ export function PremiumActionDialog({ action, status, setStatus, close, accept }
     try {
       await work();
     } catch (e) {
-      // The server can reject an outdated device list or a file already
-      // issued on another computer. Read its new state without retrying.
+      // Refresh an outdated device list without retrying the original action.
       const code = e instanceof Error ? e.message : String(e);
-      if (["premium_changed", "premium_file_exists", "premium_limit"].includes(code)) {
+      if (action === "devices" && code === "premium_changed") {
         await call<PremiumStatus>("premium_status").then(setStatus).catch(() => undefined);
       }
       setIssue(problem(e));
@@ -229,15 +284,6 @@ export function PremiumActionDialog({ action, status, setStatus, close, accept }
       setProfile(null);
       setConfirmation(null);
       await finish();
-    } else if ("country" in confirmation) {
-      const { country } = confirmation;
-      const preview = await call<Preview>("premium_issue_file", { code: country.code });
-      setProfile(preview);
-      setConfirmation(null);
-      // A stale device list or failed refresh must never result in a second issue request.
-      setStatus({ ...status, countries: status.countries.map(item =>
-        item.code === country.code ? { ...item, has_file: true } : item) });
-      setStatus(await call<PremiumStatus>("premium_status"));
     } else {
       const { device } = confirmation;
       setConfirmation(null);
@@ -248,15 +294,13 @@ export function PremiumActionDialog({ action, status, setStatus, close, accept }
     }
   });
 
-  const details = confirmation && confirmationDetails(confirmation, status);
+  const details = confirmation && confirmationDetails(confirmation);
   const showDevices = action === "devices" && !details;
-  const unavailable = confirmation && typeof confirmation === "object" && "country" in confirmation
-    ? grantIssue(status, confirmation.country.code) : "";
-  const statusIssue = showDevices ? status.issue : unavailable;
-  const Icon = action === "forget" ? KeyRound : action === "devices" ? MonitorSmartphone :
+  const statusIssue = showDevices ? status.issue : "";
+  const Icon = action === "share" ? Share2 : action === "forget" ? KeyRound : action === "devices" ? MonitorSmartphone :
     action === "dashboard" && !profile ? ExternalLink : FileKey;
   const title = details?.title ?? (profile ? "Профиль AmneziaWG" :
-    showDevices ? "Устройства" : "Кабинет Amnezia");
+    action === "share" ? "Поделиться подпиской" : showDevices ? "Устройства" : "Кабинет Amnezia");
   return (
     <div className="modal-backdrop" onMouseDown={(e) => {
       if (e.target === e.currentTarget && !profile) cancel();
@@ -276,26 +320,17 @@ export function PremiumActionDialog({ action, status, setStatus, close, accept }
           {details.body}
           <div className="premium-actions">
             <button type="button" className="button" autoFocus disabled={busy} onClick={cancel}>Отмена</button>
-            <button type="button" className={typeof action === "object" && !profile
-              ? "button primary" : "button danger"} disabled={busy || !!unavailable} onClick={apply}>
+            <button type="button" className="button danger" disabled={busy} onClick={apply}>
               {details.button}
             </button>
           </div>
         </> : profile ? <>
           <div className="premium-summary">
-            {typeof action === "object" && <strong>{action.country.name}</strong>}
             <span>{profile.server}:{profile.port}</span>
           </div>
-          <p>Сохраните профиль сейчас. Повторно скачать его нельзя. Ключ подписки в файл не попадёт.</p>
+          <p>Добавьте профиль на этот ПК сейчас. Повторно скачать его нельзя.</p>
           <div className="premium-actions">
             <button type="button" className="button primary" disabled={busy}
-              onClick={() => void run(async () => {
-                if (await call<boolean>("save_premium_profile", { id: profile.id })) {
-                  setProfile(null);
-                  await finish();
-                }
-              })}><Download size={15} />Сохранить для другого устройства</button>
-            <button type="button" className="button" disabled={busy}
               onClick={() => void run(async () => {
                 accept(await call<Library>("import_premium_profile", { id: profile.id }));
                 setProfile(null);
@@ -303,10 +338,12 @@ export function PremiumActionDialog({ action, status, setStatus, close, accept }
               })}><Laptop size={15} />Добавить на этот ПК</button>
             <button type="button" className="button" disabled={busy} onClick={cancel}>Отмена</button>
           </div>
-        </> : showDevices ? (
+        </> : action === "share" ? (
+          <ShareSubscription busy={busy} run={run} notify={setNotice} />
+        ) : showDevices ? (
           <Devices status={status} busy={busy} confirm={confirm} />
         ) : action === "dashboard" && <>
-          <p>Выберите страну в кабинете и скачайте файл AmneziaWG. SBP предложит сохранить его или добавить на этот ПК.</p>
+          <p>Выберите страну в кабинете и скачайте файл AmneziaWG. SBP предложит добавить профиль на этот ПК.</p>
           <button type="button" className="button" disabled={busy} onClick={open}>
             <ExternalLink size={15} />Открыть кабинет
           </button>

@@ -7,7 +7,7 @@ use sbp_runtime::subscriptions::bundle::premium_device_config;
 use serde::Serialize;
 use std::{
     fs::File,
-    io::{Read, Write},
+    io::Read,
     path::{Path, PathBuf},
     sync::Mutex,
 };
@@ -25,7 +25,6 @@ const GROUP: &str = "Amnezia Premium";
 const INVALID: &str = "invalid_premium_profile";
 const UNAVAILABLE: &str = "premium_dashboard_unavailable";
 const STALE: &str = "premium_profile_expired";
-const SAVE_ERROR: &str = "premium_save_failed";
 const LIMIT: u64 = 64 * 1024;
 
 #[derive(Default)]
@@ -39,14 +38,7 @@ pub struct Preview {
 }
 
 impl Pending {
-    pub(super) fn available(&self) -> Result<(), &'static str> {
-        if self.0.lock().map_err(|_| STALE)?.is_some() {
-            return Err("premium_profile_pending");
-        }
-        Ok(())
-    }
-
-    pub(super) fn stage(&self, profile: Profile) -> Result<Preview, &'static str> {
+    fn stage(&self, profile: Profile) -> Result<Preview, &'static str> {
         let mut guard = self.0.lock().map_err(|_| STALE)?;
         if guard.is_some() {
             return Err("premium_profile_pending");
@@ -355,43 +347,6 @@ pub fn import_premium_profile(
     Ok(store.library.view())
 }
 
-fn save_file(path: &Path, config: &str) -> Result<(), &'static str> {
-    if !is_conf(path) {
-        return Err(SAVE_ERROR);
-    }
-    let mut file = tempfile::NamedTempFile::new_in(path.parent().ok_or(SAVE_ERROR)?)
-        .map_err(|_| SAVE_ERROR)?;
-    file.write_all(config.as_bytes()).map_err(|_| SAVE_ERROR)?;
-    file.persist(path).map_err(|_| SAVE_ERROR)?;
-    Ok(())
-}
-
-#[tauri::command]
-pub async fn save_premium_profile(
-    id: String,
-    app: AppHandle,
-    pending: State<'_, Pending>,
-) -> Result<bool, &'static str> {
-    let path = tauri::async_runtime::spawn_blocking(move || {
-        app.dialog()
-            .file()
-            .set_file_name("AmneziaWG.conf")
-            .add_filter("AmneziaWG", &["conf"])
-            .blocking_save_file()
-    })
-    .await
-    .map_err(|_| SAVE_ERROR)?;
-    let Some(file) = path else { return Ok(false) };
-    let mut staged = pending.0.lock().map_err(|_| STALE)?;
-    let profile = staged.as_ref().filter(|p| p.id == id).ok_or(STALE)?;
-    save_file(
-        &file.into_path().map_err(|_| SAVE_ERROR)?,
-        &profile.original,
-    )?;
-    staged.take();
-    Ok(true)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -434,7 +389,7 @@ mod tests {
     }
 
     #[test]
-    fn download_import_and_separate_device_file_are_sanitized() {
+    fn download_import_sanitizes_the_device_file() {
         let url = Url::parse("blob:https://cp.amnezia.org/id").unwrap();
         let mut path = PathBuf::from("provider.CONF");
         let mut transfer = Transfer::begin(url.clone(), &mut path, &std::env::temp_dir()).unwrap();
@@ -459,9 +414,9 @@ mod tests {
         assert!(pending.0.lock().unwrap().is_none());
         let temp = tempfile::tempdir().unwrap();
         let output = temp.path().join("device.conf");
-        save_file(&output, &profile.original).unwrap();
+        std::fs::write(&output, &profile.original).unwrap();
         assert_eq!(read_profile(&output).unwrap().original, profile.original);
-        assert!(save_file(&temp.path().join("file.bat"), &profile.original).is_err());
+        assert!(!is_conf(&temp.path().join("file.bat")));
         let mut library = Library::fresh();
         add_device(&mut library, &profile).unwrap();
         assert_eq!(library.profiles[0].group, GROUP);

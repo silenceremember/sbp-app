@@ -1,6 +1,6 @@
 [package]
 name = "sbp-runtime"
-version = "0.3.0-beta.34"
+version = "0.3.0-beta.35"
 edition.workspace = true
 license.workspace = true
 

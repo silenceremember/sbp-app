@@ -1,13 +1,13 @@
 //! Windows Premium account. Device profiles and the subscription key have separate
-//! lifecycles. Neither portable JSON, backups, logs nor WebView IPC views contain
-//! the master key. Only an explicit user action can request a device configuration.
+//! lifecycles. The key stays out of account views, portable JSON, backups and logs.
+//! Sharing requires an explicit confirmation in a native Windows dialog.
+pub(super) mod share;
 use crate::{AppState, premium, protection::windows};
 #[cfg(test)]
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use sbp_core::{
     profiles::{
         PremiumCountry, PremiumKey, Profile, premium_awg_config, premium_key, premium_key_expiry,
-        premium_native_config,
     },
     storage::{Library, LibraryView},
 };
@@ -130,7 +130,6 @@ struct Country {
     code: String,
     name: String,
     protocols: Vec<String>,
-    has_file: bool,
 }
 
 fn countries(items: &[PremiumCountry], secret: &str) -> Vec<Country> {
@@ -148,7 +147,6 @@ fn countries(items: &[PremiumCountry], secret: &str) -> Vec<Country> {
                 .unwrap_or_else(|| item.code.clone());
             Country {
                 code: item.code.clone(),
-                has_file: false,
                 name,
                 protocols: item
                     .protocols
@@ -290,7 +288,7 @@ impl Account {
         let mut targets = BTreeMap::new();
         let mut seen = HashSet::new();
         let mut devices = vec![];
-        let mut locations = countries(
+        let locations = countries(
             reply
                 .available_countries
                 .as_deref()
@@ -304,7 +302,7 @@ impl Account {
                 continue;
             }
             let location = locations
-                .iter_mut()
+                .iter()
                 .find(|c| c.code.eq_ignore_ascii_case(&code));
             let uuid = match item.source_type.as_str() {
                 "gateway_account" => {
@@ -326,7 +324,6 @@ impl Account {
             };
             let file = uuid.is_none();
             let country = if let Some(country) = location {
-                country.has_file |= file;
                 country.name.clone()
             } else {
                 code.clone()
@@ -470,7 +467,6 @@ impl Reply {
 enum Action<'a> {
     Account,
     Config(&'a str),
-    IssueFile(&'a str),
     Revoke(&'a Target),
 }
 
@@ -498,7 +494,6 @@ async fn send(
     let (action, code, target) = match action {
         Action::Account => ("account", key.server_country_code.as_str(), None),
         Action::Config(c) => ("config", c, None),
-        Action::IssueFile(c) => ("native_config", c, None),
         Action::Revoke(dev) => match dev.uuid.as_deref() {
             Some(uuid) => ("revoke", dev.code.as_str(), Some(uuid)),
             None => ("revoke_native_config", dev.code.as_str(), None),
@@ -804,58 +799,6 @@ fn full(view: &Status) -> bool {
         .is_some_and(|limit| view.active.unwrap_or(view.devices.len() as u32) >= limit)
 }
 
-fn check_file_grant(account: &Account, code: &str) -> Result<()> {
-    if account.country(code)?.has_file {
-        return Err("premium_file_exists");
-    }
-    if full(&account.view) {
-        return Err("premium_limit");
-    }
-    Ok(())
-}
-
-#[tauri::command]
-pub async fn premium_issue_file(
-    app: AppHandle,
-    session: State<'_, Session>,
-    pending: State<'_, premium::Pending>,
-    code: String,
-) -> Result<premium::Preview> {
-    let mut cached = session.0.try_lock().map_err(|_| "premium_busy")?;
-    let record = Record::read(&Record::location(&app)?)?;
-    let key = record.credentials()?;
-    cached.verify(&key)?;
-    check_file_grant(&cached, &code)?;
-    pending.available()?;
-    // Close any legacy dashboard before staging a new paid device grant.
-    if app.get_webview_window("amnezia-premium").is_some() {
-        return Err("premium_dashboard_open");
-    }
-    // The slot count or this country's file can change on another device.
-    let live = fetch(&app, &record, &key).await?;
-    if let Err(issue) = check_file_grant(&live, &code) {
-        *cached = live;
-        return Err(issue);
-    }
-    // Never retry a mutation automatically, even if an acknowledgement is lost.
-    cached.checked_at = None;
-    let reply = send(&app, &key, &record.installation, Action::IssueFile(&code)).await?;
-    if let Some(country) = cached.view.countries.iter_mut().find(|c| c.code == code) {
-        country.has_file = true;
-    }
-    let private = Zeroizing::new(reply.private_key);
-    let data = reply.data.ok_or(INVALID)?;
-    let ini = Zeroizing::new(premium_native_config(
-        data["config"].as_str().ok_or(INVALID)?,
-        &private,
-    )?);
-    if ini.contains(&key.api_key) {
-        return Err(INVALID);
-    }
-    // Keep the new key in the pending slot until import, save or explicit discard.
-    pending.stage(premium_device_config(&ini)?)
-}
-
 async fn provision(
     app: &AppHandle,
     state: &AppState,
@@ -1081,12 +1024,9 @@ mod tests {
         assert_eq!(current.last_seen, "2026-01-01");
         assert!(a.targets[&file.id].uuid.is_none());
         assert_eq!(a.targets[&current.id].uuid.as_ref(), Some(&uuid));
-        assert!(a.view.countries[0].has_file);
-        assert_eq!(check_file_grant(&a, "NL"), Err("premium_file_exists"));
-        assert_eq!(check_file_grant(&a, "DE"), Ok(()));
-        assert_eq!(check_file_grant(&a, "XX"), Err("premium_location"));
+        assert!(!full(&a.view));
         a.view.active = Some(5);
-        assert_eq!(check_file_grant(&a, "DE"), Err("premium_limit"));
+        assert!(full(&a.view));
         assert!(!serde_json::to_string(&a.view).unwrap().contains(&uuid));
         assert_eq!(
             account_data(json!({"issued_configs":55})).err(),

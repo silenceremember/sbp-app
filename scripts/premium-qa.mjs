@@ -21,6 +21,23 @@ const server = await createServer({
         window.actions = [];
         window.libraryReads = 0;
         window.screenScans = [];
+        // Never read or write the host clipboard, including on accidental Web API fallback.
+        Object.defineProperty(navigator, "clipboard", { value: new Proxy({}, {
+          get() { window.clipboardTouched = true; throw Error("Unexpected clipboard API"); },
+        }) });
+        const qrFrame = index => {
+          const canvas = document.createElement("canvas");
+          canvas.width = canvas.height = 444;
+          const ctx = canvas.getContext("2d");
+          ctx.fillStyle = "white";
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          ctx.fillStyle = "black";
+          // Synthetic PNGs for sizing and frame navigation. No subscription data.
+          for (let y = 4; y < 107; y++) for (let x = 4; x < 107; x++) {
+            if (Math.sin(x * 13 + y * 137 + x * y + index) > 0) ctx.fillRect(x * 4, y * 4, 4, 4);
+          }
+          return canvas.toDataURL();
+        };
         const validKey = key => key === "vpn://qa-native" || key === "vpn://qa-native" + "A".repeat(850);
         mockWindows("main");
         const profile = { id: "qa-device", server: "de.example.invalid", port: 443 };
@@ -42,14 +59,24 @@ const server = await createServer({
           { id: "local-opaque", name: "Ноутбук", location: "Германия", last_seen: "", current: true },
           { id: "remote-opaque", name: "Планшет", location: "Нидерланды", last_seen: "2026-03-16T13:50:00Z", current: false },
           { id: "old-opaque", name: "9ed31d8a-5e3a-4840-9e45-f4845d3f00f7", location: "Болгария", last_seen: "", current: false },
+          { id: "file-opaque", name: "Файл AmneziaWG", file: true, location: "Japan", current: false, last_seen: "" },
         ];
         let account = empty;
         mockIPC(async (command, args) => {
+          if (command === "premium_share") {
+            if (!account.saved || Object.keys(args ?? {}).length !== 1 || !["copy", "qr", "file"].includes(args?.format)) {
+              window.invalidShare = true;
+              throw "premium_invalid_share";
+            }
+            window.actions.push(command + ":" + args.format);
+            if (window.cancelShare) return { done: false, frames: [] };
+            if (window.failShare) throw "vpn://qa-unexpected";
+            return { done: true, frames: args.format === "qr" ? [qrFrame(0), qrFrame(1)] : [] };
+          }
           if (command.includes("premium") || command === "connect_profile") {
             const detail = {
               open_premium: args?.useSaved,
               premium_prepare: args?.code,
-              premium_issue_file: args?.code,
               premium_revoke: args?.id,
               connect_profile: args?.id,
             }[command];
@@ -65,7 +92,7 @@ const server = await createServer({
             case "premium_add":
               if (account.saved) throw "premium_replace_required";
               if (validKey(args.key)) {
-                account = { saved: true, native: true, countries, devices, active: 3, limit: 7, expires: "2027-01-30" };
+                account = { saved: true, native: true, countries, devices, active: devices.length, limit: 7, expires: "2027-01-30" };
               } else if (args.key === "vpn://qa-empty") {
                 account = { ...empty, saved: true, issue: "premium_timeout" };
               } else throw "invalid_premium_key";
@@ -75,17 +102,7 @@ const server = await createServer({
             case "premium_revoke":
               if (args.id === "local-opaque") throw "premium_active";
               if (!account.devices.some(d => d.id === args.id)) throw "premium_changed";
-              if (args.id === "file-opaque") account = { ...account, countries };
               return account = { ...account, active: account.active - 1, devices: account.devices.filter(d => d.id !== args.id) };
-            case "premium_issue_file":
-              if (args.code !== "jp" || account.active >= account.limit ||
-                account.devices.some(d => d.id === "file-opaque")) throw "premium_limit";
-              account = { ...account, active: account.active + 1,
-                countries: countries.map(c => ({ ...c, has_file: c.code === args.code })),
-                devices: [...account.devices, {
-                  id: "file-opaque", name: "Файл AmneziaWG", file: true, location: "Japan", current: false, last_seen: "",
-                }] };
-              return profile;
             case "premium_prepare": {
               if (window.failPrepare) throw "premium_limit";
               if (args.code !== "nl" || !account.native) throw "premium_location";
@@ -103,9 +120,6 @@ const server = await createServer({
             case "discard_premium_profile":
             case "close_premium":
             case "take_subscription_link": return;
-            case "save_premium_profile":
-              if (window.failSave) throw "premium_save_failed";
-              return !window.cancelSave;
             case "import_premium_profile":
               if (args.id !== profile.id) throw "premium_profile_expired";
               return demo.call("library");
@@ -147,6 +161,12 @@ try {
   const row = code => page.locator('[data-profile-id="amnezia:premium:' + code + '"]');
   const search = page.getByLabel("Поиск профилей", { exact: true });
   const context = page.locator(".profile-context");
+  const share = "Поделиться подпиской";
+  const qr = dialog.getByRole("img", { name: "QR-код подписки" });
+  const showQR = btn("Показать QR-код");
+  const copy = btn("Скопировать ключ");
+  const file = btn("Сохранить .vpn");
+  const shares = async () => (await calls()).filter(c => c.startsWith("premium_share:"));
   const item = name => context.getByRole("menuitem", { name: new RegExp("^" + name + "(?: |$)") });
   const esc = () => page.keyboard.press("Escape");
   const calls = () => page.evaluate(() => window.actions);
@@ -185,6 +205,8 @@ try {
     await target.click({ button: "right" });
     await expect(context).toBeVisible();
     await expect(item("Устройства")).toBeVisible();
+    await expect(item(share)).toBeVisible();
+    await expect(item("Для другого устройства")).toHaveCount(0);
     await expect(context.getByText("Удалить", { exact: true })).toHaveCount(0);
     await expect(context.getByText("Редактировать", { exact: true })).toHaveCount(0);
   };
@@ -192,6 +214,36 @@ try {
     await openContext(target);
     await item(name).click();
     await expect(context).toHaveCount(0);
+  };
+  const checkShare = async label => {
+    await expect(dialog).toHaveAccessibleName(share);
+    await expect(dialog).toContainText("управлять всеми устройствами");
+    await expect(dialog).toContainText("передавать ключ дальше");
+    for (const action of [copy, showQR, file]) await expect(action).toBeEnabled();
+    await expect(qr).toHaveCount(0);
+    await check(label);
+  };
+  const checkFrames = async label => {
+    await expect(dialog).toContainText("Часть 1 из 2");
+    await expect(btn("Предыдущая часть")).toBeDisabled();
+    await expect(qr).toBeVisible();
+    await expect.poll(() => qr.evaluate(img => img.naturalWidth)).toBeGreaterThan(0);
+    const first = await qr.getAttribute("src");
+    assert(first.startsWith("data:image/png;base64,"));
+    await check(label);
+    await btn("Следующая часть").click();
+    await expect(dialog).toContainText("Часть 2 из 2");
+    await expect(btn("Следующая часть")).toBeDisabled();
+    assert.notEqual(await qr.getAttribute("src"), first);
+    await btn("Предыдущая часть").click();
+    await expect(dialog).toContainText("Часть 1 из 2");
+    assert.equal(await qr.getAttribute("src"), first);
+    return first;
+  };
+  const checkCleared = async frame => {
+    await expect(qr).toHaveCount(0);
+    assert(!await page.evaluate(src => [document.body.innerHTML, JSON.stringify(localStorage),
+      JSON.stringify(sessionStorage)].some(value => value.includes(src)), frame), "QR survived dismissal");
   };
   const forget = async () => {
     await choose(group, "Забыть ключ");
@@ -211,9 +263,6 @@ try {
   };
   const caption = page.locator(".connection-caption:visible").first();
   const orb = page.locator(".connection-orb:visible");
-  const issue = "premium_issue_file:jp";
-  const save = btn("Сохранить для другого устройства");
-
   // A pasted key has a masked preview. No subscription changes before explicit submission.
   await openAdd();
   await input.fill("vpn://qa-invalid");
@@ -240,11 +289,53 @@ try {
   await openContext(group);
   await expect(item("Обновить подписку")).toBeVisible();
   await expect(item("Забыть ключ")).toBeVisible();
-  await expect(item("Для другого устройства")).toHaveCount(0);
   await check("group-menu", context);
   await esc();
   await choose(group, "Обновить подписку");
   await expect.poll(() => count("premium_refresh")).toBe(1);
+
+  // Sharing requires an explicit format choice followed by native consent.
+  await choose(group, share);
+  await checkShare("share");
+  assert.deepEqual(await shares(), []);
+  await page.evaluate(() => window.cancelShare = true);
+  for (const action of [copy, file, showQR]) {
+    await action.click();
+    await expect(action).toBeEnabled();
+    await expect(qr).toHaveCount(0);
+    await expect(dialog).not.toContainText(/Ключ скопирован|Файл сохранён/);
+    await expect(alert).toHaveCount(0);
+  }
+  assert.deepEqual(await shares(), ["premium_share:copy", "premium_share:file", "premium_share:qr"]);
+  await page.evaluate(() => { window.cancelShare = false; window.failShare = true; });
+  await copy.click();
+  await expect(alert).toBeVisible();
+  await check("share-error");
+  await page.evaluate(() => window.failShare = false);
+  await copy.click();
+  await expect(dialog).toContainText("Ключ скопирован");
+  await expect(alert).toHaveCount(0);
+  await file.click();
+  await expect(dialog).toContainText("Файл сохранён");
+  await showQR.click();
+  const desktopFrame = await checkFrames("share-qr");
+  await btn("Скрыть QR-код").click();
+  await checkCleared(desktopFrame);
+  await showQR.click();
+  await expect(qr).toBeVisible();
+  await page.evaluate(() => {
+    Object.defineProperty(document, "hidden", { configurable: true, value: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+    delete document.hidden;
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await checkCleared(desktopFrame);
+  await expect(showQR).toBeEnabled();
+  await esc();
+  await expect(dialog).toHaveCount(0);
+  assert.deepEqual((await shares()).slice(3), [
+    "premium_share:copy", "premium_share:copy", "premium_share:file", "premium_share:qr", "premium_share:qr",
+  ]);
 
   await search.fill("яПОния");
   await expect(row("jp")).toBeVisible();
@@ -259,29 +350,6 @@ try {
   await expect(caption).toContainText("Япония");
   assert.equal(await count("open_premium:true"), 0);
   assert(!(await calls()).some(c => c.startsWith("premium_prepare") || c.startsWith("connect_profile")));
-  await choose(row("jp"), "Для другого устройства");
-  await expect(dialog).toContainText("одно место в подписке");
-  await check("issue");
-  await btn("Отмена").click();
-  assert.equal(await count(issue), 0);
-  await choose(row("jp"), "Для другого устройства");
-  await btn("Выпустить файл").click();
-  await expect(save).toBeEnabled();
-  await check("file");
-  await page.evaluate(() => window.failSave = true);
-  await save.click();
-  await expect(alert).toContainText("Не удалось сохранить");
-  await esc();
-  await expect(btn("Закрыть без сохранения")).toBeVisible();
-  await esc();
-  await page.evaluate(() => { window.failSave = false; window.cancelSave = true; });
-  await save.click();
-  await expect(save).toBeEnabled();
-  await page.evaluate(() => window.cancelSave = false);
-  await save.click();
-  await expect(dialog).toHaveCount(0);
-  assert.equal(await count(issue), 1);
-
   await search.fill("");
   await choose(group, "Устройства");
   await expect(btn("Отозвать файл Japan")).toBeEnabled();
@@ -318,15 +386,16 @@ try {
   await page.setViewportSize(compact);
   await openContext(row("jp"));
   await check("compact-menu", context);
-  await item("Для другого устройства").click();
-  await btn("Выпустить файл").click();
-  await expect(save).toBeEnabled();
-  await check("compact-file");
-  await esc();
-  await btn("Закрыть без сохранения").click();
+  const beforeShare = (await shares()).length;
+  await item(share).click();
+  await checkShare("compact-share");
+  assert.equal((await shares()).length, beforeShare);
+  await showQR.click();
+  const compactFrame = await checkFrames("compact-share-qr");
+  await btn("Закрыть").click();
   await expect(dialog).toHaveCount(0);
-  assert.equal(await count("discard_premium_profile"), 1);
-  assert.equal(await count(issue), 2);
+  await checkCleared(compactFrame);
+  assert.deepEqual((await shares()).slice(beforeShare), ["premium_share:qr"]);
   await page.setViewportSize(desktop);
   await search.fill("");
 
@@ -337,6 +406,18 @@ try {
   await check("download-error");
   await page.evaluate(() => window.badDownload = false);
   await btn("Открыть кабинет").click();
+  await expect(btn("Добавить на этот ПК")).toBeEnabled();
+  await btn("Отмена").click();
+  await expect(btn("Закрыть без добавления")).toBeVisible();
+  await esc();
+  await expect(btn("Добавить на этот ПК")).toBeEnabled();
+  assert.equal(await count("discard_premium_profile"), 0);
+  await esc();
+  await btn("Закрыть без добавления").click();
+  await expect(dialog).toHaveCount(0);
+  assert.equal(await count("discard_premium_profile"), 1);
+  assert.equal(await count("import_premium_profile"), 0);
+  await choose(group, "Открыть кабинет");
   await btn("Добавить на этот ПК").click();
   await expect(dialog).toHaveCount(0);
   assert.equal(await count("import_premium_profile"), 1);
@@ -388,12 +469,34 @@ try {
   await expect(row("jp")).toHaveCount(0);
   await group.scrollIntoViewIfNeeded();
   await check("offline", group);
+  const offlineShares = await shares();
+  await choose(group, share);
+  await checkShare("offline-share");
+  await esc();
+  await expect(dialog).toHaveCount(0);
+  assert.deepEqual(await shares(), offlineShares);
   await openAdd();
   await input.fill("vpn://qa-native");
   await btn("Добавить подписку").click();
   await expect(alert).toContainText("уже есть ключ");
   await esc();
   await expect(row("jp")).toHaveCount(0);
+  await forget();
+
+  // Import the shared .vpn file via the standard profile importer.
+  const beforeImport = await count("premium_add");
+  await shortcut("i");
+  await expect(dialog).toHaveAccessibleName("Импорт профилей");
+  await dialog.locator('input[type="file"][accept*=".vpn"]').setInputFiles({
+    name: "Amnezia Premium.vpn", mimeType: "application/octet-stream", buffer: Buffer.from("vpn://qa-native"),
+  });
+  await expect(dialog.locator("textarea")).toHaveValue("Код скрыт");
+  await check("shared-vpn-import");
+  assert.equal(await count("premium_add"), beforeImport);
+  await btn("Импортировать").click();
+  await expect(dialog).toHaveCount(0);
+  await expect(group).toBeVisible();
+  assert.equal(await count("premium_add"), beforeImport + 1);
   await forget();
 
   // A non-account vpn:// payload still goes through ordinary profile import.
@@ -438,10 +541,12 @@ try {
   await expect(orb).toHaveAccessibleName("Отключить");
   assert.equal(await count("connect_profile:" + actual), 2);
   assert.equal(await count(addAWG), 2, "Reconnect should reuse the issued profile");
-  assert.equal(await count(issue), 2, "Reconnecting must not issue a device file");
+  assert.equal(await count("premium_issue_file"), 0, "Sharing and reconnecting must not issue a device file");
   assert(!(await calls()).some(c => c.startsWith("connect_profile:amnezia:premium:")));
+  assert(!await page.evaluate(() => window.invalidShare || window.clipboardTouched),
+    "Sharing must only pass the format to native IPC and must never access the browser clipboard");
   assert.deepEqual(errors, []);
-  console.log("Premium library, key import, QR, devices and file operations passed at 1180 and 360 px");
+  console.log("Premium library, key import, sharing, QR and devices passed at 1180 and 360 px");
 } finally {
   await browser?.close();
   await server.close();

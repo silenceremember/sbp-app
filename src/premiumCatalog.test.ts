@@ -14,9 +14,9 @@ const library: Library = {
 };
 const account: PremiumStatus = {
   saved: true, native: true, countries: [
-    { code: "nl", name: "Netherlands", protocols: ["AWG"], has_file: false },
-    { code: "de", name: "Германия", protocols: [], has_file: true },
-    { code: "fr", name: "Франция", protocols: ["OpenVPN"], has_file: false },
+    { code: "nl", name: "Netherlands", protocols: ["AWG"] },
+    { code: "de", name: "Германия", protocols: [] },
+    { code: "fr", name: "Франция", protocols: ["OpenVPN"] },
   ], devices: [], active: 0, limit: 7,
 };
 

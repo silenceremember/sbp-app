@@ -627,7 +627,7 @@ pub fn run() {
             #[cfg(windows)]
             premium_account::premium_prepare,
             #[cfg(windows)]
-            premium_account::premium_issue_file,
+            premium_account::share::premium_share,
             #[cfg(windows)]
             premium_account::premium_revoke,
             #[cfg(windows)]
@@ -640,8 +640,6 @@ pub fn run() {
             premium::pick_premium_file,
             #[cfg(windows)]
             premium::import_premium_profile,
-            #[cfg(windows)]
-            premium::save_premium_profile,
             #[cfg(windows)]
             premium::discard_premium_profile,
             profile_actions::profile_action,

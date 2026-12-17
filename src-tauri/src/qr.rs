@@ -1,6 +1,6 @@
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 
-fn decode(image: image::GrayImage) -> Result<Vec<String>, String> {
+pub(crate) fn decode(image: image::GrayImage) -> Result<Vec<String>, String> {
     let mut prepared = rqrr::PreparedImage::prepare(image);
     let mut results = Vec::new();
     for grid in prepared.detect_grids() {
@@ -63,6 +63,7 @@ mod win {
     type Handle = *mut c_void;
     #[link(name = "user32")]
     unsafe extern "system" {
+        fn RegisterClipboardFormatW(name: *const u16) -> u32;
         fn OpenClipboard(window: Handle) -> i32;
         fn CloseClipboard() -> i32;
         fn GetClipboardData(format: u32) -> Handle;
@@ -121,8 +122,31 @@ mod win {
             op: u32,
         ) -> i32;
     }
-    pub fn copy(text: &str, window: Handle) -> Result<(), String> {
-        let data: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
+    // Ask Windows not to keep this clipboard item in history or cloud sync.
+    // Install the marker before publishing any text. Ownership transfers on success.
+    fn private_clipboard_item() -> bool {
+        let name: Vec<u16> = "ExcludeClipboardContentFromMonitorProcessing\0"
+            .encode_utf16()
+            .collect();
+        unsafe {
+            let format = RegisterClipboardFormatW(name.as_ptr());
+            if format == 0 {
+                return false;
+            }
+            let marker = GlobalAlloc(0x42, 4); // GMEM_MOVEABLE | GMEM_ZEROINIT
+            if marker.is_null() {
+                return false;
+            }
+            if SetClipboardData(format, marker).is_null() {
+                GlobalFree(marker);
+                return false;
+            }
+            true
+        }
+    }
+
+    pub fn copy(text: &str, window: Handle, private: bool) -> Result<(), String> {
+        let data = zeroize::Zeroizing::new(text.encode_utf16().chain(Some(0)).collect::<Vec<_>>());
         unsafe {
             let memory = GlobalAlloc(2, data.len() * 2);
             if memory.is_null() {
@@ -139,7 +163,9 @@ mod win {
                 GlobalFree(memory);
                 return Err("clipboard_unavailable".into());
             }
-            let ok = EmptyClipboard() != 0 && !SetClipboardData(13, memory).is_null();
+            let ok = EmptyClipboard() != 0
+                && (!private || private_clipboard_item())
+                && !SetClipboardData(13, memory).is_null();
             CloseClipboard();
             if !ok {
                 GlobalFree(memory);
@@ -248,6 +274,15 @@ mod win {
     }
 }
 
+#[cfg(windows)]
+pub(super) fn copy_subscription(
+    text: &str,
+    window: &tauri::WebviewWindow,
+) -> Result<(), &'static str> {
+    let owner = window.hwnd().map_err(|_| "clipboard_unavailable")?.0 as *mut _;
+    win::copy(text, owner, true).map_err(|_| "clipboard_unavailable")
+}
+
 #[tauri::command]
 pub fn copy_text(text: String, app: tauri::AppHandle) -> Result<(), String> {
     if text.len() > 8 * 1024 * 1024 || text.contains('\0') {
@@ -262,6 +297,7 @@ pub fn copy_text(text: String, app: tauri::AppHandle) -> Result<(), String> {
         win::copy(
             &text,
             window.hwnd().map_err(|_| "clipboard_unavailable")?.0 as *mut _,
+            false,
         )
     }
     #[cfg(not(windows))]

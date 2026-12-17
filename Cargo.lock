@@ -3529,7 +3529,7 @@ dependencies = [
 
 [[package]]
 name = "sbp-app"
-version = "0.3.0-beta.34"
+version = "0.3.0-beta.35"
 dependencies = [
  "base64 0.22.1",
  "image",
@@ -3578,7 +3578,7 @@ dependencies = [
 
 [[package]]
 name = "sbp-portable"
-version = "0.3.0-beta.34"
+version = "0.3.0-beta.35"
 dependencies = [
  "embed-resource",
  "flate2",
@@ -3588,7 +3588,7 @@ dependencies = [
 
 [[package]]
 name = "sbp-runtime"
-version = "0.3.0-beta.34"
+version = "0.3.0-beta.35"
 dependencies = [
  "base64 0.22.1",
  "rand 0.8.8",
