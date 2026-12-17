@@ -270,3 +270,26 @@ pub fn copy_text(text: String, app: tauri::AppHandle) -> Result<(), String> {
         Err("clipboard_unavailable".into())
     }
 }
+
+#[cfg(all(test, windows))]
+#[test]
+fn premium_qr_reaches_the_local_account_parser() {
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use qrcode::{Color, QrCode};
+
+    let payload = br#"{"config_version":2,"api_config":{"service_type":"amnezia-premium"},"auth_data":{"api_key":"synthetic-owner-key"}}"#;
+    let key = format!("vpn://{}", URL_SAFE_NO_PAD.encode(payload));
+    let qr = QrCode::new(key.as_bytes()).unwrap();
+    let side = (qr.width() as u32 + 8) * 5;
+    let image = image::GrayImage::from_fn(side, side, |x, y| {
+        let coords = (
+            (x / 5).wrapping_sub(4) as usize,
+            (y / 5).wrapping_sub(4) as usize,
+        );
+        let dark = coords.0 < qr.width() && coords.1 < qr.width() && qr[coords] == Color::Dark;
+        image::Luma([if dark { 0 } else { 255 }])
+    });
+    let mut codes = decode(image).unwrap();
+    assert_eq!(codes.len(), 1);
+    assert!(crate::premium_account::premium_is_key(codes.pop().unwrap()));
+}

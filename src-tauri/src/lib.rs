@@ -617,6 +617,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             #[cfg(windows)]
+            premium_account::premium_is_key,
+            #[cfg(windows)]
             premium_account::premium_status,
             #[cfg(windows)]
             premium_account::premium_add,

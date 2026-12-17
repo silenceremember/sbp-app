@@ -1,6 +1,13 @@
 // Discord can copy the angle brackets that suppress a link preview.
 export function unwrapLink(input: string): string {
-  return input.trim().replace(/^<((?:https?|sbp):\/\/[^\s<>]+)>$/i, "$1");
+  return input.trim().replace(/^<((?:https?|sbp|vpn):\/\/[^\s<>]+)>$/i, "$1");
+}
+
+// For masking only. A raw Base64 value might also be a bundle of ordinary
+// profiles. The native parser decides whether it contains a Premium account.
+export function isAmneziaInput(input: string): boolean {
+  const text = unwrapLink(input);
+  return /^vpn:\/\/[^\s<>]+$/i.test(text) || /^[\w+/-]{64,}={0,2}$/.test(text);
 }
 
 // Shared links are also useful when pasted from a message into Portable.

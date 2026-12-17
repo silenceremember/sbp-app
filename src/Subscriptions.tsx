@@ -1,11 +1,11 @@
 import { ToggleSwitch } from "./ToggleSwitch";
-import { subscriptionTarget, unwrapLink } from "./subscriptionLink";
+import { isAmneziaInput, subscriptionTarget, unwrapLink } from "./subscriptionLink";
 import { useDialogFocus } from "./useDialogFocus";
 import { ServerDisclosure } from "./ServerChevron";
 import { ruleConditions, ruleKinds } from "./RoutingRules";
 import { Fragment, useId, useRef, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { Plus, X, Check, RefreshCw, FileUp, Download, Link2, CircleAlert, Server, ShieldQuestion, ClipboardPaste, MonitorSmartphone } from "lucide-react";
+import { Plus, X, Check, RefreshCw, FileUp, Download, Link2, CircleAlert, Server, ShieldQuestion, ClipboardPaste } from "lucide-react";
 import { call, errorText, isAndroid, type Library, type Subscription } from "./api";
 
 type Task = (work: () => Promise<void>) => Promise<void>;
@@ -286,34 +286,59 @@ export function SubscriptionAdd({
 }: {
   initialUrl?: string;
   replaceId?: string;
-  onPremium?: (key?: string) => void;
+  onPremium?: (key: string) => Promise<void>;
   close: () => void;
   accept: (l: Library) => void;
   task: Task;
   busy: boolean;
 }) {
-  const [url, setUrl] = useState(initialUrl ?? "");
+  const [url, setUrl] = useState(() => unwrapLink(initialUrl ?? ""));
   const input = useRef<HTMLInputElement>(null);
   const [pasteError, setPasteError] = useState("");
-  const { addSubscription, importFile, trustDialog, importing, error, clearError } =
+  const [addingKey, setAddingKey] = useState(false);
+  const { addSubscription, importFile, trustDialog, importing: addingLink, error, clearError } =
     useSubscriptionTrust(task, (library) => {
       accept(library);
       close();
     }, replaceId);
+  const importing = addingKey || addingLink;
   const pending = busy || importing || !!trustDialog;
+  const key = isAmneziaInput(url);
+  const acceptsKey = !replaceId && !!onPremium;
   const [invalid, setInvalid] = useState(false);
   function changeUrl(text: string) {
-    const link = unwrapLink(text);
-    if (/^vpn:\/\//i.test(link)) {
-      setUrl("");
-      if (!replaceId && onPremium) onPremium(link);
-      else setPasteError("Для ключа Amnezia откройте импорт профилей.");
-      return;
-    }
-    setUrl(link);
+    setUrl(unwrapLink(text));
     setInvalid(false);
     setPasteError("");
     clearError();
+  }
+  async function submit() {
+    if (pending) return;
+    if (!key) return addSubscription(url);
+    if (replaceId || !onPremium) {
+      setPasteError(replaceId
+        ? "Добавьте ключ Amnezia как новую подписку."
+        : errorText("premium_desktop_only"));
+      return;
+    }
+    setAddingKey(true);
+    setPasteError("");
+    clearError();
+    try {
+      await task(async () => {
+        try {
+          await onPremium(url);
+          close();
+        } catch (failure) {
+          // A provider error may contain the key. Show only local translations.
+          const code = failure instanceof Error ? failure.message : String(failure);
+          const message = errorText(code);
+          setPasteError(message === code ? "Не удалось добавить подписку. Проверьте ключ и повторите попытку." : message);
+        }
+      });
+    } finally {
+      setAddingKey(false);
+    }
   }
   async function editUrl() {
     input.current?.focus();
@@ -322,7 +347,7 @@ export function SubscriptionAdd({
       const text = isTauri() ? await invoke<string>("read_clipboard") : await navigator.clipboard.readText();
       if (!input.current || input.current.value || input.current.readOnly) return;
       const link = unwrapLink(text);
-      if (/^vpn:\/\//i.test(link)) return changeUrl(link);
+      if (isAmneziaInput(link)) return changeUrl(link);
       if (!/^(?:https?|sbp):\/\/[^\s<>]+$/i.test(link)) {
         setPasteError("Скопируйте одну ссылку на подписку и повторите попытку.");
         return;
@@ -365,7 +390,7 @@ export function SubscriptionAdd({
                 e.currentTarget.querySelector("input")?.focus();
                 return;
               }
-              if (!pending) void addSubscription(url);
+              void submit();
             }}
           >
             <div className="subscription-add-heading">
@@ -384,23 +409,36 @@ export function SubscriptionAdd({
               <input
                 ref={input}
                 autoFocus
-                type="url"
+                type={key ? "text" : "url"}
                 aria-label="Ссылка подписки"
                 aria-invalid={invalid}
                 aria-describedby={issue ? "subscription-issue" : "subscription-formats"}
-                placeholder={replaceId ? "Вставьте новую ссылку на подписку" : "Вставьте ссылку на подписку"}
+                placeholder={replaceId ? "Вставьте новую ссылку на подписку" : acceptsKey ? "Вставьте ссылку или ключ Amnezia" : "Вставьте ссылку на подписку"}
                 required
                 autoComplete="off"
                 spellCheck={false}
-                value={url}
-                readOnly={pending}
+                value={key ? "Ключ Amnezia" : url}
+                readOnly={pending || key}
+                onKeyDown={(e) => {
+                  if (key && !pending && (e.key === "Backspace" || e.key === "Delete")) {
+                    e.preventDefault();
+                    changeUrl("");
+                  }
+                }}
+                onPaste={(e) => {
+                  const text = e.clipboardData.getData("text/plain");
+                  if (!pending && (key || isAmneziaInput(text))) {
+                    e.preventDefault();
+                    changeUrl(text);
+                  }
+                }}
                 onChange={(e) => changeUrl(e.target.value)}
               />
               {(url || !isAndroid) && (
                 <button
                   type="button"
                   className="icon-button"
-                  aria-label={url ? "Очистить ссылку" : "Вставить ссылку из буфера обмена"}
+                  aria-label={key ? "Очистить ключ" : url ? "Очистить ссылку" : "Вставить ссылку из буфера обмена"}
                   disabled={pending}
                   onClick={editUrl}
                 >
@@ -409,7 +447,8 @@ export function SubscriptionAdd({
               )}
             </div>
             <small id="subscription-formats" className="muted">
-              {replicas ? "Если основная панель недоступна, SBP проверит резервные адреса."
+              {key && acceptsKey ? "Доступные серверы появятся в списке профилей."
+                : replicas ? "Если основная панель недоступна, SBP проверит резервные адреса."
                 : "SBP, V2Ray, Base64, Clash, Clash Meta, Xray и sing-box JSON"}
             </small>
             {issue && (
@@ -442,11 +481,6 @@ export function SubscriptionAdd({
                 )}
                 {importing ? "Загружаем подписку" : title}
               </button>
-              {!replaceId && onPremium && (
-                <button type="button" className="button premium-entry" disabled={pending} onClick={() => onPremium()}>
-                  <MonitorSmartphone size={15} />Amnezia Premium
-                </button>
-              )}
             </div>
           </form>
         </section>

@@ -16,7 +16,8 @@ import {
   type MouseEvent,
   type PointerEvent,
 } from "react";
-import { CircleAlert, GripVertical, RefreshCw, Settings2, Trash2 } from "lucide-react";
+import type { PremiumActions } from "./premiumCatalog";
+import { CircleAlert, Ellipsis, GripVertical, RefreshCw, Settings2, Trash2 } from "lucide-react";
 import { call, errorText, type Library, type Profile, type Subscription, type TestResult, type TestResults } from "./api";
 import type { ConnectionSection, ServerNode } from "./connections";
 import { profileMeasurements, slowHttpsMs, subscriptionExpiry } from "./connections";
@@ -109,6 +110,8 @@ function GroupBand({ title, usage, expiry, error, actions }: {
 
 export function ConnectionRows({
   sections,
+  premium,
+  premiumMenu,
   options,
   setOptions,
   replaceLink,
@@ -123,6 +126,8 @@ export function ConnectionRows({
   moveSection,
 }: {
   sections: ConnectionSection[];
+  premium?: PremiumActions;
+  premiumMenu: (button: HTMLButtonElement) => void;
   options: string | null;
   setOptions: (value: string | null) => void;
   replaceLink: (id: string) => void;
@@ -198,6 +203,7 @@ export function ConnectionRows({
           const s = section.subscription,
             open = search || !collapsed.has(section.key),
             count = section.servers.reduce((n, s) => n + s.profiles.length, 0);
+          const account = s?.kind === "premium" ? premium : undefined;
           const awaitingSync = s?.kind === "sbp" && s.refreshed_at === 0;
           const expiry = awaitingSync
             ? { label: "Срок уточнится после подключения", state: "pending" }
@@ -276,20 +282,25 @@ export function ConnectionRows({
                         )}
                         {s && (
                           <span className="section-kind">
-                            {s.kind === "external" ? "SUB" : "SBP"}
+                            {account ? "AMNEZIA" : s.kind === "external" ? "SUB" : "SBP"}
                           </span>
                         )}
-                        <strong>{section.label}</strong>
+                        <strong>{account ? "Premium" : section.label}</strong>
                       </button>
                     </>
                   }
-                  usage={<SubscriptionUsage usage={s?.usage} />}
-                  expiry={s && (
+                  usage={account ? (
+                    account.status.limit != null && <span className="subscription-usage">
+                      {columns !== NARROW_COLUMNS && "Устройств "}{account.status.active ?? account.status.devices.length} из {account.status.limit}
+                    </span>
+                  ) : <SubscriptionUsage usage={s?.usage} />}
+                  expiry={s && expiry.label && (
                     <span
                       className={`subscription-expiry ${expiry.state}`}
                       aria-description={
                         awaitingSync
                           ? expiry.label
+                          : account ? expiry.label
                           : s.error
                           ? errorText(s.error)
                           : `${!s.active ? "Подписка отключена. " : ""}Обновлена ${new Date(s.refreshed_at * 1000).toLocaleString("ru")}`
@@ -306,7 +317,12 @@ export function ConnectionRows({
                       <CircleAlert aria-hidden="true" size={12} /> <span>Не удалось обновить подписку</span>
                     </span>
                   )}
-                  actions={s && (
+                  actions={account ? (
+                    <button className="icon-button" aria-label="Действия с подпиской Amnezia Premium"
+                      aria-haspopup="menu" disabled={busy} onClick={e => premiumMenu(e.currentTarget)}>
+                      <Ellipsis size={15} />
+                    </button>
+                  ) : s && (
                     <>
                       <button
                         className="icon-button"
@@ -329,7 +345,7 @@ export function ConnectionRows({
                   )}
                 />
               </tr>
-              {s && options === s.id && (
+              {s && !account && options === s.id && (
                 <tr className="subscription-settings-row">
                   <td colSpan={columns}>
                     <div className="subscription-inline-settings">
@@ -400,7 +416,9 @@ export function ConnectionRows({
               ))}
               {open && !count && (
                 <tr className="server-empty">
-                  <td colSpan={columns}>Нет подключений</td>
+                  <td colSpan={columns}>{account
+                    ? account.status.issue ? errorText(account.status.issue) : "Нет доступных локаций AmneziaWG"
+                    : "Нет подключений"}</td>
                 </tr>
               )}
             </Fragment>

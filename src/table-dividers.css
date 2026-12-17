@@ -197,7 +197,7 @@
   .app .profiles-page .subscription-band, .app .profiles-page .subscription-band .group-details { gap: var(--ui-gap-small); }
   .app .profiles-page .group-details .quota-remaining { display: none; }
   .app.android .profiles-page .subscription-row td { padding-inline: var(--ui-gap-small) var(--scroll-hit); }
-  .app .profiles-page .subscription-row .section-kind { display: none; }
+  .app .profiles-page .subscription-row .section-kind { flex: none; }
   .app .profiles-page .protocols-column .column-grip { display: none; }
   .app .profiles-page .subscription-band .group-details .subscription-error { order: 0; }
 }

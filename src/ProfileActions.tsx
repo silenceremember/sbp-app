@@ -1,3 +1,4 @@
+import { pendingLocation, type PremiumActions } from "./premiumCatalog";
 import { useProfileChecks } from "./profileChecks";
 import { ScrollPane } from "./OverlayScrollbar";
 import "./profile-actions.css";
@@ -11,7 +12,7 @@ import {
   ArrowUpDown, CheckCheck, CircleCheck, ClipboardPaste, Copy, CopyCheck,
   Download, FileJson, Files, FileText, FileUp, FolderInput, Gauge, GitFork, Link2, ListFilter,
   ListChecks, Network, Pencil, Plus, RefreshCw, ScanQrCode, Settings2, Square, Timer,
-  PanelTopClose, PanelTopOpen,
+  PanelTopClose, PanelTopOpen, ExternalLink, FileKey, MonitorSmartphone, Power, KeyRound,
   Trash2, X, type LucideIcon,
 } from "lucide-react";
 import { customProfiles } from "./ConfigurationMenu";
@@ -52,6 +53,7 @@ const actionIcons: Record<string, LucideIcon> = {
 };
 type Props = {
   library: Library;
+  premium?: PremiumActions;
   labels: Map<string, string>;
   section?: ConnectionSection;
   folded: boolean;
@@ -141,6 +143,13 @@ export function ProfileActions(p: Props) {
     });
   function tests(ids: string[], kind: TestKind) {
     if (p.busy || p.connecting || checks.manual || !ids.length) return;
+    // A speed check must never issue an account grant for a catalogue row.
+    ids = ids.filter(id => !pendingLocation(id));
+    if (!ids.length) {
+      setNotice("Сначала подключитесь к выбранной локации.");
+      close();
+      return;
+    }
     close();
     setNotice("");
     void checks.start(ids, kind);
@@ -164,6 +173,8 @@ export function ProfileActions(p: Props) {
   };
   function action(name: string, ids: string[]) {
     if (p.busy || checks.manual || !ids.length) return;
+    if (name !== "select" && !["tcp", "delay", "speed"].includes(name) &&
+        ids.some(id => p.premium?.locations.has(id) || pendingLocation(id))) return;
     const first = p.library.profiles.find((v) => v.id === ids[0]);
     if (name === "select") {
       p.select(ids[0]);
@@ -329,7 +340,13 @@ export function ProfileActions(p: Props) {
   const sectionIds = section?.servers.flatMap((server) => server.profiles.map((profile) => profile.id)) ?? [];
   const ids = section ? sectionIds : p.context?.ids ?? [];
   const disabled = p.busy || checks.manual;
-  const single = ids.length === 1 && !section ? p.library.profiles.find((item) => item.id === ids[0]) : undefined;
+  const single = ids.length === 1 && !section ? p.visible.find((item) => item.id === ids[0]) : undefined;
+  const locations = ids.filter(id => p.premium?.locations.has(id));
+  const account = section?.subscription?.kind === "premium" || (locations.length && !p.context?.list)
+    ? p.premium : undefined;
+  const country = single && account?.locations.get(single.id);
+  const mixed = locations.length > 0 && locations.length !== ids.length;
+  const onThisPC = single && account?.active && account.status.profile_id === single.id;
   const serverIds = p.context?.serverIds;
   const subscription = section?.subscription;
   const isList = p.context?.list;
@@ -386,7 +403,7 @@ export function ProfileActions(p: Props) {
             origin: "toolbar",
             x: r.left,
             y: r.bottom + 4,
-            ...toolbarTargets(p.visible, p.checked),
+            ...toolbarTargets(p.checked.size ? p.visible : p.visible.filter(v => !p.premium?.locations.has(v.id)), p.checked),
           });
         }}
       >
@@ -433,6 +450,49 @@ export function ProfileActions(p: Props) {
                 <span>{count}</span>
               </div>
             )}
+            {account ? <>
+              {single && country && <>
+                {!onThisPC && <button role="menuitem" disabled={disabled || p.connecting}
+                  onClick={() => { close(); account.connect(single.id); }}>
+                  <Power size={14} />Подключиться
+                </button>}
+                {item("Выбрать активным", "select", "Enter")}
+                {!pendingLocation(single.id) && item("Реальная задержка", "delay", "Ctrl R")}
+                <hr />
+                {account.status.native && !country.has_file && (
+                  <button role="menuitem" disabled={disabled}
+                    onClick={() => account.open({ country })}>
+                    <FileKey size={14} />Для другого устройства
+                  </button>
+                )}
+              </>}
+              {mixed ? (
+                <button role="menuitem" onClick={() => selectProfiles([])}>
+                  <X size={14} />Снять выделение
+                </button>
+              ) : <>
+                <button role="menuitem" disabled={disabled} onClick={() => account.open("devices")}>
+                  <MonitorSmartphone size={14} />Устройства
+                  {account.status.limit != null && <kbd>{account.status.active ?? account.status.devices.length} из {account.status.limit}</kbd>}
+                </button>
+                <button role="menuitem" disabled={disabled} onClick={() => { close(); account.refresh(); }}>
+                  <RefreshCw size={14} />Обновить подписку
+                </button>
+                <button role="menuitem" disabled={disabled} onClick={() => account.open("dashboard")}>
+                  <ExternalLink size={14} />Открыть кабинет
+                </button>
+                {section && p.toggleSection && ids.length > 0 && (
+                  <button role="menuitem" onClick={() => { p.toggleSection?.(section.key); close(); }}>
+                    {p.folded ? <><PanelTopOpen size={14} />Развернуть группу</> : <><PanelTopClose size={14} />Свернуть группу</>}
+                  </button>
+                )}
+                <hr />
+                <button role="menuitem" className="context-delete" disabled={disabled || account.active || p.connecting}
+                  onClick={() => account.open("forget")}>
+                  <KeyRound size={14} />Забыть ключ
+                </button>
+              </>}
+            </> : <>
             {!section && !ids.length && <>
               <button role="menuitem" disabled={disabled} onClick={() => { close(); p.addSubscription(); }}>
                 <Link2 size={14} />Добавить подписку
@@ -590,6 +650,7 @@ export function ProfileActions(p: Props) {
                 </div>
               </details>
               {isSelection && item("Удалить выбранные", "remove", "Delete", single ? "Удалить" : undefined)}
+            </>}
             </>}
           </ScrollPane>
         </div>

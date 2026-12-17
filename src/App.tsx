@@ -29,7 +29,7 @@ import { type TestKind } from "./api";
 import { useProfileResults } from "./profileChecks";
 import { SubscriptionAdd, useSubscriptionTrust } from "./Subscriptions";
 import { useSubscriptionLink } from "./useSubscriptionLink";
-import { subscriptionTarget, unwrapLink } from "./subscriptionLink";
+import { isAmneziaInput, subscriptionTarget, unwrapLink } from "./subscriptionLink";
 import { UpdateAction, UpdateProvider } from "./Updates";
 import { WindowBar, ConnectionLog } from "./WindowChrome";
 import { useDesktopLayout } from "./useDesktopLayout";
@@ -45,7 +45,9 @@ import { ProfileEditor } from "./ProfileEditor";
 import { profilePreview } from "./profilePreview";
 import { defaultImportGroup, groupSuggestions } from "./profileGroups";
 import { ConfigurationMenu } from "./ConfigurationMenu";
-import { PremiumDialog } from "./PremiumDialog";
+import { PremiumActionDialog, type PremiumAction, type PremiumStatus } from "./PremiumDialog";
+import { countryAliases, pendingLocation, premiumCatalog, premiumSection, supportsAwg, type PremiumActions } from "./premiumCatalog";
+import { usePremiumCatalog } from "./usePremiumCatalog";
 import { newDraft, type ProfileDraft } from "./api";
 import {
   Check,
@@ -69,6 +71,7 @@ import {
   Pencil,
   ArrowLeft,
   ListFilter,
+  Ellipsis,
   Settings as SettingsIcon,
   Settings2,
   SlidersHorizontal,
@@ -258,9 +261,16 @@ function AppWindow() {
   const { results: testResults, result, clearResult } = useProfileResults(library);
   const [modal, setModal] = useState<"import" | "delete" | "premium" | null>(null);
   const [importText, setImportText] = useState("");
-  const [premiumKey, setPremiumKey] = useState<string>();
+  const [premiumAction, setPremiumAction] = useState<PremiumAction | null>(null);
+  const premium = usePremiumCatalog(library, windows && isTauri() && !demoEnabled);
+  const directory = premium.view;
+  const testLibrary = useMemo(() => {
+    const id = premium.status?.profile_id;
+    if (!library || !id || premium.status?.country) return library;
+    return { ...library, profiles: library.profiles.filter(p => p.id !== id) };
+  }, [library, premium.status]);
   const [importIssue, setImportIssue] = useState("");
-  const amneziaKey = /^vpn:\/\/\S+$/i.test(importText.trim());
+  const amneziaKey = isAmneziaInput(importText);
   const importingSubscription = /^(?:https?|sbp):\/\/[^\s]+$/i.test(unwrapLink(importText));
   const [importGroupOverride, setImportGroupOverride] = useState<string | null>(null);
   const suggestedGroup = useMemo(() => defaultImportGroup(importText), [importText]);
@@ -329,7 +339,7 @@ function AppWindow() {
         : value.settings,
     );
     setSelected((old) =>
-      value.profiles.some((p) => p.id === old) ? old : value.selected,
+      (old && pendingLocation(old)) || value.profiles.some((p) => p.id === old) ? old : value.selected,
     );
   };
   async function task(action: () => Promise<void>) {
@@ -489,15 +499,24 @@ function AppWindow() {
     () => groupSuggestions(library?.profiles ?? [], suggestedGroup),
     [library, suggestedGroup],
   );
+  // The five-second library poll must preserve an unprovisioned selection.
+  // Drop it only if the account was forgotten or the location disappeared.
+  useEffect(() => {
+    if (selected && pendingLocation(selected) && !premium.locations.has(selected)) {
+      setSelected(library?.selected ?? null);
+      setPendingSwitch(null);
+    }
+  }, [selected, premium.locations, library?.selected]);
   const profiles = useMemo(
     () =>
-      (library?.profiles ?? [])
-        .filter((p) =>
-          `${p.name} ${p.server_label || ""} ${p.server} ${p.port} ${p.transport || ""} ${p.tls || ""} ${p.protocol} ${profileGroup(p)}`
-            .toLowerCase()
-            .includes(query.toLowerCase()),
-        ),
-    [library, query],
+      (directory?.profiles ?? []).filter((p) => {
+        if (!query) return true;
+        const country = premium.locations.get(p.id);
+        const extra = country ? "AWG " + countryAliases(country) : "";
+        return [p.name, p.server_label, p.server, p.port || "", p.transport, p.tls, p.protocol, profileGroup(p), extra]
+          .join(" ").toLowerCase().replaceAll("ё", "е").includes(query.trim().toLowerCase().replaceAll("ё", "е"));
+      }),
+    [directory, query, premium.locations],
   );
   const [protocolPicks, setProtocolPicks] = useState(readProtocolPicks);
   useEffect(() => {
@@ -540,7 +559,7 @@ function AppWindow() {
   };
   const sections = useMemo(
     () => {
-      const groups = (library ? connectionSections(library, profiles) : []).sort((a, b) => {
+      const groups = (directory ? connectionSections(directory, profiles) : []).sort((a, b) => {
         const rank = (key: string) => {
           const i = sectionOrder.indexOf(key);
           return i < 0 ? sectionOrder.length : i;
@@ -553,11 +572,11 @@ function AppWindow() {
       }
       return groups;
     },
-    [library, profiles, sectionOrder, sort, reverse, testResults, protocolPicks, selected, connected, runtime.profile_id, runtime.latency_ms],
+    [directory, profiles, sectionOrder, sort, reverse, testResults, protocolPicks, selected, connected, runtime.profile_id, runtime.latency_ms],
   );
   const allSections = useMemo(
-    () => (library ? connectionSections(library, library.profiles) : []),
-    [library],
+    () => (directory ? connectionSections(directory, directory.profiles) : []),
+    [directory],
   );
   const labels = useMemo(() => protocolLabels(allSections), [allSections]);
   const moveSection = (source: string, target: string, after: boolean) => {
@@ -600,8 +619,8 @@ function AppWindow() {
     if (context?.ids.some((id) => !visibleIds.has(id))) setContext(null);
   }, [visibleIds, checked, highlighted, context]);
   const actionProfile = highlighted ?? selected;
-  const active = library?.profiles.find((p) => p.id === runtime.profile_id);
-  const selectedProfile = library?.profiles.find((p) => p.id === selected);
+  const active = directory?.profiles.find((p) => p.id === runtime.profile_id);
+  const selectedProfile = directory?.profiles.find((p) => p.id === selected);
   useEffect(() => {
     if (selectedServer && selectedProfile)
       setProtocolPicks((old) => rememberProtocol(old, selectedServer, selectedProfile));
@@ -625,7 +644,7 @@ function AppWindow() {
   const selectProfile = (id: string) => {
     setSelected(id);
     setPendingSwitch(runtime.session_active && runtime.profile_id !== id ? id : null);
-    void call("select_profile", { id }).catch(journal.error);
+    if (!pendingLocation(id)) void call("select_profile", { id }).catch(journal.error);
     // The connection bar also works in Settings. Leave the hidden list as it was.
     if (!showingProfiles) return;
     selection.selectOne(id);
@@ -663,10 +682,42 @@ function AppWindow() {
     });
   };
   async function startConnection(id: string, preview: Settings | null) {
-    const profile = library?.profiles.find((item) => item.id === id);
+    const profile = directory?.profiles.find((item) => item.id === id);
     journal.beginConnection(id, connectionLabel(profile) || "Профиль");
     setRequestingProfile(profile ?? null);
     try {
+      if (pendingLocation(id)) {
+        const country = premium.locations.get(id);
+        let status = premium.status;
+        if (!country || !status) throw new Error("premium_location");
+        // This installation has one managed AWG profile. Only an explicit
+        // switch may stop it before requesting a different country.
+        if (runtime.session_active && status.profile_id === runtime.profile_id) {
+          const live = await call<PremiumStatus>("premium_refresh");
+          premium.update(live);
+          if (!live.native || live.profile_id !== status.profile_id)
+            throw new Error(live.issue ?? "premium_changed");
+          if (!live.countries.some(c => c.code === country.code && supportsAwg(c)))
+            throw new Error("premium_location");
+          if (live.limit != null && !live.devices.some(d => d.current) &&
+              (live.active ?? live.devices.length) >= live.limit) throw new Error("premium_limit");
+          status = live;
+          await call("disconnect");
+          runtimeEpoch.current++;
+          previewApplied.current = null;
+          setRuntime(offline);
+        }
+        const prepared = await call<Library>("premium_prepare", { code: country.code });
+        const provisioned = prepared.selected;
+        if (!provisioned || !prepared.profiles.some(p => p.id === provisioned && p.protocol === "amneziawg"))
+          throw new Error("premium_profile_expired");
+        premium.update({ ...status, country: country.code, profile_id: provisioned, issue: undefined });
+        accept(prepared);
+        setSelected(provisioned);
+        setPendingSwitch(runtime.session_active && runtime.profile_id !== provisioned ? provisioned : null);
+        id = provisioned;
+        void premium.load();
+      }
       await call("connect_profile", { id, preview });
       previewApplied.current = preview;
       runtimeEpoch.current++;
@@ -714,7 +765,7 @@ function AppWindow() {
     await startConnection(current.profile_id, preview);
     // Reapplying settings must not replace a pending picker choice with the
     // active server (including an automatic fallback).
-    if (selected && current.profile_id !== selected)
+    if (selected && !pendingLocation(selected) && current.profile_id !== selected)
       await call("select_profile", { id: selected });
   }
   const quickSettings = (patch: QuickSettingsPatch) =>
@@ -778,7 +829,7 @@ function AppWindow() {
     if (busy || connecting) return;
     selectProfile(id);
     if (runtime.session_active && runtime.profile_id !== id) {
-      const profile = library?.profiles.find((p) => p.id === id);
+      const profile = directory?.profiles.find((p) => p.id === id);
       if (profile) void connect(profile);
     }
   };
@@ -787,12 +838,49 @@ function AppWindow() {
       setHighlighted(profile.id);
       setEditor(await call<ProfileDraft>("get_profile", { id: profile.id }));
     });
-  const openPremium = windows ? (key?: string) => {
-    setPremiumKey(key);
-    setImportText("");
-    setImportIssue("");
-    setSubscriptionDialog(null);
-    setModal("premium");
+  const premiumActions: PremiumActions | undefined = premium.status ? {
+    status: premium.status,
+    locations: premium.locations,
+    refresh: () => void task(() => premium.load(true)),
+    active: runtime.session_active && runtime.profile_id === premium.status.profile_id,
+    open: action => {
+      setContext(null);
+      setPremiumAction(action);
+      setModal("premium");
+    },
+    connect: id => {
+      selectProfile(id);
+      if (phoneLayout) returnHome();
+      void connect({ id });
+    },
+  } : undefined;
+  const addPremium = windows ? async (input: string) => {
+    const key = unwrapLink(input);
+    const status = await call<PremiumStatus>("premium_add", { key });
+    premium.update(status);
+    const catalog = premiumCatalog(library, status);
+    const first = catalog.locations.keys().next().value;
+    if (!runtime.session_active && first) {
+      setSelected(status.profile_id && catalog.locations.has(status.profile_id) ? status.profile_id : first);
+      setPendingSwitch(null);
+    }
+    setQuery("");
+    setCollapsed(old => {
+      const next = new Set(old);
+      next.delete(premiumSection);
+      return next;
+    });
+    setPage("profiles");
+    if (phoneLayout) setDrawer(true);
+    requestAnimationFrame(() => {
+      const viewport = selection.container.current;
+      const row = viewport?.querySelector<HTMLElement>('[data-section-key="' + premiumSection + '"]');
+      if (viewport && row) {
+        const top = viewport.getBoundingClientRect().top + (viewport.querySelector("thead")?.offsetHeight ?? 0);
+        const delta = row.getBoundingClientRect().top - top;
+        if (delta < 0 || delta > viewport.clientHeight - 100) viewport.scrollTop += delta;
+      }
+    });
   } : undefined;
   const reviewImport = (text: string) => {
     if (/^(?:https?|sbp):\/\/[^\s]+$/i.test(unwrapLink(text))) {
@@ -803,6 +891,20 @@ function AppWindow() {
       }
       return;
     }
+    if (addPremium && isAmneziaInput(text)) {
+      const key = unwrapLink(text);
+      void task(async () => {
+        if (await call<boolean>("premium_is_key", { text: key })) {
+          setSubscriptionDialog({ url: key });
+        } else {
+          showProfileImport(key);
+        }
+      });
+      return;
+    }
+    showProfileImport(text);
+  };
+  const showProfileImport = (text: string) => {
     subscriptionImport.clearError();
     setImportIssue("");
     setImportText(profilePreview(text));
@@ -817,24 +919,23 @@ function AppWindow() {
       return;
     }
     void task(async () => {
-      const value = await call<Library>("import_profiles", {
-        text: importText,
-        group: importGroup,
-      }).catch((err) => {
-        const code = err instanceof Error ? err.message : String(err);
-        if (code === "amnezia_subscription_key" && openPremium) {
-          openPremium(importText.trim());
-          return null;
+      try {
+        const text = amneziaKey ? unwrapLink(importText) : importText;
+        if (addPremium && amneziaKey && await call<boolean>("premium_is_key", { text })) {
+          await addPremium(text);
+        } else {
+          const value = await call<Library>("import_profiles", { text, group: importGroup });
+          accept(value);
+          setSelected(value.selected);
         }
+        setImportText("");
+        setModal(null);
+      } catch (err) {
+        const code = err instanceof Error ? err.message : String(err);
         const problem = errorText(code);
-        setImportIssue(problem === code ? "Проверьте ссылку и формат файла. Подробности в журнале." : problem);
-        throw err;
-      });
-      if (!value) return;
-      accept(value);
-      setSelected(value.selected);
-      setImportText("");
-      setModal(null);
+        setImportIssue(problem === code ? "Проверьте ссылку и формат файла." : problem);
+        if (!amneziaKey || problem !== code) throw err;
+      }
     });
   };
 
@@ -846,7 +947,7 @@ function AppWindow() {
   const powerButton = (large: boolean) => {
     const choose = needsProfile && large;
     const label = large && connecting && !busy && runtime.session_active && !switchReady ? "Отменить"
-      : choose ? (library?.profiles.length ? "Выбрать сервер" : "Добавить профиль")
+      : choose ? (directory?.profiles.length ? "Выбрать сервер" : "Добавить профиль")
       : switchReady ? "Переключить" : runtime.session_active ? "Отключить" : "Подключить";
     return <ConnectionOrb
       large={large}
@@ -908,7 +1009,7 @@ function AppWindow() {
             >
               <List size={18} />
               <span>Профили</span>
-              <b>{library?.profiles.length ?? 0}</b>
+              <b>{directory?.profiles.length ?? 0}</b>
             </button>}
             {(isAndroid || (compact && windows)) && (
               <button
@@ -1011,7 +1112,7 @@ function AppWindow() {
               data-sheet={sheetEnabled ? (drawer ? "open" : "closed") : undefined}>
               {sheetEnabled && (
                 <ProfileStrip open={drawer} handle={sheet.handle}
-                  name={currentServer?.label || currentProfile?.name || (library.profiles.length ? "Выберите сервер" : "Нет профилей")}
+                  name={currentServer?.label || currentProfile?.name || (directory?.profiles.length ? "Выберите сервер" : "Нет профилей")}
                   detail={switchReady ? "Переключиться на" : currentServer?.sectionLabel}
                   protocol={currentProfile && labels.get(currentProfile.id)}
                   latency={currentProfile ? delayFor(currentProfile.id).ms : null}
@@ -1038,7 +1139,6 @@ function AppWindow() {
                     )}
                   </div>
                   <ConfigurationMenu
-                    onPremium={openPremium}
                     onSubscription={() => setSubscriptionDialog({ url: "" })}
                     disabled={
                       !showingProfiles || busy || !!modal || !!editor || !!subscriptionDialog
@@ -1050,7 +1150,8 @@ function AppWindow() {
                     onError={journal.error}
                   />
                   <ProfileActions
-                    library={library}
+                    library={testLibrary ?? library}
+                    premium={premiumActions}
                     connecting={connecting}
                     visible={visibleProfiles}
                     labels={labels}
@@ -1114,7 +1215,7 @@ function AppWindow() {
                     />
                   )}
                   <table aria-label="Список профилей">
-                    {(library.profiles.length > 0 || library.subscriptions.length > 0) && <thead>
+                    {(!!directory?.profiles.length || !!directory?.subscriptions.length) && <thead>
                       <tr ref={profileColumns.ref}>
                         {profileHeaders.map(([key, label, className], index) => {
                           const direction = sort !== key ? "none" :
@@ -1137,12 +1238,12 @@ function AppWindow() {
                       </tr>
                     </thead>}
                     <tbody>
-                      {!library.profiles.length && !library.subscriptions.length && !query ? (
+                      {!directory?.profiles.length && !directory?.subscriptions.length && !query ? (
                         <tr>
                           <td colSpan={PROFILE_COLUMNS}>
                             <div className="start-profiles">
                               <h2>Первое подключение</h2>
-                              <p>Вставьте ссылку на подписку или откройте файл с профилями.</p>
+                              <p>Вставьте ссылку или ключ подписки, отсканируйте QR-код или откройте файл.</p>
                               <div className="start-actions">
                               <button className="button primary" disabled={busy}
                                 onClick={() => setSubscriptionDialog({ url: "" })}>
@@ -1152,15 +1253,17 @@ function AppWindow() {
                                 onClick={() => reviewImport("")}>
                                 <FileUp size={14} /> Импортировать профиль
                               </button>
-                              {openPremium && <button className="button" disabled={busy} onClick={() => openPremium()}>
-                                <ShieldCheck size={14} /> Amnezia Premium
-                              </button>}
                               </div>
                             </div>
                           </td>
                         </tr>
                       ) : <ConnectionRows
                         sections={sections}
+                        premium={premiumActions}
+                        premiumMenu={button => {
+                          const r = button.getBoundingClientRect();
+                          setContext({ x: r.right, y: r.bottom, ids: [], sectionKey: premiumSection });
+                        }}
                         options={subscriptionOptions}
                         setOptions={setSubscriptionOptions}
                         replaceLink={(replaceId) => setSubscriptionDialog({ url: "", replaceId })}
@@ -1173,6 +1276,7 @@ function AppWindow() {
                         displayedProtocol={displayedProtocol}
                         moveSection={moveSection}
                         render={(profile, server) => {
+                          const location = premium.locations.has(profile.id);
                           const checkedId = checked.has(profile.id) ? profile.id
                             : server.profiles.find((item) => checked.has(item.id))?.id;
                           const rowSelected = !!checkedId || (isAndroid && selected === profile.id);
@@ -1196,7 +1300,8 @@ function AppWindow() {
                               // Both clicks have already toggled the row. Keep the edit target
                               // selected without changing the protocol used for connections.
                               selection.selectOne(profile.id);
-                              edit(profile);
+                              if (location) chooseProtocol(profile.id);
+                              else edit(profile);
                             }}
                             tabIndex={0}
                             aria-selected={rowSelected}
@@ -1285,20 +1390,22 @@ function AppWindow() {
                               onDoubleClick={(event) => event.stopPropagation()}>
                               <button
                                 className="icon-button"
-                                aria-label={`Изменить ${profile.name}`}
+                                aria-label={location ? "Действия с локацией " + server.label : `Изменить ${profile.name}`}
                                 onClick={(e) => {
                                   e.stopPropagation();
-                                  edit(profile);
+                                  if (!location) return edit(profile);
+                                  const r = e.currentTarget.getBoundingClientRect();
+                                  setContext({ x: r.right, y: r.bottom, ids: [profile.id], origin: "row" });
                                 }}
                               >
-                                <Pencil size={14} />
+                                {location ? <Ellipsis size={15} /> : <Pencil size={14} />}
                               </button>
                             </td>
                           </tr>;
                         }}
                       />}
                     </tbody>
-                    {(profiles.length > 0 || (!query && library.subscriptions.length > 0)) && (
+                    {(profiles.length > 0 || (!query && !!directory?.subscriptions.length)) && (
                       <tfoot>
                         <tr
                           className="table-blank"
@@ -1357,7 +1464,10 @@ function AppWindow() {
                 setDraft={setSettings}
                 onSave={saveSettings}
                 onManualProxyChange={manualProxyChange}
-                accept={accept}
+                accept={value => {
+                  accept(value);
+                  if (premium.status?.profile_id) void premium.load();
+                }}
                 task={task}
                 busy={busy}
               />
@@ -1386,7 +1496,7 @@ function AppWindow() {
             <div className="home-body">
               <div className="home-status">
                 <h1 role="status">{needsProfile && !connecting
-                  ? (library.profiles.length ? "Выбрать сервер" : "Добавить профиль")
+                  ? (directory?.profiles.length ? "Выбрать сервер" : "Добавить профиль")
                   : switchReady && !connecting ? "Переключить сервер" : statusLabel}</h1>
                 {connecting && displayedProfile && <span className="current-server">{connectionLabel(displayedProfile)}</span>}
                 {!connecting && switchReady && <span className="current-server">Сейчас {connectionLabel(active)}</span>}
@@ -1489,7 +1599,7 @@ function AppWindow() {
                   ? runtime.mode === "vpn"
                     ? "VPN устройства"
                     : "Прокси включён"
-                  : profileCaption(displayedProfile) || (library.profiles.length ? "Выберите профиль" : "Нет профилей")}
+                  : profileCaption(displayedProfile) || (directory?.profiles.length ? "Выберите профиль" : "Нет профилей")}
               </span>
               {indicators}
             </div>
@@ -1590,7 +1700,7 @@ function AppWindow() {
       </main>
       {subscriptionDialog && (
         <SubscriptionAdd
-          onPremium={openPremium}
+          onPremium={addPremium}
           initialUrl={subscriptionDialog.url}
           replaceId={subscriptionDialog.replaceId}
           close={() => setSubscriptionDialog(null)}
@@ -1617,17 +1727,13 @@ function AppWindow() {
           onClose={() => setEditor(null)}
         />
       )}
-      {modal === "premium" && (
-        <PremiumDialog
-          initialKey={premiumKey}
-          clearInitialKey={() => setPremiumKey(undefined)}
-          connect={(id) => void connect({ id })}
-          close={() => { setPremiumKey(undefined); setModal(null); }}
-          accept={(value) => {
-            accept(value);
-            setQuery("");
-            setSelected(value.selected);
-          }}
+      {modal === "premium" && premiumAction && premium.status && (
+        <PremiumActionDialog
+          action={premiumAction}
+          status={premium.status}
+          setStatus={premium.update}
+          close={() => { setPremiumAction(null); setModal(null); }}
+          accept={accept}
         />
       )}
       {modal && modal !== "premium" && (
@@ -1661,7 +1767,7 @@ function AppWindow() {
             </header>
             {modal === "import" ? (
               <form onSubmit={onImport}>
-                {!importingSubscription && (
+                {!importingSubscription && !amneziaKey && (
                   <>
                     <label>
                       Группа
@@ -1681,7 +1787,7 @@ function AppWindow() {
                   <textarea
                     autoFocus
                     rows={9}
-                    value={amneziaKey ? "Ключ Amnezia" : importText}
+                    value={amneziaKey ? "Код скрыт" : importText}
                     readOnly={amneziaKey}
                     autoComplete="off"
                     onChange={(e) => {
@@ -1701,8 +1807,8 @@ function AppWindow() {
                   <X size={14} />Очистить ключ
                 </button>}
                 {!importIssue && <small id="import-help" className="import-help" role="status">
-                  {amneziaKey && openPremium
-                    ? "Профиль устройства будет добавлен в библиотеку. Для подписки откроется раздел Amnezia Premium."
+                  {amneziaKey && addPremium
+                    ? "После импорта профили и доступные серверы появятся в общем списке."
                     : importingSubscription
                     ? "Похоже на подписку. Профили будут обновляться по этой ссылке."
                     : "Поддерживаются ссылки, файлы .conf для AmneziaWG и WireGuard, JSON и Clash. Файл SBP можно открыть кнопкой «Из файла»."}

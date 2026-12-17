@@ -1,6 +1,9 @@
 import { ServerChevron } from "./ServerChevron";
 import { ScrollPane } from "./OverlayScrollbar";
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { AmneziaQr, maxQrParts, QrError, type QrProgress } from "./amneziaQr";
+import { useDialogFocus } from "./useDialogFocus";
 import {
   ClipboardPaste,
   FileCode2,
@@ -11,7 +14,7 @@ import {
   Route,
   ScanQrCode,
   Link2,
-  MonitorSmartphone,
+  X,
 } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import { errorText, isAndroid, protocols } from "./api";
@@ -22,16 +25,24 @@ export const customProfiles = [
   ["chain", "Цепочка прокси", Route, "Proxy Chain"],
 ] as const;
 
+function imageData(image: File): Promise<string> {
+  if (image.size > 18 * 1024 * 1024) return Promise.reject("image_too_large");
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result).split(",")[1]);
+    reader.onerror = reader.onabort = () => reject("invalid_image");
+    reader.readAsDataURL(image);
+  });
+}
+
 export function ConfigurationMenu({
   disabled,
   onCreate,
   onImport,
   onError,
   onSubscription,
-  onPremium,
 }: {
   onSubscription: () => void;
-  onPremium?: () => void;
   disabled: boolean;
   onCreate: (p: string) => void;
   onImport: (s: string) => void;
@@ -40,27 +51,70 @@ export function ConfigurationMenu({
   const [busy, setBusy] = useState(false);
   const menu = useRef<HTMLDetailsElement>(null),
     file = useRef<HTMLInputElement>(null);
-  async function read(
-    command: "read_clipboard" | "scan_qr_screen",
-    data?: string,
-  ) {
+  const [qr] = useState(() => new AmneziaQr());
+  const [progress, setProgress] = useState<QrProgress | null>(null);
+  const [scanError, setScanError] = useState("");
+  const sequence = useRef(0);
+  const cancel = () => {
+    sequence.current++;
+    qr.reset();
+    setProgress(null);
+    setBusy(false);
+    setScanError("");
+  };
+  const dialog = useDialogFocus(!!progress, cancel);
+  useEffect(() => () => { sequence.current++; qr.reset(); }, [qr]);
+  useEffect(() => {
+    if (!progress || busy) return;
+    const timer = window.setTimeout(cancel, 120_000);
+    return () => window.clearTimeout(timer);
+  }, [progress, busy]);
+  async function read(command: "read_clipboard" | "scan_qr_screen" | File[]) {
     if (busy || disabled) return;
+    const request = ++sequence.current;
     setBusy(true);
+    setScanError("");
     if (menu.current) menu.current.open = false;
     try {
-      if (data !== undefined) {
-        const result = await invoke<string[]>("scan_qr_image", { data });
-        onImport(result.join("\n"));
-      } else if (command === "read_clipboard") {
-        onImport(await invoke<string>(command));
+      if (command === "read_clipboard") {
+        const text = await invoke<string>(command);
+        if (sequence.current === request) onImport(text);
+        return;
+      }
+      const codes: string[] = [];
+      if (command === "scan_qr_screen") {
+        codes.push(...await invoke<string[]>(command));
       } else {
-        const result = await invoke<string[]>(command);
-        onImport(result.join("\n"));
+        if (command.length > maxQrParts) throw new QrError("Выберите не более " + maxQrParts + " изображений.");
+        for (const image of command) {
+          const data = await imageData(image);
+          if (sequence.current !== request) return;
+          codes.push(...await invoke<string[]>("scan_qr_image", { data }));
+          if (sequence.current !== request) return;
+        }
+      }
+      if (sequence.current !== request) return;
+      const result = qr.read(codes);
+      if ("text" in result) {
+        setProgress(null);
+        onImport(result.text);
+      } else {
+        if (progress?.received === result.received) setScanError("Эта часть уже добавлена.");
+        setProgress(result);
       }
     } catch (e) {
-      onError(errorText(e));
+      if (sequence.current !== request) return;
+      const code = e instanceof Error ? e.message : String(e);
+      const message = errorText(code);
+      if (e instanceof QrError) {
+        cancel();
+        onError(e.message);
+      } else {
+        const report = progress ? setScanError : onError;
+        report(message === code ? "Не удалось прочитать данные для импорта." : message);
+      }
     } finally {
-      setBusy(false);
+      if (sequence.current === request) setBusy(false);
     }
   }
   useEffect(() => {
@@ -173,14 +227,6 @@ export function ConfigurationMenu({
               <Link2 size={15} />
               Добавить подписку
             </button>
-            {onPremium && (
-              <button onClick={() => {
-                if (menu.current) menu.current.open = false;
-                onPremium();
-              }}>
-                <MonitorSmartphone size={15} />Amnezia Premium
-              </button>
-            )}
             <button
               onClick={() => {
                 if (menu.current) menu.current.open = false;
@@ -227,22 +273,49 @@ export function ConfigurationMenu({
         ref={file}
         hidden
         type="file"
+        multiple
         accept="image/png,image/jpeg,image/webp,image/bmp"
         onChange={(e) => {
-          const image = e.target.files?.[0];
+          const images = Array.from(e.target.files ?? []);
           e.target.value = "";
-          if (!image) return;
-          if (image.size > 18 * 1024 * 1024) {
-            onError("Изображение больше 18 МБ.");
-            return;
-          }
-          const reader = new FileReader();
-          reader.onload = () =>
-            void read("scan_qr_screen", String(reader.result).split(",")[1]);
-          reader.onerror = () => onError("Не удалось прочитать файл.");
-          reader.readAsDataURL(image);
+          if (images.length) void read(images);
         }}
       />
+      {progress && createPortal(
+        <div className="modal-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) cancel(); }}>
+          <section ref={dialog} className="modal subscription-dialog ui-compact-form"
+            role="dialog" aria-modal="true" aria-label="Части QR-кода"
+            onKeyDown={(e) => {
+              if (!e.ctrlKey && !e.metaKey) return;
+              e.stopPropagation();
+              if (!isAndroid && e.code === "KeyS") {
+                e.preventDefault();
+                void read("scan_qr_screen");
+              }
+            }}>
+            <div className="subscription-add-heading">
+              <h2>Части QR-кода</h2>
+              <button type="button" className="icon-button" aria-label="Отмена" onClick={cancel}>
+                <X size={15} />
+              </button>
+            </div>
+            <p className="editor-note" role="status">
+              Считано {progress.received} из {progress.total}. Отсканируйте часть {progress.next} или выберите остальные изображения.
+            </p>
+            {scanError && <p className="editor-note" role="alert">{scanError}</p>}
+            <div className="subscription-add-actions">
+              {!isAndroid && <button className="button primary" disabled={busy || disabled}
+                onClick={() => void read("scan_qr_screen")}>
+                <ScanQrCode size={14} />QR на экране
+              </button>}
+              <button className="button" disabled={busy || disabled} onClick={() => file.current?.click()}>
+                <FileImage size={14} />QR из изображения
+              </button>
+            </div>
+          </section>
+        </div>,
+        menu.current?.closest(".app") ?? document.body,
+      )}
     </>
   );
 }

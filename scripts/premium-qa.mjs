@@ -19,6 +19,9 @@ const server = await createServer({
         import { demo } from "./demo";
         window.isTauri = true;
         window.actions = [];
+        window.libraryReads = 0;
+        window.screenScans = [];
+        const validKey = key => key === "vpn://qa-native" || key === "vpn://qa-native" + "A".repeat(850);
         mockWindows("main");
         const profile = { id: "qa-device", server: "de.example.invalid", port: 443 };
         const empty = { saved: false, native: false, countries: [], devices: [] };
@@ -53,30 +56,28 @@ const server = await createServer({
             window.actions.push(command + (detail === undefined ? "" : ":" + detail));
           }
           switch (command) {
+            case "library": window.libraryReads++; return demo.call(command, args);
+            case "active_connections":
+            case "engine_events":
+            case "traffic_events": return [];
+            case "premium_is_key": return validKey(args.text);
             case "premium_status": return account;
             case "premium_add":
               if (account.saved) throw "premium_replace_required";
-              if (args.key === "vpn://qa-native") {
+              if (validKey(args.key)) {
                 account = { saved: true, native: true, countries, devices, active: 3, limit: 7, expires: "2027-01-30" };
-              } else if (args.key === "vpn://qa-limited") {
-                account = { saved: true, native: false, countries, devices: [], issue: "premium_gateway_not_configured" };
               } else if (args.key === "vpn://qa-empty") {
-                account = { ...empty, saved: true, issue: "premium_gateway_not_configured" };
+                account = { ...empty, saved: true, issue: "premium_timeout" };
               } else throw "invalid_premium_key";
               return account;
             case "premium_forget": return account = empty;
-            case "premium_refresh":
-              if (window.failRefresh) throw "premium_network";
-              if (window.offline) return { ...empty, saved: true, issue: "premium_timeout" };
-              account = { ...account, limit: window.full ? account.active : 7 };
-              return account;
+            case "premium_refresh": return account;
             case "premium_revoke":
               if (args.id === "local-opaque") throw "premium_active";
               if (!account.devices.some(d => d.id === args.id)) throw "premium_changed";
               if (args.id === "file-opaque") account = { ...account, countries };
               return account = { ...account, active: account.active - 1, devices: account.devices.filter(d => d.id !== args.id) };
             case "premium_issue_file":
-              if (window.failIssue) throw "premium_limit";
               if (args.code !== "jp" || account.active >= account.limit ||
                 account.devices.some(d => d.id === "file-opaque")) throw "premium_limit";
               account = { ...account, active: account.active + 1,
@@ -85,11 +86,16 @@ const server = await createServer({
                   id: "file-opaque", name: "Файл AmneziaWG", file: true, location: "Japan", current: false, last_seen: "",
                 }] };
               return profile;
-            case "premium_prepare":
+            case "premium_prepare": {
               if (window.failPrepare) throw "premium_limit";
               if (args.code !== "nl" || !account.native) throw "premium_location";
-              return { ...await demo.call("library"), selected: "amsterdam-amneziawg" };
-            case "pick_premium_file": return profile;
+              const library = await demo.call("import_profiles", {
+                group: "Managed", text: "amneziawg://managed.example.invalid:443#QA",
+              });
+              window.realId = library.profiles.at(-1).id;
+              account = { ...account, country: "nl", profile_id: window.realId };
+              return { ...library, selected: window.realId };
+            }
             case "open_premium":
               if (args.useSaved !== account.saved) throw "premium_dashboard_unavailable";
               args.events.onmessage(window.badDownload ? { Err: "vpn://qa-unknown" } : { Ok: profile });
@@ -103,7 +109,9 @@ const server = await createServer({
             case "import_premium_profile":
               if (args.id !== profile.id) throw "premium_profile_expired";
               return demo.call("library");
-            case "read_clipboard": return "vpn://qa-native";
+            case "read_clipboard": return window.clip ?? "vpn://qa-native";
+            case "scan_qr_image":
+            case "scan_qr_screen": return window.screenScans.shift() ?? ["vpn://qa-native"];
             case "import_profiles":
               if (args.text.startsWith("vpn://")) throw "amnezia_subscription_key";
               break;
@@ -130,290 +138,310 @@ try {
   page.setDefaultNavigationTimeout(60000);
   page.setDefaultTimeout(15000);
   await page.goto(server.resolvedUrls.local[0]);
-  const dialog = page.getByRole("dialog", { name: "Amnezia Premium" });
+
+  const dialog = page.getByRole("dialog");
   const btn = name => dialog.getByRole("button", { name, exact: true });
-  const field = dialog.getByLabel("Ключ подписки", { exact: true });
+  const input = dialog.getByLabel("Ссылка подписки", { exact: true });
   const alert = dialog.getByRole("alert");
-  const menu = async name => {
-    await page.locator("details.configuration-menu > summary").click();
-    await page.locator(".configuration-menu").getByText(name, { exact: true }).click();
-  };
-  const actions = async expected => {
-    const actual = await page.evaluate(() => window.actions.splice(0));
-    assert.deepEqual(actual, expected);
-  };
-  const check = async label => {
-    await expect(dialog).toHaveAttribute("aria-busy", "false");
-    assert(await dialog.evaluate(el => {
-      const bounds = el.getBoundingClientRect();
-      return el.scrollWidth <= el.clientWidth && bounds.left >= 0 && bounds.right <= innerWidth &&
-        bounds.top >= 0 && bounds.bottom <= innerHeight;
-    }), label + " overflows");
-    const gap = await dialog.locator("h2").evaluate(el => {
-      const label = document.createRange();
-      label.selectNodeContents(el.lastChild);
-      return label.getBoundingClientRect().left - el.querySelector("svg").getBoundingClientRect().right;
-    });
-    assert(gap >= 6);
+  const group = page.locator('[data-section-key="amnezia:premium"]');
+  const row = code => page.locator('[data-profile-id="amnezia:premium:' + code + '"]');
+  const search = page.getByLabel("Поиск профилей", { exact: true });
+  const context = page.locator(".profile-context");
+  const item = name => context.getByRole("menuitem", { name: new RegExp("^" + name + "(?: |$)") });
+  const esc = () => page.keyboard.press("Escape");
+  const calls = () => page.evaluate(() => window.actions);
+  const count = async name => (await calls()).filter(c => c === name).length;
+  const check = async (label, target = dialog) => {
+    await expect(target).toBeVisible();
+    await expect.poll(() => target.evaluate(el => {
+      const r = el.getBoundingClientRect();
+      return el.scrollWidth <= el.clientWidth && r.left >= 0 && r.right <= innerWidth &&
+        r.top >= 0 && r.bottom <= innerHeight;
+    }), { message: label + " overflows" }).toBe(true);
     assert(!await page.evaluate(() => /vpn:\/\/qa-|remote-opaque|local-opaque|file-opaque|9ed31d8a-/.test(
       document.body.innerHTML + JSON.stringify(localStorage) + JSON.stringify(sessionStorage)
     )), "Sensitive value in the document or storage");
-    await dialog.screenshot({ path: output + "/" + label + ".png", animations: "disabled" });
+    await page.screenshot({ path: output + "/" + label + ".png", animations: "disabled" });
   };
+  const openAdd = async () => {
+    const menu = page.locator("details.configuration-menu");
+    await menu.locator("summary").click();
+    await expect(menu.getByText("Amnezia Premium", { exact: true })).toHaveCount(0);
+    await menu.getByText("Добавить подписку", { exact: true }).click();
+    await expect(input).toBeVisible();
+  };
+  const masked = async () => {
+    await expect(input).toHaveValue("Ключ Amnezia");
+    await expect(input).toHaveAttribute("readonly", "");
+    await expect(btn("Добавить подписку")).toBeEnabled();
+  };
+  const submit = async () => {
+    await masked();
+    await btn("Добавить подписку").click();
+    await expect(dialog).toHaveCount(0);
+    await expect(group).toBeVisible();
+  };
+  const openContext = async target => {
+    await target.click({ button: "right" });
+    await expect(context).toBeVisible();
+    await expect(item("Устройства")).toBeVisible();
+    await expect(context.getByText("Удалить", { exact: true })).toHaveCount(0);
+    await expect(context.getByText("Редактировать", { exact: true })).toHaveCount(0);
+  };
+  const choose = async (target, name) => {
+    await openContext(target);
+    await item(name).click();
+    await expect(context).toHaveCount(0);
+  };
+  const forget = async () => {
+    await choose(group, "Забыть ключ");
+    await btn("Удалить ключ").click();
+    await expect(dialog).toHaveCount(0);
+    await expect(group).toHaveCount(0);
+  };
+  const shortcut = async key => {
+    await page.evaluate(() => document.activeElement?.blur());
+    await page.keyboard.press("Control+" + key);
+  };
+  const addAWG = "premium_prepare:nl";
+  const waitForPoll = async () => {
+    const start = await page.evaluate(() => window.libraryReads);
+    await expect.poll(() => page.evaluate(() => window.libraryReads), { timeout: 8000 }).toBeGreaterThan(start);
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  };
+  const caption = page.locator(".connection-caption:visible").first();
+  const orb = page.locator(".connection-orb:visible");
+  const issue = "premium_issue_file:jp";
+  const save = btn("Сохранить для другого устройства");
 
-  // Reject invalid input without echoing the key. Test the original web-only import and export.
-  await menu("Amnezia Premium");
-  await expect(field).toHaveAttribute("type", "password");
-  await check("account");
-  await field.fill("vpn://qa-invalid");
-  await field.press("Enter");
+  // A pasted key has a masked preview. No subscription changes before explicit submission.
+  await openAdd();
+  await input.fill("vpn://qa-invalid");
+  await masked();
+  assert.equal(await count("premium_add"), 0);
+  await btn("Добавить подписку").click();
   await expect(alert).toContainText("Проверьте ключ");
-  await expect(field).toHaveValue("");
   await check("invalid");
+  await btn("Очистить ключ").click();
+  await btn("Вставить ссылку из буфера обмена").click();
+  await masked();
+  await check("subscription");
+  await submit();
+  await expect(row("nl")).toContainText("Нидерланды");
+  await expect(row("jp")).toContainText("Япония");
+  await expect(row("fr")).toHaveCount(0);
+  await expect(page.locator('[data-profile-id^="amnezia:premium:"]')).toHaveCount(57);
+  await group.scrollIntoViewIfNeeded();
+  await check("catalog", group);
+  const badge = group.locator(".section-kind");
+  await expect(badge).toHaveText("AMNEZIA");
+  await expect(group.locator("strong")).toHaveText("Premium");
+  await expect(page.locator(".subscription-row .section-kind").first()).toHaveText("SBP");
+  await openContext(group);
+  await expect(item("Обновить подписку")).toBeVisible();
+  await expect(item("Забыть ключ")).toBeVisible();
+  await expect(item("Для другого устройства")).toHaveCount(0);
+  await check("group-menu", context);
+  await esc();
+  await choose(group, "Обновить подписку");
+  await expect.poll(() => count("premium_refresh")).toBe(1);
+
+  await search.fill("яПОния");
+  await expect(row("jp")).toBeVisible();
+  await expect(row("nl")).toHaveCount(0);
+  await openContext(row("jp").getByText("AWG", { exact: true }).first());
+  await expect(item("Выбрать активным")).toBeVisible();
+  await expect(item("Подключиться")).toBeVisible();
+  await check("protocol-menu", context);
+  await item("Выбрать активным").click();
+  await expect(caption).toContainText("Япония");
+  await waitForPoll();
+  await expect(caption).toContainText("Япония");
+  assert.equal(await count("open_premium:true"), 0);
+  assert(!(await calls()).some(c => c.startsWith("premium_prepare") || c.startsWith("connect_profile")));
+  await choose(row("jp"), "Для другого устройства");
+  await expect(dialog).toContainText("одно место в подписке");
+  await check("issue");
+  await btn("Отмена").click();
+  assert.equal(await count(issue), 0);
+  await choose(row("jp"), "Для другого устройства");
+  await btn("Выпустить файл").click();
+  await expect(save).toBeEnabled();
+  await check("file");
+  await page.evaluate(() => window.failSave = true);
+  await save.click();
+  await expect(alert).toContainText("Не удалось сохранить");
+  await esc();
+  await expect(btn("Закрыть без сохранения")).toBeVisible();
+  await esc();
+  await page.evaluate(() => { window.failSave = false; window.cancelSave = true; });
+  await save.click();
+  await expect(save).toBeEnabled();
+  await page.evaluate(() => window.cancelSave = false);
+  await save.click();
+  await expect(dialog).toHaveCount(0);
+  assert.equal(await count(issue), 1);
+
+  await search.fill("");
+  await choose(group, "Устройства");
+  await expect(btn("Отозвать файл Japan")).toBeEnabled();
+  await check("devices");
+  await page.setViewportSize(compact);
+  await check("compact-devices");
+  await btn("Отозвать файл Japan").click();
+  await btn("Отозвать файл").click();
+  await expect(btn("Отозвать файл Japan")).toHaveCount(0);
+  await btn("Отключить Ноутбук").click();
+  await btn("Отключить устройство").click();
+  await expect(alert).toContainText("отключите активное подключение");
+  await btn("Отключить Планшет").click();
+  await esc();
+  await btn("Отключить Планшет").click();
+  await btn("Отключить устройство").click();
+  await expect(btn("Отключить Планшет")).toHaveCount(0);
+  assert.equal(await count("premium_revoke:file-opaque"), 1);
+  assert.equal(await count("premium_revoke:remote-opaque"), 1);
+  await btn("Закрыть").click();
+  await expect(dialog).toHaveCount(0);
+  if (!await search.isVisible()) await page.locator(".profile-strip").click();
+  await search.fill("Japan");
+  await expect(row("jp")).toBeVisible();
+  await check("compact-catalog", row("jp"));
+  for (const width of [320, 360, 414]) {
+    await page.setViewportSize({ width, height: compact.height });
+    await expect(badge).toBeVisible();
+    await expect.poll(() => group.evaluate(el =>
+      [...el.querySelectorAll(".tree-toggle, .section-kind, strong, .subscription-band")].every(
+        item => item.scrollWidth <= item.clientWidth + 1))).toBe(true);
+    await check("compact-tag-" + width, group);
+  }
+  await page.setViewportSize(compact);
+  await openContext(row("jp"));
+  await check("compact-menu", context);
+  await item("Для другого устройства").click();
+  await btn("Выпустить файл").click();
+  await expect(save).toBeEnabled();
+  await check("compact-file");
+  await esc();
+  await btn("Закрыть без сохранения").click();
+  await expect(dialog).toHaveCount(0);
+  assert.equal(await count("discard_premium_profile"), 1);
+  assert.equal(await count(issue), 2);
+  await page.setViewportSize(desktop);
+  await search.fill("");
+
+  // The cabinet is only opened explicitly, never as part of key import.
   await page.evaluate(() => window.badDownload = true);
-  await btn("Открыть кабинет").click();
+  await choose(group, "Открыть кабинет");
   await expect(alert).toContainText("Не удалось выполнить действие");
   await check("download-error");
   await page.evaluate(() => window.badDownload = false);
   await btn("Открыть кабинет").click();
-  await expect(btn("Добавить на этот ПК")).toBeVisible();
-  await check("profile");
-  await btn("Сохранить для другого устройства").click();
-  await expect(dialog.getByRole("status")).toContainText("Файл сохранён");
-  await btn("Открыть файл .conf").click();
-  await btn("Отмена").click();
-  await btn("Закрыть Amnezia Premium").click();
-  await expect(dialog).toBeHidden();
-  await actions([
-    "premium_status", "premium_add", "open_premium:false", "open_premium:false",
-    "save_premium_profile", "pick_premium_file", "discard_premium_profile", "close_premium",
-  ]);
-
-  await menu("Amnezia Premium");
-  await page.setViewportSize(compact);
-  await check("compact");
-  await btn("Открыть файл .conf").click();
-  await check("compact-profile");
   await btn("Добавить на этот ПК").click();
-  await expect(dialog).toBeHidden();
-  await actions(["premium_status", "pick_premium_file", "import_premium_profile", "close_premium"]);
+  await expect(dialog).toHaveCount(0);
+  assert.equal(await count("import_premium_profile"), 1);
+  await choose(group, "Забыть ключ");
+  await esc();
+  await expect(group).toBeVisible();
+  await forget();
 
-  // A saved key can list countries even when only the official cabinet can issue a profile.
-  await page.setViewportSize(desktop);
-  await menu("Добавить подписку");
-  await page.getByLabel("Ссылка подписки", {exact: true}).fill("vpn://qa-limited");
-  await expect(dialog).toContainText("Нидерланды");
-  await expect(dialog).toContainText("Для подключения нужен профиль из кабинета");
-  await expect(dialog).toContainText("Файлы конфигурации");
-  await expect(dialog).toContainText("одно место в подписке");
-  await expect(dialog).toContainText("Активные устройства");
-  await expect(btn("Подключиться")).toHaveCount(0);
-  await expect(btn("Обновить данные")).toHaveCount(0);
-  await expect(alert).toHaveCount(0);
-  await check("limited");
-  await dialog.getByText("Нидерланды", { exact: true }).click();
-  await expect(dialog).toContainText("выберите «Нидерланды»");
-  await page.setViewportSize(compact);
-  await check("compact-limited");
-  await btn("Открыть кабинет").click();
-  await btn("Отмена").click();
-  await btn("Забыть ключ").click();
-  await page.keyboard.press("Escape");
-  await expect(btn("Забыть ключ")).toBeVisible();
-  await actions(["premium_add", "open_premium:true", "discard_premium_profile"]);
-  await btn("Забыть ключ").click();
-  await btn("Удалить ключ").click();
-  await expect(field).toBeVisible();
-  await expect(field).toHaveValue("");
-  await field.fill("vpn://qa-empty");
-  await btn("Добавить ключ").click();
-  await expect(dialog).toContainText("В ключе нет списка стран");
-  await expect(dialog).not.toContainText("Обновите");
-  await check("compact-empty");
-  await btn("Закрыть Amnezia Premium").click();
-  await expect(dialog).toBeHidden();
-  await actions(["premium_forget", "premium_add", "close_premium"]);
-  await page.setViewportSize(desktop);
-  await menu("Amnezia Premium");
-  await expect(btn("Забыть ключ")).toBeVisible();
-  await btn("Закрыть Amnezia Premium").click();
-  await actions(["premium_status", "close_premium"]);
+  // Clipboard and screen QR use the native detector and the same subscription form.
+  await shortcut("v");
+  await masked();
+  await esc();
+  await expect(dialog).toHaveCount(0);
+  await shortcut("s");
+  await masked();
+  assert.equal(await count("premium_is_key"), 2);
+  assert.equal(await count("premium_add"), 2);
+  await submit();
+  await forget();
+  // Multi-part Amnezia QR. Read the final frame first, then the first.
+  // Never send an incomplete frame to the native account parser.
+  const body = "qa-native" + "A".repeat(850);
+  const screens = [1, 0].map(index => {
+    const bytes = Buffer.from(body.slice(index * 850, (index + 1) * 850));
+    const header = Buffer.alloc(8);
+    header.writeUInt16BE(1984);
+    header[2] = 2;
+    header[3] = index;
+    header.writeUInt32BE(bytes.length, 4);
+    return [Buffer.concat([header, bytes]).toString("base64url")];
+  });
+  await page.evaluate(parts => window.screenScans = parts, screens);
+  const detected = await count("premium_is_key");
+  await shortcut("s");
+  await expect(dialog).toHaveAccessibleName("Части QR-кода");
+  await expect(dialog).toContainText("Считано 1 из 2");
+  await check("qr-parts");
+  assert.equal(await count("premium_is_key"), detected);
+  await btn("QR на экране").click();
+  await masked();
+  assert.equal(await count("premium_is_key"), detected + 1);
+  await submit();
+  await forget();
 
-  // A second key cannot silently replace the first or hide the controls for removing it.
-  await page.setViewportSize(desktop);
-  await menu("Добавить подписку");
-  await page.getByLabel("Ссылка подписки", {exact: true}).fill("vpn://qa-native");
+  // Even an offline account with no countries must remain manageable.
+  await openAdd();
+  await input.fill("vpn://qa-empty");
+  await submit();
+  await expect(row("jp")).toHaveCount(0);
+  await group.scrollIntoViewIfNeeded();
+  await check("offline", group);
+  await openAdd();
+  await input.fill("vpn://qa-native");
+  await btn("Добавить подписку").click();
   await expect(alert).toContainText("уже есть ключ");
-  await expect(dialog).toContainText("В ключе нет списка стран");
-  await btn("Забыть ключ").click();
-  await btn("Удалить ключ").click();
-  await expect(field).toBeVisible();
-  await btn("Закрыть Amnezia Premium").click();
-  await expect(dialog).toBeHidden();
-  await actions(["premium_add", "premium_status", "premium_forget", "close_premium"]);
+  await esc();
+  await expect(row("jp")).toHaveCount(0);
+  await forget();
 
-  // The key form must stay inside SBP. Never open the dashboard or consume
-  // a slot simply by saving, filtering, choosing a country, or cancelling.
-  await menu("Amnezia Premium");
-  await expect(dialog).not.toContainText("откроет cp.amnezia.org");
-  await field.fill("vpn://qa-native");
-  await field.press("Enter");
-  const search = dialog.getByRole("searchbox", { name: "Поиск стран" });
-  const issueFile = btn("Для другого устройства");
-  const save = btn("Сохранить для другого устройства");
-  const revokeFile = btn("Отозвать файл Japan");
-  await expect(search).toBeVisible();
-  await search.fill("несуществующая");
-  await expect(dialog).toContainText("Страны не найдены");
-  await expect(btn("Подключиться")).toBeDisabled();
-  await expect(issueFile).toBeDisabled();
-  await search.press("Escape");
-  await expect(search).toHaveValue("");
-  await search.fill("  Франция ");
-  await expect(dialog).toContainText("Для подключения нужен AmneziaWG");
-  await expect(btn("Подключиться")).toBeDisabled();
-  await search.fill("JP");
-  await expect(dialog.getByRole("radio")).toHaveCount(1);
-  await search.press("Enter");
-  await expect(dialog.getByRole("radio", { name: "Japan" })).toBeChecked();
-  await btn("Очистить поиск стран").click();
-  await expect(dialog.getByRole("radio", { name: "Japan" })).toBeInViewport();
-  await search.fill("яПОния");
-  await expect(dialog.getByRole("radio", { name: "Japan" })).toBeChecked();
-  await check("search");
-  await issueFile.click();
-  await expect(dialog).toContainText("Занято 3 из 7", { ignoreCase: true });
-  await expect(dialog).toContainText("одно место в подписке");
-  await check("issue");
-  await btn("Отмена").click();
-  await actions(["premium_status", "premium_add"]);
-  await page.evaluate(() => window.full = true);
-  await btn("Обновить данные").click();
-  await expect(dialog).toContainText("Все места в подписке заняты");
-  await expect(issueFile).toBeDisabled();
-  await page.evaluate(() => window.full = false);
-  await btn("Обновить данные").click();
-  await actions(["premium_refresh", "premium_refresh"]);
-  await page.evaluate(() => window.offline = true);
-  await btn("Обновить данные").click();
-  await expect(alert).toContainText("не ответила вовремя");
-  await expect(dialog).not.toContainText("В ключе нет списка стран");
-  await expect(issueFile).toHaveCount(0);
-  await check("offline");
-  await page.evaluate(() => { window.offline = false; window.failIssue = true; });
-  await btn("Повторить запрос").click();
-  await expect(search).toHaveValue("яПОния");
-  await issueFile.click();
-  await btn("Выпустить файл").click();
-  await expect(alert).toContainText("Нет свободных подключений");
-  await expect(save).toHaveCount(0);
-  await actions(["premium_refresh", "premium_refresh", "premium_issue_file:jp"]);
-  await page.evaluate(() => window.failIssue = false);
-  await issueFile.click();
-  await btn("Выпустить файл").click();
-  await expect(dialog).toContainText("Файл выпущен");
-  await actions(["premium_issue_file:jp", "premium_status"]);
-  await page.setViewportSize(compact);
-  await check("compact-issued");
-  await page.keyboard.press("Escape");
-  await expect(dialog).toContainText("Закрыть без сохранения?");
-  await btn("Отмена").click();
-  await page.evaluate(() => window.cancelSave = true);
-  await save.click();
-  await expect(save).toBeVisible();
-  await page.evaluate(() => { window.cancelSave = false; window.failSave = true; });
-  await save.click();
-  await expect(alert).toContainText("Не удалось сохранить файл");
-  await page.evaluate(() => window.failSave = false);
-  await save.click();
-  await expect(dialog).toContainText("Файл сохранён");
-  await expect(issueFile).toBeDisabled();
-  await expect(btn("Устройства 4 из 7")).toBeVisible();
-  await check("compact-issued-country");
-  await actions(["save_premium_profile", "save_premium_profile", "save_premium_profile"]);
-  await btn("К устройствам").click();
-  await check("compact-devices-files");
-  await revokeFile.click();
-  await expect(dialog).toContainText("Отозвать файл AmneziaWG?");
-  await expect(dialog).toContainText("Japan");
-  await check("compact-revoke-file");
-  await btn("Отмена").click();
-  await actions([]);
-  await revokeFile.click();
-  await btn("Отозвать файл").click();
-  await expect(revokeFile).toHaveCount(0);
-  await expect(dialog.getByRole("status")).toContainText("Запрос на отзыв файла отправлен.");
-  await btn("Страны 58").click();
-  await expect(search).toHaveValue("яПОния");
-  await expect(issueFile).toBeEnabled();
-  await issueFile.click();
-  await btn("Выпустить файл").click();
-  await btn("Закрыть Amnezia Premium").click();
-  await btn("Закрыть без сохранения").click();
-  await expect(btn("Устройства 4 из 7")).toBeVisible();
-  await expect(revokeFile).toBeVisible();
-  await actions(["premium_revoke:file-opaque", "premium_issue_file:jp", "premium_status", "discard_premium_profile"]);
-  await btn("Забыть ключ").click();
-  await btn("Удалить ключ").click();
-  await btn("Закрыть Amnezia Premium").click();
-  await actions(["premium_forget", "close_premium"]);
-  await page.setViewportSize(desktop);
+  // A non-account vpn:// payload still goes through ordinary profile import.
+  await page.evaluate(() => window.clip = "vpn://qa-device");
+  await shortcut("v");
+  await expect(dialog).toHaveAccessibleName("Импорт профилей");
+  await check("profile-import");
+  await esc();
+  await page.evaluate(() => window.clip = "socks://qa-socks.example.invalid:1080#QA");
+  await shortcut("v");
+  await btn("Импортировать").click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.locator(".server-entry").filter({ hasText: "import.example.invalid" })).toHaveCount(1);
 
-  // The generic import also hands off the key exactly once, including under React StrictMode.
-  await page.locator("details.configuration-menu > summary").click();
-  await page.locator(".configuration-menu").getByRole("button", {name: /Из буфера обмена/}).click();
-  const preview = page.getByRole("dialog", { name: "Импорт профилей" });
-  await expect(preview.locator("textarea")).toHaveValue("Ключ Amnezia");
-  await preview.getByRole("button", { name: "Импортировать" }).click();
-  await expect(btn("Подключиться")).toBeEnabled();
-  await expect(dialog.getByRole("radio", { name: "Франция" })).toBeDisabled();
-  await expect(dialog.getByRole("radio", { name: "Болгария" })).toBeEnabled();
-  await dialog.getByText("Нидерланды", { exact: true }).click();
-  await check("countries");
-  await page.evaluate(() => window.failRefresh = true);
-  await btn("Обновить данные").click();
-  await expect(alert).toContainText("Не удалось связаться");
-  await page.evaluate(() => window.failRefresh = false);
-  await btn("Обновить данные").click();
-  await expect(alert).toHaveCount(0);
-  await actions(["premium_add", "premium_refresh", "premium_refresh"]);
-  await btn("Устройства 3 из 7").click();
-  await expect(dialog).toContainText("Этот ПК");
-  await check("devices");
-  await page.setViewportSize(compact);
-  await check("compact-devices");
-  await btn("Отключить Планшет").click();
-  await expect(dialog).toContainText("Отключить устройство «Планшет»?");
-  await check("compact-revoke");
-  await btn("Отмена").click();
-  await actions([]);
-  await btn("Отключить Ноутбук").click();
-  await btn("Отключить устройство").click();
-  await expect(alert).toContainText("завершите подключение");
-  await expect(btn("Отключить устройство")).toHaveCount(0);
-  await btn("Отключить Планшет").click();
-  await btn("Отключить устройство").click();
-  await expect(btn("Устройства 2 из 7")).toBeVisible();
-  await expect(dialog.getByRole("status")).toContainText("Запрос на отключение устройства");
-  await expect(btn("Отключить Планшет")).toHaveCount(0);
-  await actions(["premium_revoke:local-opaque", "premium_revoke:remote-opaque"]);
-
-  // A rejected preparation never starts a connection. A retry uses the actual selected profile.
-  await btn("Страны 58").click();
-  await expect(dialog.getByRole("radio", { name: "Нидерланды" })).toBeChecked();
-  await check("compact-countries");
+  // QR from image uses the same masked form. Request a real profile only when connecting.
+  await page.locator('input[type="file"][accept*="image/png"]').first().setInputFiles({
+    name: "qa.png", mimeType: "image/png", buffer: Buffer.from("synthetic image handled by mock IPC"),
+  });
+  await submit();
+  await search.fill("Нидерланды");
   await page.evaluate(() => window.failPrepare = true);
-  await btn("Подключиться").click();
-  await expect(alert).toContainText("Нет свободных подключений");
-  await check("limit");
-  await actions(["premium_prepare:nl"]);
+  await choose(row("nl"), "Подключиться");
+  await expect.poll(() => count(addAWG)).toBe(1);
+  assert(!(await calls()).some(c => c.startsWith("connect_profile")));
   await page.evaluate(() => window.failPrepare = false);
-  await btn("Подключиться").click();
-  await expect(dialog).toBeHidden();
-  await expect.poll(() => page.evaluate(() => window.actions.at(-1))).toBe("connect_profile:amsterdam-amneziawg");
-  await actions(["premium_prepare:nl", "close_premium", "connect_profile:amsterdam-amneziawg"]);
+  await choose(row("nl"), "Подключиться");
+  await expect(orb).toHaveAccessibleName("Отключить");
+  const actual = await page.evaluate(() => window.realId);
+  assert(actual && !actual.startsWith("amnezia:premium:"));
+  assert.equal(await count("connect_profile:" + actual), 1);
+  await expect(row("nl")).toHaveCount(0);
+  const installed = page.locator('[data-profile-id="' + actual + '"]');
+  await expect(installed).toHaveCount(1);
+  await expect(caption).toContainText("Нидерланды");
+  await waitForPoll();
+  await expect(caption).toContainText("Нидерланды");
+  await check("connected", installed);
+  await orb.click();
+  await expect(orb).toHaveAccessibleName("Подключить");
+  await expect(caption).toContainText("Нидерланды");
+  await orb.click();
+  await expect(orb).toHaveAccessibleName("Отключить");
+  assert.equal(await count("connect_profile:" + actual), 2);
+  assert.equal(await count(addAWG), 2, "Reconnect should reuse the issued profile");
+  assert.equal(await count(issue), 2, "Reconnecting must not issue a device file");
+  assert(!(await calls()).some(c => c.startsWith("connect_profile:amnezia:premium:")));
   assert.deepEqual(errors, []);
-  console.log("Premium UI passed at 1180 and 360 px");
+  console.log("Premium library, key import, QR, devices and file operations passed at 1180 and 360 px");
 } finally {
   await browser?.close();
   await server.close();

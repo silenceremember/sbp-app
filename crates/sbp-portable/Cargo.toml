@@ -1,6 +1,6 @@
 [package]
 name = "sbp-portable"
-version = "0.3.0-beta.33"
+version = "0.3.0-beta.34"
 edition.workspace = true
 license.workspace = true
 publish = false

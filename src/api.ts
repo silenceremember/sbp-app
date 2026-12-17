@@ -182,7 +182,7 @@ export type Subscription = {
     total: number | null;
   };
   routing?: RouteRule[];
-  kind?: "sbp" | "external";
+  kind?: "sbp" | "external" | "premium";
   preferences?: {
     name: string;
     refresh_seconds: number;
@@ -489,7 +489,7 @@ const errors: Record<string, string> = {
   unsupported_protocol: "Неизвестный формат ссылки.",
   invalid_profile_link: "Не удалось прочитать ссылку. Проверьте её целиком.",
   amnezia_subscription_key:
-    "В Windows откройте «Добавить» → «Amnezia Premium». Для импорта отдельного профиля выберите файл .conf.",
+    "В Windows вставьте ключ Amnezia Premium версии 2 в поле «Добавить подписку». Для отдельного профиля импортируйте файл .conf.",
   invalid_premium_key: "Проверьте ключ Amnezia Premium. Скопируйте его целиком из письма или кабинета.",
   premium_gateway_not_configured: "Выбор локаций и управление устройствами доступны в кабинете Amnezia внутри приложения.",
   premium_input: "Проверьте ключ подписки и выбранную локацию.",
@@ -499,7 +499,7 @@ const errors: Record<string, string> = {
   premium_response: "Не удалось обработать ответ Amnezia. Откройте кабинет и проверьте подписку.",
   premium_auth: "Amnezia не приняла ключ. Проверьте его в личном кабинете.",
   premium_expired: "Срок подписки закончился. Проверьте подписку в кабинете Amnezia.",
-  premium_limit: "Нет свободных подключений. В разделе «Устройства» отключите старое устройство или отзовите файл.",
+  premium_limit: "Нет свободных подключений. Нажмите правой кнопкой на подписку и откройте «Устройства».",
   premium_file_exists: "Для этой страны уже есть файл. Сначала отзовите его в разделе «Устройства».",
   premium_dashboard_open: "Перед выпуском файла закройте окно кабинета Amnezia.",
   premium_inactive: "Устройство больше не привязано. Выберите локацию в Amnezia Premium, чтобы подключить этот ПК заново.",
@@ -511,10 +511,10 @@ const errors: Record<string, string> = {
   premium_no_account: "Сначала добавьте ключ Amnezia Premium.",
   premium_storage: "Не удалось открыть сохранённую подписку для этого пользователя Windows.",
   premium_unavailable: "Не удалось запустить модуль Amnezia. Откройте кабинет или переустановите приложение.",
-  premium_active: "Перед сменой локации или отключением этого устройства завершите подключение Premium.",
+  premium_active: "Сначала отключите активное подключение Amnezia Premium.",
   premium_location: "Выберите локацию с поддержкой AmneziaWG из списка подписки.",
   premium_changed: "Список устройств изменился. Обновите его перед отключением.",
-  premium_replace_required: "На этом ПК уже есть ключ Premium. Чтобы сменить подписку, сначала нажмите «Забыть ключ».",
+  premium_replace_required: "На этом ПК уже есть ключ Premium. Чтобы сменить подписку, нажмите правой кнопкой на Amnezia Premium и выберите «Забыть ключ».",
   premium_busy: "Дождитесь завершения предыдущей операции Amnezia.",
   premium_dashboard_unavailable: "Не удалось открыть кабинет Amnezia. Проверьте подключение или выберите готовый файл .conf.",
   invalid_premium_profile: "Нужен файл .conf с одним профилем AmneziaWG из кабинета Amnezia.",

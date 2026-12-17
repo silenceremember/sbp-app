@@ -196,6 +196,10 @@ pub struct Status {
     countries: Vec<Country>,
     devices: Vec<Device>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    profile_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    country: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     active: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     limit: Option<u32>,
@@ -203,6 +207,17 @@ pub struct Status {
     expires: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     issue: Option<&'static str>,
+}
+
+impl Status {
+    // The local library can change independently of the cached account.
+    // A user-edited profile must remain visible as an ordinary profile.
+    fn link_profile(&mut self, lib: &Library, record: &Record) {
+        if managed_index(lib, record).is_some() {
+            self.profile_id = Some(record.profile_id.clone());
+            self.country = (!record.country.is_empty()).then(|| record.country.clone());
+        }
+    }
 }
 
 #[derive(PartialEq, Eq)]
@@ -366,7 +381,7 @@ impl Account {
                 active: reply.active_device_count,
                 limit: reply.max_device_count,
                 expires: label(&reply.subscription_end_date, secret, 48).filter(|s| !s.is_empty()),
-                issue: None,
+                ..Status::default()
             },
             targets,
             fingerprint: Sha256::digest(key.api_key.as_bytes()).into(),
@@ -374,13 +389,31 @@ impl Account {
         })
     }
 
+    fn same_account(&self, key: &PremiumKey) -> bool {
+        self.fingerprint == <[u8; 32]>::from(Sha256::digest(key.api_key.as_bytes()))
+    }
+
     fn verify(&self, key: &PremiumKey) -> Result<()> {
-        if !self.view.native
-            || self.fingerprint != <[u8; 32]>::from(Sha256::digest(key.api_key.as_bytes()))
-        {
+        if !self.view.native || !self.same_account(key) {
             return Err(CHANGED);
         }
         Ok(())
+    }
+
+    fn fresh(&self) -> bool {
+        self.view.native && self.checked_at.is_some_and(|t| t.elapsed() < CACHE_TTL)
+    }
+
+    fn status(&self, app: &AppHandle, record: &Record) -> Result<Status> {
+        let mut status = self.view.clone();
+        if !record.profile_id.is_empty() {
+            let state = app.state::<AppState>();
+            let guard = state.store.lock().map_err(|_| "state_unavailable")?;
+            if let Some(store) = guard.as_ref() {
+                status.link_profile(&store.library, record);
+            }
+        }
+        Ok(status)
     }
 
     fn country(&self, code: &str) -> Result<&Country> {
@@ -561,6 +594,15 @@ async fn lookup(app: &AppHandle, record: &Record, key: &PremiumKey) -> Account {
     }
 }
 
+// Clipboard and QR imports may contain either a device configuration or a
+// subscription. Classification never opens the vault or contacts the provider.
+#[tauri::command]
+pub fn premium_is_key(text: String) -> bool {
+    let input = Zeroizing::new(text);
+    let text = input.trim().trim_start_matches('\u{feff}').trim();
+    text.len() <= MAX_KEY - 6 && premium_key(text).is_ok()
+}
+
 #[tauri::command]
 pub async fn premium_status(app: AppHandle, session: State<'_, Session>) -> Result<Status> {
     let mut cached = session.0.lock().await;
@@ -570,12 +612,10 @@ pub async fn premium_status(app: AppHandle, session: State<'_, Session>) -> Resu
         return Ok(Status::default());
     }
     let key = record.credentials()?;
-    if cached.fingerprint != <[u8; 32]>::from(Sha256::digest(key.api_key.as_bytes()))
-        || cached.checked_at.is_none_or(|t| t.elapsed() >= CACHE_TTL)
-    {
+    if !cached.same_account(&key) || !cached.fresh() {
         *cached = lookup(&app, &record, &key).await;
     }
-    Ok(cached.view.clone())
+    cached.status(&app, &record)
 }
 
 #[tauri::command]
@@ -623,7 +663,7 @@ pub async fn premium_add(
     premium::reset(&app)?;
     record.write(&path)?;
     *cached = candidate;
-    Ok(cached.view.clone())
+    cached.status(&app, &record)
 }
 
 #[tauri::command]
@@ -631,17 +671,25 @@ pub async fn premium_refresh(app: AppHandle, session: State<'_, Session>) -> Res
     let mut cached = session.0.try_lock().map_err(|_| "premium_busy")?;
     let record = Record::read(&Record::location(&app)?)?;
     *cached = lookup(&app, &record, &record.credentials()?).await;
-    Ok(cached.view.clone())
+    cached.status(&app, &record)
 }
 
 #[tauri::command]
-pub async fn premium_forget(app: AppHandle, session: State<'_, Session>) -> Result<Status> {
+pub async fn premium_forget(
+    app: AppHandle,
+    session: State<'_, Session>,
+    state: State<'_, AppState>,
+) -> Result<Status> {
     let mut cached = session.0.try_lock().map_err(|_| "premium_busy")?;
+    let _operation = state.connection.try_lock().map_err(|_| "premium_busy")?;
     let path = Record::location(&app)?;
-    premium::reset(&app)?;
     // Preserve this installation's UUID across logout. Forgetting the account
     // must not consume another slot or revoke a remote device.
     let mut record = Record::read(&path)?;
+    if is_active(&state, &record).await {
+        return Err("premium_active");
+    }
+    premium::reset(&app)?;
     record.key.clear();
     record.profile_id.clear();
     record.profile_digest.clear();
@@ -687,15 +735,15 @@ pub async fn premium_revoke(
         record.write(&Record::location(&app)?)?;
     }
     *cached = lookup(&app, &record, &key).await;
-    Ok(cached.view.clone())
+    cached.status(&app, &record)
 }
 
 async fn is_active(state: &AppState, record: &Record) -> bool {
     if record.profile_id.is_empty() {
         return false;
     }
-    let current = state.runtime.status().await;
-    current.session_active && current.profile_id.as_deref() == Some(record.profile_id.as_str())
+    // A chain or a routing rule may still depend on this device profile.
+    state.runtime.uses_profile(&record.profile_id).await
 }
 
 fn digest(profile: &Profile) -> String {
@@ -860,12 +908,19 @@ pub async fn premium_prepare(
     let mut cached = session.0.try_lock().map_err(|_| "premium_busy")?;
     let mut record = Record::read(&Record::location(&app)?)?;
     let key = record.credentials()?;
-    cached.verify(&key)?;
-    let country = cached.country(&code)?.clone();
     let _operation = state.connection.try_lock().map_err(|_| "premium_busy")?;
     if is_active(&state, &record).await {
         return Err("premium_active");
     }
+    // The main list can stay open long after the previous device snapshot.
+    // Refresh only the read-only account data before deciding on a grant.
+    if !cached.same_account(&key) {
+        return Err(CHANGED);
+    }
+    if !cached.fresh() {
+        *cached = fetch(&app, &record, &key).await?;
+    }
+    let country = cached.country(&code)?.clone();
     let current = cached.view.devices.iter().any(|d| d.current);
     if !current && full(&cached.view) {
         return Err("premium_limit");
@@ -1095,6 +1150,31 @@ mod tests {
     }
 
     #[test]
+    fn local_key_detection_accepts_links_and_raw_subscription_codes_only() {
+        let link = example();
+        assert!(premium_is_key(format!("\u{feff}  {link}\r\n")));
+        assert!(premium_is_key(link[6..].to_string()));
+        assert!(!premium_is_key("vpn://invalid".into()));
+        assert!(!premium_is_key("https://example.org/subscription".into()));
+        let device = json!({"config_version":2, "containers":[{"container":"amnezia-awg"}]});
+        assert!(!premium_is_key(format!(
+            "vpn://{}",
+            URL_SAFE_NO_PAD.encode(device.to_string())
+        )));
+    }
+
+    #[test]
+    fn stale_account_needs_a_new_snapshot_without_changing_device_identity() {
+        let key = premium_key(&example()).unwrap();
+        let mut snapshot = account(&key, &Uuid::new_v4().to_string());
+        assert!(snapshot.fresh());
+        snapshot.checked_at = Instant::now().checked_sub(CACHE_TTL);
+        assert!(!snapshot.fresh());
+        assert!(snapshot.same_account(&key));
+        assert!(!Account::offline(&key, "premium_network").fresh());
+    }
+
+    #[test]
     fn protected_record_stays_local_and_reuses_uuid() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("premium.bin");
@@ -1176,10 +1256,17 @@ mod tests {
             let ini = premium_awg_config(&encoded, &private).unwrap();
             let device = premium_device_config(&ini).unwrap();
             install(&mut lib, &mut record, device, country).unwrap();
+            let mut view = location.view.clone();
+            view.link_profile(&lib, &record);
+            assert_eq!(view.profile_id.as_ref(), lib.selected.as_ref());
+            assert_eq!(view.country.as_deref(), Some("NL"));
             if server == "two" {
                 assert_eq!(lib.profiles.len(), 1);
                 assert_eq!(lib.profiles[0].server, "two.example.org");
                 lib.profiles[0].name = "Edited by the user".into();
+                let mut view = location.view.clone();
+                view.link_profile(&lib, &record);
+                assert!(view.profile_id.is_none() && view.country.is_none());
             }
         }
         assert_eq!(lib.profiles.len(), 2);
