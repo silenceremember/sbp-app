@@ -31,3 +31,6 @@ settings.bin
 *.dpapi
 *.aab
 *.apk
+
+# Public RSA encryption key of the Amnezia API gateway
+!src-tauri/src/amnezia-gateway-public.pem

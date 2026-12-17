@@ -4,6 +4,8 @@ go 1.26.1
 
 require (
 	github.com/amnezia-vpn/amneziawg-go/v3 v3.1.20260828
+	github.com/amnezia-vpn/libagw v1.0.8
+	github.com/google/uuid v1.6.0
 	github.com/kulikov0/headless-client v0.1.0
 	github.com/pion/transport/v4 v4.1.0
 	github.com/things-go/go-socks5 v0.1.4
@@ -13,7 +15,6 @@ require (
 require (
 	github.com/andybalholm/brotli v1.1.1 // indirect
 	github.com/google/btree v1.1.3 // indirect
-	github.com/google/uuid v1.6.0 // indirect
 	github.com/klauspost/compress v1.17.11 // indirect
 	github.com/klauspost/cpuid/v2 v2.2.6 // indirect
 	github.com/klauspost/reedsolomon v1.12.0 // indirect

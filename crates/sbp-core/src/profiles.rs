@@ -5,6 +5,12 @@ use std::collections::BTreeMap;
 use url::Url;
 use uuid::Uuid;
 
+mod premium;
+pub use premium::{
+    PremiumCountry, PremiumKey, premium_awg_config, premium_key, premium_key_expiry,
+    premium_native_config,
+};
+
 const MAX_IMPORT: usize = 8 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -199,7 +205,7 @@ fn amnezia_subscription(config: &Value) -> bool {
 
 // Amnezia accepts both plain Base64URL and Qt-compressed data, with or
 // without a vpn:// prefix. Bare Base64 may also be a list of profile links.
-fn decode_profile_data(encoded: &str, vpn_link: bool) -> Result<String, &'static str> {
+fn decode_amnezia_data(encoded: &str, vpn_link: bool) -> Result<(String, bool), &'static str> {
     use flate2::{Decompress, FlushDecompress, Status};
 
     if encoded.len() > MAX_IMPORT {
@@ -251,6 +257,11 @@ fn decode_profile_data(encoded: &str, vpn_link: bool) -> Result<String, &'static
             "invalid_base64"
         }
     })?;
+    Ok((text, length_mismatch))
+}
+
+fn decode_profile_data(encoded: &str, vpn_link: bool) -> Result<String, &'static str> {
+    let (text, length_mismatch) = decode_amnezia_data(encoded, vpn_link)?;
     let payload = trim_import(&text);
     if payload.starts_with('{')
         && serde_json::from_str::<Value>(payload).is_ok_and(|v| amnezia_subscription(&v))
@@ -869,6 +880,199 @@ mod tests {
     fn packed_link(text: &str) -> String {
         let bytes = packed_bytes(text, text.len() as u32);
         format!("vpn://{}", general_purpose::URL_SAFE_NO_PAD.encode(bytes))
+    }
+
+    fn premium_account() -> Value {
+        json!({
+            "config_version": 2,
+            "api_endpoint": "https://ignored.example",
+            "api_config": {
+                "service_type": "amnezia-premium",
+                "service_protocol": "awg",
+                "user_country_code": "ru",
+                "server_country_code": "NL-2",
+                "available_countries": [
+                    {"server_country_code":"NL-2","server_country_name":"Нидерланды","available_protocols":["awg","vless"]},
+                    {"server_country_code":"de"}
+                ]
+            },
+            "auth_data": {"api_key":"synthetic-owner-key"}
+        })
+    }
+
+    #[test]
+    fn premium_inspection_is_explicit_and_handles_gateway_encodings() {
+        let account = premium_account().to_string();
+        for bytes in [
+            account.as_bytes().to_vec(),
+            packed_bytes(&account, account.len() as u32),
+            packed_bytes(&account, 0xff),
+        ] {
+            for input in [
+                general_purpose::STANDARD.encode(&bytes),
+                general_purpose::URL_SAFE_NO_PAD.encode(&bytes),
+                format!("vpn://{}", general_purpose::URL_SAFE.encode(&bytes)),
+                format!(
+                    "\u{feff} VPN://{}\n",
+                    general_purpose::URL_SAFE_NO_PAD.encode(&bytes)
+                ),
+            ] {
+                let key = premium_key(&input).unwrap();
+                assert_eq!(key.api_key, "synthetic-owner-key");
+                assert_eq!(key.user_country_code, "ru");
+                assert_eq!(key.server_country_code, "NL-2");
+                assert_eq!(key.countries.len(), 2);
+                assert_eq!(key.countries[0].name, "Нидерланды");
+                assert_eq!(key.countries[0].code, "NL-2");
+                assert_eq!(key.countries[0].protocols, ["awg", "vless"]);
+                assert!(key.countries[1].protocols.is_empty());
+                assert_eq!(import(&input).err(), Some("amnezia_subscription_key"));
+            }
+        }
+        let mut short = premium_account();
+        short["api_config"] = json!({"service_type":"amnezia-premium"});
+        let key = premium_key(&packed_link(&short.to_string())).unwrap();
+        assert!(key.countries.is_empty());
+        assert!(key.user_country_code.is_empty());
+        assert!(key.server_country_code.is_empty());
+    }
+
+    #[test]
+    fn premium_inspection_rejects_other_accounts_and_bad_envelopes() {
+        for (path, value) in [
+            ("/config_version", json!(1)),
+            ("/api_config/service_type", json!("amnezia-free")),
+            ("/api_config/service_type", json!("external-premium")),
+            (
+                "/api_config/server_country_code",
+                json!("https://example.test"),
+            ),
+            (
+                "/api_config/available_countries/0/server_country_name",
+                json!("vpn://owner"),
+            ),
+            (
+                "/api_config/available_countries/0/server_country_name",
+                json!("synthetic-owner-key"),
+            ),
+            ("/auth_data/api_key", json!("")),
+            ("/auth_data/api_key", json!("synthetic\nowner")),
+            ("/auth_data/api_key", json!(42)),
+            ("/auth_data", json!({})),
+        ] {
+            let mut account = premium_account();
+            *account.pointer_mut(path).unwrap() = value;
+            let input = packed_link(&account.to_string());
+            assert_eq!(premium_key(&input).err(), Some("invalid_premium_key"));
+        }
+        let account = premium_account().to_string();
+        let mut corrupt = packed_bytes(&account, 0xff);
+        corrupt.push(1);
+        for input in [
+            general_purpose::URL_SAFE.encode(corrupt),
+            general_purpose::URL_SAFE.encode(packed_bytes(&account, 3)),
+            packed_link(&awg_device()),
+            format!("{}\n{}", packed_link(&account), packed_link(&account)),
+            "vpn://broken!".into(),
+        ] {
+            assert_eq!(premium_key(&input).err(), Some("invalid_premium_key"));
+        }
+    }
+
+    fn premium_template() -> String {
+        awg_device()
+            .replace("# Device", "; vpn://owner\n# synthetic-owner-key")
+            .replace(
+                &format!(
+                    "PrivateKey = {}",
+                    general_purpose::STANDARD.encode([1u8; 32])
+                ),
+                "PrivateKey = $WIREGUARD_CLIENT_PRIVATE_KEY # api_key = synthetic-owner-key",
+            )
+            .replace(
+                "Jc = 3",
+                "DNS = $PRIMARY_DNS, $SECONDARY_DNS\nJc = 3 ; owner",
+            )
+    }
+
+    fn premium_reply(template: &str) -> Value {
+        let mut reply = premium_account();
+        reply["dns1"] = json!("10.1.0.1");
+        let client = json!({
+            "client_priv_key":"$WIREGUARD_CLIENT_PRIVATE_KEY",
+            "config": template,
+            "api_key": "synthetic-owner-key"
+        });
+        reply["containers"] = json!([
+            {"container":"amnezia-xray","xray":{}},
+            {"container":"amnezia-awg2","awg":{"last_config":client.to_string()}}
+        ]);
+        reply
+    }
+
+    #[test]
+    fn premium_template_keeps_only_the_device_ini() {
+        let mut reply = premium_reply(&premium_template());
+        let private = general_purpose::STANDARD.encode([255u8; 32]);
+        let expected = format!(
+            "[Interface]\nPrivateKey = {private}\nAddress = 10.1.0.2/32\nDNS = 10.1.0.1, 1.0.0.1\nJc = 3\n[Peer]\nPublicKey = {}\nEndpoint = example.org:443\nAllowedIPs = 0.0.0.0/0",
+            general_purpose::STANDARD.encode([1u8; 32])
+        );
+        let encoded =
+            general_purpose::URL_SAFE_NO_PAD.encode(packed_bytes(&reply.to_string(), 0xff));
+        assert_eq!(premium_awg_config(&encoded, &private).unwrap(), expected);
+        assert_eq!(import(&encoded).err(), Some("amnezia_subscription_key"));
+        assert_eq!(import(&expected).unwrap()[0].protocol, "amneziawg");
+
+        reply.as_object_mut().unwrap().remove("auth_data");
+        reply.as_object_mut().unwrap().remove("api_config");
+        reply["containers"][1] = json!({
+            "container":"amnezia-awg","awg":{"last_config":{"config":premium_template()}}
+        });
+        assert_eq!(
+            premium_awg_config(&packed_link(&reply.to_string()), &private).unwrap(),
+            expected
+        );
+    }
+
+    #[test]
+    fn premium_template_rejects_key_substitution_and_metadata_outside_comments() {
+        let template = premium_template();
+        let private = general_purpose::STANDARD.encode([2u8; 32]);
+        let field = "$WIREGUARD_CLIENT_PRIVATE_KEY";
+        for invalid in [
+            template.replace(field, &private),
+            template.replace(field, &format!("{field}suffix")),
+            template.replace("Jc = 3", &format!("PrivateKey = {field}")),
+            template.replace("Jc = 3", "PostUp = run"),
+            template.replace("Jc = 3", "api_key = hidden"),
+            template.replace("Jc = 3", "I1 = <synthetic-owner-key>"),
+            template.replace("example.org", "vpn://owner"),
+            template.replace("example.org", field),
+            template.replace("$PRIMARY_DNS", "$OTHER"),
+            template.replace("$PRIMARY_DNS", "$PRIMARY_DNS2"),
+            template.replace("[Peer]", "[Peer]\n[Peer]"),
+        ] {
+            let input = packed_link(&premium_reply(&invalid).to_string());
+            assert_eq!(
+                premium_awg_config(&input, &private).err(),
+                Some("invalid_premium_profile")
+            );
+        }
+        let mut reply = premium_reply(&template);
+        let input = packed_link(&reply.to_string());
+        for invalid in [
+            "x".into(),
+            format!("{private}\nPostUp = command"),
+            general_purpose::STANDARD.encode([2; 31]),
+        ] {
+            assert!(premium_awg_config(&input, &invalid).is_err());
+        }
+        reply["dns1"] = json!("1.1.1.1\nPostUp = command");
+        assert!(premium_awg_config(&packed_link(&reply.to_string()), &private).is_err());
+        reply["dns1"] = json!("1.1.1.1");
+        reply["containers"][0] = reply["containers"][1].clone();
+        assert!(premium_awg_config(&packed_link(&reply.to_string()), &private).is_err());
     }
 
     #[test]

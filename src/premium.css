@@ -1,24 +1,140 @@
 .app .modal.premium-dialog {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--ui-space);
   width: min(460px, calc(100vw - 24px));
   overflow-y: auto;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+  line-height: 1.5;
 }
 .app .modal.premium-dialog :is(header, h2, p) { margin: 0; }
-.app .modal.premium-dialog h2 { display: flex; align-items: center; gap: var(--ui-gap); }
-.app .premium-dialog p { line-height: 1.5; }
-.app .premium-dialog :is(.premium-actions, .premium-device) {
+.app .premium-dialog :is(h2, .premium-caption, .premium-actions, .premium-summary, .premium-summary > span, .premium-row, .premium-sections, .premium-availability) {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
   gap: var(--ui-gap);
 }
+.app .modal.premium-dialog h2 { margin-right: auto; }
+.app .premium-dialog p { line-height: 1.5; }
+.app .premium-dialog p strong { color: var(--text); font-weight: 500; }
+.app .premium-dialog :is(.premium-actions, .premium-summary) { flex-wrap: wrap; }
+.app .premium-summary { justify-content: space-between; }
+.app .premium-summary > span { min-width: 0; }
+.app .premium-summary > span svg { color: var(--accent-ink); }
 .app .premium-actions .button { flex: 1 1 auto; justify-content: center; }
-.app .premium-device span { overflow-wrap: anywhere; min-width: 0; }
-.app .premium-dialog small[role="alert"] { color: var(--danger); display: flex; gap: var(--ui-gap); }
-.app .premium-dialog small svg { flex: none; }
+.app .modal.premium-dialog .button.primary:disabled {
+  color: var(--muted);
+  border-color: var(--border);
+  background-color: var(--badge);
+}
+.app .premium-dialog :is(.premium-key, .premium-guidance) { display: grid; gap: var(--ui-gap); }
+.app .modal.premium-dialog .premium-key label { color: var(--text); font-size: 12px; margin: 0; }
+.app .premium-key input { flex: 1; min-width: 0; }
+.app .premium-key input::-ms-reveal { display: none; }
+.app .premium-key .button { flex: none; }
+.app .premium-key p { font-size: var(--ui-font-size); }
+.app .premium-dialog .premium-sections .button { flex: 1; }
+.app .premium-dialog .premium-sections .button[aria-pressed=true]:enabled {
+  background: color-mix(in srgb, var(--accent) 12%, var(--field));
+  border-color: color-mix(in srgb, var(--accent) 40%, var(--border));
+  color: var(--accent-ink);
+}
+.app .premium-dialog .premium-alternatives {
+  padding-top: var(--ui-gap);
+  border-top: 1px solid var(--border);
+  flex-direction: row;
+}
+.app .premium-dialog .premium-alternatives .button {
+  color: var(--muted);
+  width: auto;
+  padding-inline: var(--ui-gap);
+}
+.app .premium-alternatives .button:enabled:hover { color: var(--text); background: var(--hover); }
+.app .premium-dialog .premium-availability { justify-content: space-between; font-size: var(--ui-font-size); }
+.app .premium-availability button { color: var(--accent-ink); flex: none; }
+.app .premium-search {
+  display: flex;
+  align-items: center;
+  gap: var(--ui-gap);
+  padding: 0 var(--ui-gap-tiny) 0 var(--ui-space);
+  border-radius: var(--ui-radius);
+  color: var(--muted);
+  background: var(--field);
+  border: 1px solid var(--border);
+}
+.app .modal.premium-dialog .premium-search input[type=search] {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.app .premium-search input::-webkit-search-cancel-button { display: none; }
+.app .premium-search button { height: var(--ui-compact-height); }
+.app .premium-list {
+  --premium-list-height: min(216px, 34dvh);
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  background: var(--field);
+  border: 1px solid var(--border);
+  border-radius: var(--ui-radius);
+  max-height: var(--premium-list-height);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.app .premium-list.premium-results { height: var(--premium-list-height); }
+.app .premium-list.premium-devices { max-height: min(295px, 42dvh); }
+.app .premium-list .premium-empty { padding: var(--ui-panel-padding); text-align: center; color: var(--muted); }
+.app .premium-list li + li { border-top: 1px solid var(--subtle-border); }
+.app .premium-list .premium-row {
+  position: relative;
+  min-height: var(--ui-setting-height);
+  padding: var(--ui-gap) var(--ui-space);
+  gap: var(--ui-space);
+}
+.app .premium-row > svg { color: var(--muted); }
+.app .premium-row input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+.app .premium-row .premium-check { visibility: hidden; color: var(--accent-ink); }
+.app .premium-row input:checked ~ .premium-check { visibility: visible; }
+.app .premium-row:has(input:enabled) { cursor: pointer; }
+.app .premium-row:has(input:disabled) { color: var(--muted); }
+.app .premium-row:has(input:enabled):hover { background: var(--hover); }
+.app .premium-row:has(input:checked) { background: var(--selected); }
+.app .premium-row:has(input:focus-visible) { outline: 1px solid var(--accent-ink); outline-offset: -1px; }
+.app .premium-code {
+  min-width: 26px;
+  max-width: 20%;
+  text-align: center;
+  color: var(--muted);
+  border-radius: var(--ui-item-radius);
+  background: var(--badge);
+  font-size: var(--ui-font-small);
+  line-height: 18px;
+}
+.app .premium-name { flex: 1; min-width: 0; }
+.app .premium-name p, .app .premium-protocols {
+  font-size: var(--ui-font-size);
+  color: var(--muted);
+}
+.app .premium-protocols { max-width: 44%; text-align: right; }
+.app .premium-current { margin-left: var(--ui-gap); color: var(--accent-ink); }
+.app .premium-dialog :is(.premium-notice, small[role="alert"]) {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--ui-gap);
+  font-size: var(--ui-font-size);
+  color: var(--good);
+}
+.app .premium-dialog small[role="alert"] { color: var(--danger); }
+.app .premium-dialog :is(.premium-notice, small) svg { margin-top: 1px; }
 .app .subscription-add-actions .premium-entry { flex-basis: 100%; justify-content: center; }
 @media (max-width: 440px) {
   .app .premium-actions { flex-direction: column; }
   .app .premium-actions .button { width: 100%; }
+  .app .premium-key input { flex: none; width: 100%; }
+  .app .premium-dialog .premium-sections .button { padding-inline: var(--ui-gap-small); }
+  .app .premium-list { --premium-list-height: min(160px, 26dvh); }
 }

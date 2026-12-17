@@ -286,7 +286,7 @@ export function SubscriptionAdd({
 }: {
   initialUrl?: string;
   replaceId?: string;
-  onPremium?: () => void;
+  onPremium?: (key?: string) => void;
   close: () => void;
   accept: (l: Library) => void;
   task: Task;
@@ -306,7 +306,7 @@ export function SubscriptionAdd({
     const link = unwrapLink(text);
     if (/^vpn:\/\//i.test(link)) {
       setUrl("");
-      if (!replaceId && onPremium) onPremium();
+      if (!replaceId && onPremium) onPremium(link);
       else setPasteError("Для ключа Amnezia откройте импорт профилей.");
       return;
     }
@@ -443,7 +443,7 @@ export function SubscriptionAdd({
                 {importing ? "Загружаем подписку" : title}
               </button>
               {!replaceId && onPremium && (
-                <button type="button" className="button premium-entry" disabled={pending} onClick={onPremium}>
+                <button type="button" className="button premium-entry" disabled={pending} onClick={() => onPremium()}>
                   <MonitorSmartphone size={15} />Amnezia Premium
                 </button>
               )}

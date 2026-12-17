@@ -258,6 +258,7 @@ function AppWindow() {
   const { results: testResults, result, clearResult } = useProfileResults(library);
   const [modal, setModal] = useState<"import" | "delete" | "premium" | null>(null);
   const [importText, setImportText] = useState("");
+  const [premiumKey, setPremiumKey] = useState<string>();
   const [importIssue, setImportIssue] = useState("");
   const amneziaKey = /^vpn:\/\/\S+$/i.test(importText.trim());
   const importingSubscription = /^(?:https?|sbp):\/\/[^\s]+$/i.test(unwrapLink(importText));
@@ -735,7 +736,7 @@ function AppWindow() {
         : null;
       await reconnectCurrent(preview);
     });
-  const connect = (profile?: Profile) =>
+  const connect = (profile?: Pick<Profile, "id">) =>
     task(async () => {
       const id = profile?.id ?? selected;
       if (!id) return;
@@ -786,7 +787,8 @@ function AppWindow() {
       setHighlighted(profile.id);
       setEditor(await call<ProfileDraft>("get_profile", { id: profile.id }));
     });
-  const openPremium = windows ? () => {
+  const openPremium = windows ? (key?: string) => {
+    setPremiumKey(key);
     setImportText("");
     setImportIssue("");
     setSubscriptionDialog(null);
@@ -821,7 +823,7 @@ function AppWindow() {
       }).catch((err) => {
         const code = err instanceof Error ? err.message : String(err);
         if (code === "amnezia_subscription_key" && openPremium) {
-          openPremium();
+          openPremium(importText.trim());
           return null;
         }
         const problem = errorText(code);
@@ -1150,7 +1152,7 @@ function AppWindow() {
                                 onClick={() => reviewImport("")}>
                                 <FileUp size={14} /> Импортировать профиль
                               </button>
-                              {openPremium && <button className="button" disabled={busy} onClick={openPremium}>
+                              {openPremium && <button className="button" disabled={busy} onClick={() => openPremium()}>
                                 <ShieldCheck size={14} /> Amnezia Premium
                               </button>}
                               </div>
@@ -1617,7 +1619,10 @@ function AppWindow() {
       )}
       {modal === "premium" && (
         <PremiumDialog
-          close={() => setModal(null)}
+          initialKey={premiumKey}
+          clearInitialKey={() => setPremiumKey(undefined)}
+          connect={(id) => void connect({ id })}
+          close={() => { setPremiumKey(undefined); setModal(null); }}
           accept={(value) => {
             accept(value);
             setQuery("");
@@ -1712,7 +1717,7 @@ function AppWindow() {
                   hidden
                   type="file"
                   ref={fileInput}
-                  accept=".sbp,.txt,.conf,.json,.yaml,.yml"
+                  accept=".sbp,.vpn,.txt,.conf,.json,.yaml,.yml"
                   disabled={busy}
                   aria-label="Файл профилей или подписки"
                   onChange={(e) => {

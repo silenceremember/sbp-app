@@ -1,5 +1,6 @@
-//! The provider owns sign-in, device authorization and revocation. Never inject
-//! a key, read the page, or grant the remote window SBP's IPC capabilities.
+//! The isolated provider window has no SBP IPC. A user can ask to fill
+//! the official login form once. Only the user submits it. Never read credentials,
+//! session state, cookies or profile data from the page.
 use crate::{AppState, desktop};
 use sbp_core::{profiles::Profile, storage::LibraryView};
 use sbp_runtime::subscriptions::bundle::premium_device_config;
@@ -38,7 +39,14 @@ pub struct Preview {
 }
 
 impl Pending {
-    fn stage(&self, profile: Profile) -> Result<Preview, &'static str> {
+    pub(super) fn available(&self) -> Result<(), &'static str> {
+        if self.0.lock().map_err(|_| STALE)?.is_some() {
+            return Err("premium_profile_pending");
+        }
+        Ok(())
+    }
+
+    pub(super) fn stage(&self, profile: Profile) -> Result<Preview, &'static str> {
         let mut guard = self.0.lock().map_err(|_| STALE)?;
         if guard.is_some() {
             return Err("premium_profile_pending");
@@ -183,11 +191,18 @@ pub fn reset(app: &AppHandle) -> Result<(), &'static str> {
 pub async fn open_premium(
     app: AppHandle,
     events: Channel<Result<Preview, &'static str>>,
+    use_saved: Option<bool>,
 ) -> Result<(), &'static str> {
     if let Some(window) = app.get_webview_window(LABEL) {
         window.unminimize().map_err(|_| UNAVAILABLE)?;
         return window.set_focus().map_err(|_| UNAVAILABLE);
     }
+    let login = if use_saved == Some(true) {
+        Some(crate::premium_account::account_login(&app)?)
+    } else {
+        None
+    };
+    let login = Mutex::new(login);
     let transfer = Mutex::new(None::<Transfer>);
     let url = Url::parse(DASHBOARD).map_err(|_| UNAVAILABLE)?;
     let directory = app
@@ -209,6 +224,29 @@ pub async fn open_premium(
         .incognito(true)
         .devtools(false)
         .on_navigation(portal_url)
+        .on_page_load(move |view, event| {
+            if !matches!(event.event(), tauri::webview::PageLoadEvent::Finished)
+                || !portal_url(event.url())
+                || !matches!(
+                    event.url().path().trim_end_matches('/'),
+                    "/ru" | "/ru/login"
+                )
+            {
+                return;
+            }
+            if let Some(key) = login.lock().ok().and_then(|mut slot| slot.take()) {
+                // Both the native navigation callback and the page verify origin.
+                // No key in a URL, clipboard, browser storage, console or IPC reply.
+                if let Ok(value) = serde_json::to_string(key.as_str()) {
+                    let script = zeroize::Zeroizing::new(format!(
+                        "({})({})",
+                        include_str!("premium_login.js"),
+                        value
+                    ));
+                    let _ = view.eval(script.as_str());
+                }
+            }
+        })
         .on_new_window(|_, _| NewWindowResponse::Deny)
         .on_download(move |webview, event| {
             let Ok(mut current) = transfer.lock() else {
@@ -480,6 +518,7 @@ mod tests {
                         tauri::async_runtime::block_on(open_premium(
                             app.clone(),
                             Channel::new(|_| Ok(())),
+                            None,
                         ))
                         .unwrap();
                         let deadline = Instant::now() + Duration::from_secs(30);

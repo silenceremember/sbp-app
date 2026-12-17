@@ -9,6 +9,8 @@ mod mobile;
 mod portable;
 #[cfg(windows)]
 mod premium;
+#[cfg(windows)]
+mod premium_account;
 mod profile_actions;
 mod profile_editor;
 mod protection;
@@ -172,6 +174,8 @@ async fn connect_locked(
     // A user connection takes priority over an isolated probe of the same key.
     state.cancel_test.notify_waiters();
     let _test_slot = state.profile_testing.lock().await;
+    #[cfg(windows)]
+    premium_account::renew_if_due(&_app, state, &id).await?;
     let (profile, settings, targets) = {
         let mut guard = state.store.lock().map_err(|_| "state_unavailable")?;
         let store = guard.as_mut().ok_or("settings_loading")?;
@@ -537,8 +541,11 @@ pub fn run() {
     #[cfg(windows)]
     let builder = builder
         .manage(premium::Pending::default())
+        .manage(premium_account::Session::default())
         .on_page_load(|view, payload| {
-            if view.label() == "main" && matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
+            if view.label() == "main"
+                && matches!(payload.event(), tauri::webview::PageLoadEvent::Started)
+            {
                 let _ = premium::reset(view.app_handle());
             }
         })
@@ -609,6 +616,20 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            #[cfg(windows)]
+            premium_account::premium_status,
+            #[cfg(windows)]
+            premium_account::premium_add,
+            #[cfg(windows)]
+            premium_account::premium_refresh,
+            #[cfg(windows)]
+            premium_account::premium_prepare,
+            #[cfg(windows)]
+            premium_account::premium_issue_file,
+            #[cfg(windows)]
+            premium_account::premium_revoke,
+            #[cfg(windows)]
+            premium_account::premium_forget,
             #[cfg(windows)]
             premium::open_premium,
             #[cfg(windows)]

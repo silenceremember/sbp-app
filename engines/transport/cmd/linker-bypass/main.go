@@ -29,6 +29,10 @@ func configureResolver(config engine.Config) {
 
 func main() {
 	log.SetOutput(io.Discard)
+	if len(os.Args) > 1 && os.Args[1] == "--premium" {
+		runPremium(os.Args[2:], os.Stdin, os.Stdout)
+		return
+	}
 	input := bufio.NewScanner(os.Stdin)
 	input.Buffer(make([]byte, 4096), 256*1024)
 	output := json.NewEncoder(os.Stdout)

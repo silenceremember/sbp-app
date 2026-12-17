@@ -179,6 +179,75 @@ pub(super) fn external_proxy_active() -> bool {
     })
 }
 
+// Pass only the local HTTP port to the transport. Never propagate proxy
+// credentials, PAC URLs, external proxy addresses or a SOCKS-only listener.
+pub fn local_http_proxy_port(host: &str) -> Option<u16> {
+    let settings = read().ok()?;
+    explicit_local_http_proxy(&settings, host)
+}
+
+fn explicit_local_http_proxy(settings: &Snapshot, host: &str) -> Option<u16> {
+    if settings.flags & 2 == 0 || settings.flags & 4 != 0 {
+        return None;
+    }
+    let host = host.to_ascii_lowercase();
+    for rule in settings.bypass.split(';') {
+        let rule = rule.trim().to_ascii_lowercase();
+        let rule = rule.strip_prefix("http://").unwrap_or(&rule);
+        let rule = rule.strip_suffix(":80").unwrap_or(rule);
+        if rule == "*"
+            || rule == host
+            || rule
+                .strip_prefix("*.")
+                .is_some_and(|suffix| host.ends_with(&format!(".{suffix}")))
+        {
+            return None;
+        }
+    }
+    let server = settings.server.trim().to_ascii_lowercase();
+    let endpoint = if server.contains('=') {
+        server
+            .split(';')
+            .find_map(|value| value.trim().strip_prefix("http="))?
+    } else {
+        &server
+    };
+    let endpoint = endpoint.strip_prefix("http://").unwrap_or(endpoint);
+    let (address, port) = endpoint.split_once(':')?;
+    if !matches!(address, "127.0.0.1" | "localhost") {
+        return None;
+    }
+    port.parse::<u16>().ok().filter(|&p| p > 0)
+}
+
+#[test]
+fn http_gateway_respects_system_settings_and_exclusions() {
+    let mut s = Snapshot::local(19000, "localhost;<local>".to_owned());
+    let check = |s: &Snapshot| explicit_local_http_proxy(s, "gw.amnezia.org");
+    assert_eq!(check(&s), Some(19000));
+    s.server = "socks=127.0.0.1:42;http=localhost:8080".into();
+    assert_eq!(check(&s), Some(8080));
+    for bypass in ["*", "*.amnezia.org", "gw.amnezia.org:80"] {
+        s.bypass = bypass.into();
+        assert_eq!(check(&s), None);
+    }
+    s.bypass.clear();
+    for endpoint in [
+        "https=127.0.0.1:88",
+        "socks=localhost:42",
+        "user:secret@localhost:42",
+        "10.0.0.1:80",
+        "localhost:0",
+        "127.0.0.1:65536",
+    ] {
+        s.server = endpoint.into();
+        assert_eq!(check(&s), None);
+    }
+    s.server = "127.0.0.1:42".into();
+    s.flags = 1;
+    assert_eq!(check(&s), None);
+}
+
 /// Read only the WinINet exception list. PAC URLs and proxy credentials must
 /// never be passed back to the WebView.
 pub fn exclusions() -> Result<String, &'static str> {

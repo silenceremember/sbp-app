@@ -12,14 +12,14 @@ mod proxy;
 mod routing;
 pub mod subscriptions;
 mod traffic;
-mod xhttp_startup;
 #[cfg(test)]
 mod traffic_live;
+mod xhttp_startup;
 pub use traffic::TrafficEvent;
 #[cfg(windows)]
 mod system_proxy;
 #[cfg(windows)]
-pub use system_proxy::exclusions as windows_proxy_exclusions;
+pub use system_proxy::{exclusions as windows_proxy_exclusions, local_http_proxy_port};
 #[cfg(windows)]
 mod windows_conflicts;
 #[cfg(windows)]
