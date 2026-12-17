@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { Download, FolderOpen, LoaderCircle, Play, RefreshCw, Square, Wrench } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { Download, FolderOpen, LoaderCircle, Play, RefreshCw, Square, Trash2, Wrench } from "lucide-react";
 import { call, defaultZapret, errorText, type Settings, type ZapretStatus } from "./api";
 import { useJournal } from "./journal";
 import { useZapret } from "./ZapretStatus";
@@ -120,13 +120,44 @@ export function ZapretSettings({ draft, saved, onChange, task, busy }: Props) {
   const needsRestart = zapretNeedsRestart(status, options);
   const files = status?.rules_changed ?? [];
   const modified = !!status?.available && files.length > 0;
-  const [confirm, setConfirm] = useState<"download_zapret" | "repair_zapret_rules" | null>(null);
+  const [confirm, setConfirm] = useState<"download_zapret" | "repair_zapret_rules" | "uninstall_zapret" | null>(null);
+  const [removeError, setRemoveError] = useState("");
+  const removeButton = useRef<HTMLButtonElement>(null);
+  const external = status?.running && !status.owned;
   // A new scan can invalidate a pending confirmation even with the same version.
-  const scan = JSON.stringify([status?.version, status?.running, update, files]);
+  const scan = JSON.stringify([status?.available, status?.version, status?.running, status?.owned, update, files]);
   useEffect(() => setConfirm(null), [scan]);
+
+  function cancelConfirmation() {
+    if (confirm === "uninstall_zapret") removeButton.current?.focus();
+    setConfirm(null);
+  }
+
+  async function uninstall(confirmed: ZapretStatus) {
+    // A background process can change between the last poll and confirmation.
+    // Never stop a process the user did not agree to stop.
+    let current = await call<ZapretStatus>("zapret_status");
+    setStatus(current);
+    if (!current.available) return;
+    if (current.version !== confirmed.version) throw new Error("zapret_busy");
+    if (current.running) {
+      if (!current.owned || !confirmed.running || !confirmed.owned)
+        throw new Error("zapret_stop_required");
+      current = await call<ZapretStatus>("stop_zapret");
+      setStatus(current);
+      if (current.running) throw new Error("zapret_stop_required");
+      if (!current.available) return;
+      if (current.version !== confirmed.version) throw new Error("zapret_busy");
+    }
+    const result = await call<ZapretStatus>("uninstall_zapret");
+    setStatus(result);
+    if (result.available) throw new Error("zapret_remove_failed");
+  }
 
   function run(command: NonNullable<typeof pending>) {
     if (!status || locked) return;
+    if (command === "uninstall_zapret" && (confirm !== command || !status.available || external)) return;
+    setRemoveError("");
     if (
       (command === "start_zapret" || command === "stop_zapret") &&
       (command !== action?.command || action.disabled)
@@ -144,7 +175,17 @@ export function ZapretSettings({ draft, saved, onChange, task, busy }: Props) {
     void task(async () => {
       setPending(command);
       try {
-        if (command === "open_zapret_folder") {
+        if (command === "uninstall_zapret") {
+          try {
+            await uninstall(status);
+          } catch (error) {
+            const code = error instanceof Error ? error.message : String(error);
+            const message = errorText(code);
+            const reason = message === code ? errorText("zapret_remove_failed") : message;
+            setRemoveError(reason);
+            throw new Error(reason);
+          }
+        } else if (command === "open_zapret_folder") {
           await call<void>(command);
         } else {
           const next = await call<ZapretStatus>(command, command === "start_zapret" ? options : undefined);
@@ -166,21 +207,27 @@ export function ZapretSettings({ draft, saved, onChange, task, busy }: Props) {
 
   function confirmation(command: NonNullable<typeof confirm>) {
     const repair = command === "repair_zapret_rules";
+    const remove = command === "uninstall_zapret";
     return (
-      <div className="zapret-confirm" role="group" aria-label="Замена правил Zapret"
+      <div key={command} className="zapret-confirm" role="group" aria-label={remove ? "Удаление Zapret" : "Замена правил Zapret"}
         onKeyDown={event => {
           if (event.key === "Escape") {
             event.stopPropagation();
-            setConfirm(null);
+            cancelConfirmation();
           }
         }}>
-        <span>{repair
+        <span>{remove
+          ? (status?.running ? "Остановить и удалить Zapret? " : "Удалить Zapret? ") +
+            "Настройки сохранятся. Изменённые правила останутся в резервной копии."
+          : repair
           ? "Вернуть правила версии " + status?.version + "? Копия правок сохранится рядом в папке rules-backup с датой."
           : "Установить правила версии " + update + "? Ваши правки останутся в папке прежней версии."}</span>
-        <button type="button" className="button" disabled={locked || status?.running} onClick={() => run(command)}>
-          {repair ? "Вернуть оригиналы" : "Установить обновление"}
+        <button type="button" className={remove ? "button danger" : "button"}
+          disabled={locked || (remove ? external : status?.running)} onClick={() => run(command)}>
+          {remove ? (status?.running ? "Остановить и удалить" : "Удалить")
+            : repair ? "Вернуть оригиналы" : "Установить обновление"}
         </button>
-        <button type="button" className="button" onClick={() => setConfirm(null)}>Отмена</button>
+        <button type="button" className="button" autoFocus={remove} onClick={cancelConfirmation}>Отмена</button>
       </div>
     );
   }
@@ -227,7 +274,7 @@ export function ZapretSettings({ draft, saved, onChange, task, busy }: Props) {
         </div>
       </div>
       <div className="setting-row">
-        <SettingLabel hint="Обновляется отдельно от SBP App. Перед установкой новой версии остановите Zapret.">
+        <SettingLabel hint="Обновляется отдельно от SBP App. Перед обновлением остановите Zapret. После удаления загрузить его снова можно только вручную.">
           Версия
         </SettingLabel>
         <div className="zapret-options">
@@ -256,6 +303,20 @@ export function ZapretSettings({ draft, saved, onChange, task, busy }: Props) {
               ? "Проверяем"
               : "Проверить обновления"}
           </button>
+          {status?.available && (
+            <button type="button" ref={removeButton} className="button"
+              disabled={locked || external} aria-expanded={confirm === "uninstall_zapret"}
+              onClick={() => {
+                setRemoveError("");
+                setConfirm(confirm === "uninstall_zapret" ? null : "uninstall_zapret");
+              }}>
+              {pending === "uninstall_zapret" ? <LoaderCircle size={14} className="spin" /> : <Trash2 size={14} />}
+              {pending === "uninstall_zapret" ? "Удаляем Zapret" : "Удалить Zapret"}
+            </button>
+          )}
+          {removeError && status?.available
+            ? <span role="alert" className="component-error">{removeError}</span>
+            : external && status?.available && <span className="zapret-hint">Для удаления остановите Zapret в программе, которая его запустила</span>}
           {status?.update_error && (
             <span className="component-error">Не удалось проверить обновления Zapret</span>
           )}
@@ -275,8 +336,9 @@ export function ZapretSettings({ draft, saved, onChange, task, busy }: Props) {
           )}
         </div>
         {modified && confirm === "download_zapret" && confirmation(confirm)}
+        {status?.available && confirm === "uninstall_zapret" && confirmation(confirm)}
       </div>
-      <label className="setting-row">
+      <div className="setting-row">
         <SettingLabel hint="Проверяет версии на GitHub. Автоматическая установка приостанавливается, если вы изменили файлы правил. Новую версию можно установить вручную.">
           Автообновление Zapret
         </SettingLabel>
@@ -291,14 +353,15 @@ export function ZapretSettings({ draft, saved, onChange, task, busy }: Props) {
             <span className="zapret-hint">Установка приостановлена из-за правок в правилах</span>
           )}
         </div>
-      </label>
+      </div>
       <div className="setting-row" role="group" aria-label="Сервисы">
         <SettingLabel hint="В режиме «По правилам» доступные сервисы идут напрямую и видят ваш IP. При сбое новые соединения используют активный профиль. Личные правила важнее.">
           Сервисы
         </SettingLabel>
         <div className="zapret-options">
-          <label>
+          <div className="zapret-service">
             <ToggleSwitch
+              aria-label="Discord"
               checked={options.discord}
               disabled={locked}
               onChange={(e) =>
@@ -306,9 +369,10 @@ export function ZapretSettings({ draft, saved, onChange, task, busy }: Props) {
               }
             />
             Discord
-          </label>
-          <label>
+          </div>
+          <div className="zapret-service">
             <ToggleSwitch
+              aria-label="YouTube"
               checked={options.youtube}
               disabled={locked}
               onChange={(e) =>
@@ -316,11 +380,11 @@ export function ZapretSettings({ draft, saved, onChange, task, busy }: Props) {
               }
             />
             YouTube
-          </label>
+          </div>
           {hint && <span className="zapret-hint">{hint}</span>}
         </div>
       </div>
-      <label className="setting-row">
+      <div className="setting-row">
         <SettingLabel hint="После двух неудачных проверок подключает выбранный профиль. Если вы отключили VPN вручную, для возобновления автозапуска перезапустите Zapret.">
           Включать VPN при сбое
         </SettingLabel>
@@ -342,8 +406,8 @@ export function ZapretSettings({ draft, saved, onChange, task, busy }: Props) {
                   : "Для всех приложений"}
           </span>
         </div>
-      </label>
-      <label className="setting-row">
+      </div>
+      <div className="setting-row">
         <SettingLabel hint="Определяет способ обработки трафика. Изменения вступят в силу после перезапуска Zapret.">
           Стратегия
         </SettingLabel>
@@ -369,7 +433,7 @@ export function ZapretSettings({ draft, saved, onChange, task, busy }: Props) {
             Стратегия {options.strategy} недоступна
           </span>
         )}
-      </label>
+      </div>
       <div className="setting-row">
         <SettingLabel hint="При запуске Zapret читает выбранную стратегию и списки доменов из этой папки. Если изменили списки, переподключите VPN или прокси, чтобы обновить маршруты. Проверка обновлений покажет отличия от исходных файлов и предложит вернуть оригиналы.">
           Правила

@@ -7,7 +7,7 @@ import {
 import { connectionMode, connectionModeSettings } from "./connectionModes";
 
 const networkFields: Record<string, (keyof NetworkSettings)[]> = {
-  general: ["test_timeout_secs", "speed_test_mib"],
+  general: ["auto_check_minutes", "test_timeout_secs", "speed_test_mib"],
   proxy: ["lan_enabled", "lan_port", "lan_username", "lan_password", "proxy_bypass", "proxy_bypass_local"],
   tun: ["tun_mtu", "tun_stack", "tun_auto_route", "tun_strict_route", "tun_ipv6"],
   engine: ["sniff", "log_level", "tls_fingerprint"],
@@ -19,7 +19,8 @@ const networkFields: Record<string, (keyof NetworkSettings)[]> = {
 export function resetSettingsSection(
   draft: Settings, section: string, factory: Settings, automaticMode: "system" | "vpn" | null,
 ): Settings | null {
-  const { network: defaults = defaultNetwork, ...base } = factory.advanced ?? defaultAdvanced;
+  const { network: savedDefaults, ...base } = factory.advanced ?? defaultAdvanced;
+  const defaults = { ...defaultNetwork, ...savedDefaults };
   const advanced = { ...defaultAdvanced, ...draft.advanced };
   const fields = networkFields[section];
   if (fields) {

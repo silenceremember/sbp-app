@@ -1,10 +1,11 @@
 import { useJournal } from "./journal";
+import { ScrollPane } from "./OverlayScrollbar";
 import { defaultProfileGroup, groupSuggestions } from "./profileGroups";
 import { useDialogFocus } from "./useDialogFocus";
 import { ServerChevron, ServerDisclosure } from "./ServerChevron";
 import { ServerSelect } from "./ServerSelect";
 import { SettingLabel } from "./SettingHint";
-import { useLayoutEffect, useRef, useState } from "react";
+import { useId, useLayoutEffect, useRef, useState } from "react";
 import { ArrowDown, ArrowUp, Check, CircleAlert, CircleCheck, Eye, EyeOff, FileCode2, Info, ListChecks, LoaderCircle, ListFilter, X } from "lucide-react";
 import "./ux-editors.css";
 import { checkMembers, isEntryOnly, memberLimit } from "./chainMembers";
@@ -62,6 +63,7 @@ export function ProfileEditor({
     [validated, setValidated] = useState(false);
   const busy = pending !== null;
   const form = useRef<HTMLFormElement>(null);
+  const memberListId = useId();
   const dialogRef = useDialogFocus(true, () => { if (!busy) onClose(); });
   const nameInput = useRef<HTMLInputElement>(null);
   useLayoutEffect(() => {
@@ -112,9 +114,10 @@ export function ProfileEditor({
     </label>
   );
   const select = (key: string, label: string, options: readonly string[]) => (
-    <label key={key}>
+    <div className="control-field" key={key}>
       {label}
       <ServerSelect
+        aria-label={label}
         value={draft.fields[key] ?? options[0]}
         onChange={(e) => field(key, e.target.value)}
       >
@@ -124,7 +127,7 @@ export function ProfileEditor({
           </option>
         ))}
       </ServerSelect>
-    </label>
+    </div>
   );
   const composition = ["policy", "chain"].includes(draft.protocol),
     custom = draft.protocol === "custom",
@@ -239,7 +242,7 @@ export function ProfileEditor({
             void submit(true);
           }}
         >
-          <div className="editor-scroll" inert={busy}>
+          <ScrollPane className="editor-scroll" label="Прокрутка параметров профиля" inert={busy}>
             {managed && (
               <p className="editor-note managed-copy">
                 <Info size={14} /> Изменения сохранятся в личной копии. Оригинал останется в подписке.
@@ -280,9 +283,10 @@ export function ProfileEditor({
             {composition ? (
               <>
                 {draft.protocol === "policy" ? (
-                  <label>
+                  <div className="control-field">
                     <SettingLabel hint={policyStrategies[draft.strategy]?.hint}>Выбор узла</SettingLabel>
                     <ServerSelect
+                      aria-label="Выбор узла"
                       value={draft.strategy}
                       onChange={(e) => change({ strategy: e.target.value })}
                     >
@@ -290,54 +294,56 @@ export function ProfileEditor({
                         <option key={value} value={value}>{label}</option>
                       ))}
                     </ServerSelect>
-                  </label>
+                  </div>
                 ) : (
                   <SettingLabel hint="Первый узел принимает трафик с устройства. Сайты видят адрес последнего узла. Порядок меняется стрелками.">
                     Узлы цепочки
                   </SettingLabel>
                 )}
-                <div className="member-order">
-                  {draft.members.map((id, index) => (
-                    <div key={id}>
-                      <span aria-description={library.profiles.find(p => p.id === id)?.name}>
-                        <b className="node-number">{index + 1}</b>
-                        {library.profiles.find((p) => p.id === id)?.name ??
-                          "Удалённый профиль"}
-                      </span>
-                      {chain && draft.members.length > 1 && (index === 0 || index === draft.members.length - 1) &&
-                        <small className="chain-role">{index === 0 ? "Вход" : "Выход"}</small>}
-                      <button
-                        type="button"
-                        className="icon-button"
-                        disabled={index === 0 || busy}
-                        aria-label={`Поднять узел ${index + 1}`}
-                        onClick={() => move(index, -1)}
-                      >
-                        <ArrowUp size={14} />
-                      </button>
-                      <button
-                        type="button"
-                        className="icon-button"
-                        disabled={index === draft.members.length - 1 || busy}
-                        aria-label={`Опустить узел ${index + 1}`}
-                        onClick={() => move(index, 1)}
-                      >
-                        <ArrowDown size={14} />
-                      </button>
-                      <button
-                        type="button"
-                        className="icon-button"
-                        aria-label={`Убрать узел ${index + 1}`}
-                        onClick={() =>
-                          change({
-                            members: draft.members.filter((m) => m !== id),
-                          })
-                        }
-                      >
-                        <X size={14} />
-                      </button>
-                    </div>
-                  ))}
+                <div className="scroll-frame">
+                  <ScrollPane className="member-order" label="Прокрутка порядка узлов">
+                    {draft.members.map((id, index) => (
+                      <div key={id}>
+                        <span aria-description={library.profiles.find(p => p.id === id)?.name}>
+                          <b className="node-number">{index + 1}</b>
+                          {library.profiles.find((p) => p.id === id)?.name ??
+                            "Удалённый профиль"}
+                        </span>
+                        {chain && draft.members.length > 1 && (index === 0 || index === draft.members.length - 1) &&
+                          <small className="chain-role">{index === 0 ? "Вход" : "Выход"}</small>}
+                        <button
+                          type="button"
+                          className="icon-button"
+                          disabled={index === 0 || busy}
+                          aria-label={`Поднять узел ${index + 1}`}
+                          onClick={() => move(index, -1)}
+                        >
+                          <ArrowUp size={14} />
+                        </button>
+                        <button
+                          type="button"
+                          className="icon-button"
+                          disabled={index === draft.members.length - 1 || busy}
+                          aria-label={`Опустить узел ${index + 1}`}
+                          onClick={() => move(index, 1)}
+                        >
+                          <ArrowDown size={14} />
+                        </button>
+                        <button
+                          type="button"
+                          className="icon-button"
+                          aria-label={`Убрать узел ${index + 1}`}
+                          onClick={() =>
+                            change({
+                              members: draft.members.filter((m) => m !== id),
+                            })
+                          }
+                        >
+                          <X size={14} />
+                        </button>
+                      </div>
+                    ))}
+                  </ScrollPane>
                 </div>
                 {membersIssue && <div className="member-guidance" role="status">
                   <span>{membersIssue.message}</span>
@@ -351,54 +357,58 @@ export function ProfileEditor({
                     onKeyDown={(e) => { if (e.key === "Enter") e.preventDefault(); }} />
                   <span role="status">{draft.members.length} выбрано</span>
                 </div>
-                <div className="member-options">
-                  {!candidates.length && (
-                    <div className="editor-search-empty">
-                      <span>{needle ? "Профили не найдены" : "Сначала добавьте профили подключения"}</span>
-                      {needle && <button type="button" className="button secondary" onClick={() => {
-                        setFilter("");
-                        form.current?.querySelector<HTMLInputElement>(".member-filter input")?.focus();
-                      }}>Сбросить поиск</button>}
-                    </div>
-                  )}
-                  {candidates.map((p) => (
-                      <label key={p.id}>
-                        <input
-                          type="checkbox"
-                          checked={draft.members.includes(p.id)}
-                          disabled={busy || (draft.members.length >= memberLimit && !draft.members.includes(p.id))}
-                          onChange={(e) =>
-                            change({
-                              members: e.target.checked
-                                ? [...draft.members, p.id]
-                                : draft.members.filter((id) => id !== p.id),
-                            })
-                          }
-                        />
-                        <span>
-                          {p.name}
-                          <small>
-                            <span>{p.protocol.replace(/^bypass-/, "").toUpperCase()}</span>
-                            {chain && isEntryOnly(p) && <span className="chain-role">Только вход</span>}
-                            <span>{p.group}</span>
-                          </small>
-                        </span>
-                      </label>
-                    ))}
+                <div className="scroll-frame">
+                  <ScrollPane className="member-options" label="Прокрутка списка профилей">
+                    {!candidates.length && (
+                      <div className="editor-search-empty">
+                        <span>{needle ? "Профили не найдены" : "Сначала добавьте профили подключения"}</span>
+                        {needle && <button type="button" className="button secondary" onClick={() => {
+                          setFilter("");
+                          form.current?.querySelector<HTMLInputElement>(".member-filter input")?.focus();
+                        }}>Сбросить поиск</button>}
+                      </div>
+                    )}
+                    {candidates.map((p, index) => (
+                        <div className="member-option" key={p.id}>
+                          <input
+                            type="checkbox"
+                            aria-labelledby={memberListId + "-" + index}
+                            checked={draft.members.includes(p.id)}
+                            disabled={busy || (draft.members.length >= memberLimit && !draft.members.includes(p.id))}
+                            onChange={(e) =>
+                              change({
+                                members: e.target.checked
+                                  ? [...draft.members, p.id]
+                                  : draft.members.filter((id) => id !== p.id),
+                              })
+                            }
+                          />
+                          <span id={memberListId + "-" + index}>
+                            {p.name}
+                            <small>
+                              <span>{p.protocol.replace(/^bypass-/, "").toUpperCase()}</span>
+                              {chain && isEntryOnly(p) && <span className="chain-role">Только вход</span>}
+                              <span>{p.group}</span>
+                            </small>
+                          </span>
+                        </div>
+                      ))}
+                  </ScrollPane>
                 </div>
               </>
             ) : custom ? (
               <>
-                <label>
+                <div className="control-field">
                   Движок
                   <ServerSelect
+                    aria-label="Движок"
                     value={draft.engine}
                     onChange={(e) => change({ engine: e.target.value })}
                   >
                     <option value="xray">Xray</option>
                     <option value="sing_box">sing-box</option>
                   </ServerSelect>
-                </label>
+                </div>
                 <label>
                   <SettingLabel hint="SBP заменяет входящие слушатели локальным прокси, сохраняет тег первого входа, исходящие подключения, DNS и маршрутизацию. Управляющие API и внешние службы отключены.">
                     JSON конфигурация
@@ -662,7 +672,7 @@ export function ProfileEditor({
                 </button>
               </>
             )}
-          </div>
+          </ScrollPane>
           <div className="modal-actions">
             {problem && <span className="validation-result validation-error" role="alert">
               <CircleAlert size={14} />{problem}

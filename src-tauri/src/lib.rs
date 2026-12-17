@@ -648,6 +648,8 @@ pub fn run() {
             #[cfg(windows)]
             zapret::download_zapret,
             #[cfg(windows)]
+            zapret::uninstall_zapret,
+            #[cfg(windows)]
             zapret::check_zapret_update,
             #[cfg(windows)]
             zapret::open_zapret_folder,

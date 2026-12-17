@@ -1,5 +1,9 @@
 import { ServerSelect } from "./ServerSelect";
 import { ServerChevron } from "./ServerChevron";
+import { createPortal } from "react-dom";
+import { bindPopover, consumePopoverToggle } from "./vendor/sbp/popover.js";
+import { ScrollPane } from "./OverlayScrollbar";
+import "./protocolReadings.css";
 import {
   Fragment,
   createContext,
@@ -13,9 +17,9 @@ import {
   type PointerEvent,
 } from "react";
 import { CircleAlert, GripVertical, RefreshCw, Settings2, Trash2 } from "lucide-react";
-import { call, errorText, type Library, type Profile, type Subscription, type TestResults } from "./api";
+import { call, errorText, type Library, type Profile, type Subscription, type TestResult, type TestResults } from "./api";
 import type { ConnectionSection, ServerNode } from "./connections";
-import { profileMeasurements, subscriptionExpiry } from "./connections";
+import { profileMeasurements, slowHttpsMs, subscriptionExpiry } from "./connections";
 import { SubscriptionOptions } from "./Subscriptions";
 import { narrowViewport } from "./useDesktopLayout";
 
@@ -406,6 +410,103 @@ export function ConnectionRows({
   );
 }
 
+type ReadingProps = {
+  server: ServerNode;
+  labels: ReadonlyMap<string, string>;
+  testResults: TestResults;
+  children: ReactNode;
+};
+
+function readingTone(result?: TestResult) {
+  if (!result) return;
+  if (!result.ok) return "failed";
+  return result.latency_ms != null && result.latency_ms >= slowHttpsMs ? "slow" : "ok";
+}
+
+function readingText(result: TestResult) {
+  if (!result.ok) return "Ошибка";
+  return result.latency_ms == null ? "Доступно" : result.latency_ms + " мс";
+}
+
+function readingReason(result: TestResult) {
+  if (result.ok) return "";
+  const reason = errorText(result.error);
+  // Never expose arbitrary engine output or a subscription URL.
+  return result.error && reason !== result.error ? reason : "Проверка не удалась";
+}
+
+function readingDescription(state: string, result?: TestResult) {
+  return result ? state + ". HTTPS " + (readingReason(result) || readingText(result)) : state;
+}
+
+const checkTime = new Intl.DateTimeFormat("ru", { timeStyle: "medium" });
+
+function ReadingDetails({ server, labels, testResults, children }: ReadingProps) {
+  const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null);
+  const popup = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (!anchor) return;
+    const element = popup.current!;
+    let active = true;
+    const overlay = bindPopover(element, anchor, {
+      align: "end", minWidth: 288, maxHeight: 320,
+      onClose: () => { if (active) setAnchor(null); },
+    });
+    overlay.open();
+    element.focus({ preventScroll: true });
+    const observer = new ResizeObserver(overlay.position);
+    observer.observe(element);
+    return () => {
+      active = false;
+      observer.disconnect();
+      overlay.destroy();
+    };
+  }, [anchor]);
+  const label = "Результаты HTTPS для " + server.label;
+  return <>
+    <button className="protocol-readings-trigger" type="button" aria-haspopup="dialog"
+      aria-label={label} aria-expanded={!!anchor}
+      onClick={e => {
+        e.stopPropagation();
+        const wasOpen = consumePopoverToggle(e.currentTarget);
+        setAnchor(wasOpen || anchor ? null : e.currentTarget);
+      }}
+      onDoubleClick={e => e.stopPropagation()}
+      onContextMenu={e => { e.preventDefault(); e.stopPropagation(); }}>
+      <ServerChevron />{children}
+    </button>
+    {/* Keep the popup outside the table so dragging inside cannot select rows. */}
+    {anchor && createPortal(
+      <div className="protocol-readings" ref={popup} role="dialog" popover="auto" tabIndex={-1}
+        aria-label={label} onClick={e => e.stopPropagation()}
+        onDoubleClick={e => e.stopPropagation()}
+        onContextMenu={e => { e.preventDefault(); e.stopPropagation(); }}>
+        <header><strong>{server.label}</strong><span>HTTPS</span></header>
+        <ScrollPane label="Прокрутка результатов HTTPS" className="protocol-readings-list">
+          {server.profiles.map(p => {
+            const result = testResults[p.id]?.delay;
+            return (
+              <div key={p.id} className="protocol-reading" data-https={readingTone(result)}>
+                <span>{labels.get(p.id)}</span>
+                {result && Number.isFinite(result.tested_at) &&
+                  <time>{checkTime.format(result.tested_at * 1000)}</time>}
+                <span className="protocol-measurement">{result ? readingText(result) : "Не проверено"}</span>
+                {result && !result.ok && <div>{readingReason(result)}</div>}
+              </div>
+            );
+          })}
+        </ScrollPane>
+      </div>,
+      anchor.closest(".app") ?? document.body,
+    )}
+  </>;
+}
+
+export function ProtocolReadings(props: ReadingProps) {
+  return props.server.profiles.some(p => props.testResults[p.id]?.delay)
+    ? <ReadingDetails {...props} /> : props.children;
+}
+
 export function ServerProtocols({
   delay,
   testResults,
@@ -457,17 +558,19 @@ export function ServerProtocols({
     <button
       key={p.id}
       data-protocol-id={p.id}
+      data-https={readingTone(testResults[p.id]?.delay)}
       aria-label={singleClick ? `Выбрать ${p.name}` : `Выбрать ${p.name} двойным кликом`}
       aria-pressed={p.id === selected}
-      aria-description={
+      aria-description={readingDescription(
         p.id === active
           ? p.id === selected
             ? "Выбран и подключён"
             : "Сейчас подключён"
           : p.id === selected
             ? "Выбран, не подключён"
-            : "Не подключён"
-      }
+            : "Не подключён",
+        testResults[p.id]?.delay,
+      )}
       className={`protocol-block ${p.id === selected ? "picked" : ""} ${p.id === active ? "live" : ""}`}
       onClick={(e) => {
         e.stopPropagation();
@@ -493,6 +596,8 @@ export function ServerProtocols({
     </button>
   );
   const readings = narrow ? profileMeasurements(delay, testResults[profile.id]) : [];
+  const otherTests = narrow && !readings.some(r => r.kind === "delay") &&
+    server.profiles.some(p => testResults[p.id]?.delay);
   return (
     <>
       <td className="server-cell">
@@ -500,18 +605,21 @@ export function ServerProtocols({
           <div className="server-title">
             <strong>{server.label}</strong>
           </div>
-          {readings.length > 0 && (
+          {(readings.length > 0 || otherTests) && (
             <div className="server-measurements">
-              {readings.map(({ kind, label, value, failed, error }) => (
-                <span
-                  key={kind}
-                  data-test-kind={kind}
+              {readings.map(({ kind, label, value, failed, error }) => {
+                const reading = <span key={kind} data-test-kind={kind}
                   className={failed ? "row-delay failed" : "row-delay"}
-                  aria-description={error ? errorText(error) : undefined}
-                >
-                  {label} {value}
-                </span>
-              ))}
+                  aria-description={error ? errorText(error) : undefined}>{label} {value}</span>;
+                return kind === "delay" ? (
+                  <ProtocolReadings key={kind} server={server} labels={labels} testResults={testResults}>
+                    {reading}
+                  </ProtocolReadings>
+                ) : reading;
+              })}
+              {otherTests && (
+                <ProtocolReadings server={server} labels={labels} testResults={testResults}>HTTPS</ProtocolReadings>
+              )}
             </div>
           )}
           {profile.server && server.label !== profile.server && (
@@ -540,11 +648,14 @@ export function ServerProtocols({
                 value={profile.id}
                 onChange={(e) => choose(e.target.value)}
               >
-                {server.profiles.map((p) => (
-                  <option value={p.id} key={p.id}>
-                    {labels.get(p.id)}{active === p.id ? " (активен)" : ""}
-                  </option>
-                ))}
+                {server.profiles.map((p) => {
+                  const result = testResults[p.id]?.delay;
+                  return (
+                    <option value={p.id} key={p.id}>
+                      {labels.get(p.id)}{result && "  " + readingText(result)}{active === p.id ? " (активен)" : ""}
+                    </option>
+                  );
+                })}
               </ServerSelect>
             </div>
           </>}

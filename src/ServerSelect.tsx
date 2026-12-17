@@ -1,10 +1,14 @@
-import { useLayoutEffect, useRef, type SelectHTMLAttributes } from "react";
+import { useLayoutEffect, useRef, useState, type SelectHTMLAttributes } from "react";
+import { createPortal } from "react-dom";
+import { OverlayScrollbar } from "./OverlayScrollbar";
 import { setupSelects } from "./vendor/sbp/select.js";
 
 /** React owns the native select; SBP owns its popup and keyboard interaction. */
 export function ServerSelect(props: SelectHTMLAttributes<HTMLSelectElement>) {
   const host = useRef<HTMLSpanElement>(null);
   const select = useRef<HTMLSelectElement>(null);
+  const options = useRef<HTMLElement>(null);
+  const [openPopup, setOpenPopup] = useState<{ popup: HTMLElement; id: string } | null>(null);
   useLayoutEffect(() => {
     const dispose = setupSelects(host.current!);
     const search =
@@ -15,6 +19,7 @@ export function ServerSelect(props: SelectHTMLAttributes<HTMLSelectElement>) {
     }
     const popup = host.current!.querySelector<HTMLElement>(".ui-select-popup")!;
     const list = popup.querySelector<HTMLElement>(".ui-select-options")!;
+    options.current = list;
     const empty = document.createElement("div");
     empty.className = "ui-select-empty";
     empty.setAttribute("role", "status");
@@ -36,7 +41,11 @@ export function ServerSelect(props: SelectHTMLAttributes<HTMLSelectElement>) {
       empty.hidden = true;
     };
     trigger.addEventListener("click", resetEmpty, true);
-    popup.addEventListener("toggle", sync);
+    const onToggle = () => {
+      sync();
+      setOpenPopup(popup.matches(":popover-open") ? { popup, id: list.id } : null);
+    };
+    popup.addEventListener("toggle", onToggle);
     const observer = new MutationObserver(sync);
     observer.observe(host.current!, { childList: true, subtree: true });
     sync();
@@ -44,7 +53,7 @@ export function ServerSelect(props: SelectHTMLAttributes<HTMLSelectElement>) {
       observer.disconnect();
       search?.removeEventListener("input", sync, true);
       trigger.removeEventListener("click", resetEmpty, true);
-      popup.removeEventListener("toggle", sync);
+      popup.removeEventListener("toggle", onToggle);
       empty.remove();
       dispose();
     };
@@ -58,6 +67,10 @@ export function ServerSelect(props: SelectHTMLAttributes<HTMLSelectElement>) {
   return (
     <span className="server-select" ref={host}>
       <select {...props} ref={select} />
+      {openPopup && createPortal(
+        <OverlayScrollbar viewport={options} controls={openPopup.id} label="Прокрутка вариантов" focusable={false} />,
+        openPopup.popup,
+      )}
     </span>
   );
 }

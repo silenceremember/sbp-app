@@ -43,7 +43,6 @@ const JournalLine = memo(function JournalLine({ entry, count, onInspect }: { ent
       const row = e.currentTarget;
       const list = row.closest(".log-lines");
       if (!row.open || !list) return;
-      onInspect();
       const bounds = list.getBoundingClientRect();
       const header = list.querySelector("header")?.getBoundingClientRect().height ?? 0;
       const item = row.getBoundingClientRect();
@@ -52,8 +51,14 @@ const JournalLine = memo(function JournalLine({ entry, count, onInspect }: { ent
       } else if (item.bottom > bounds.bottom) {
         list.scrollTop += item.bottom - bounds.bottom;
       }
+      onInspect();
     }} className={"journal-request " + entry.level} data-route={entry.route} data-state={t.state}>
-      <summary className="journal-grid">
+      <summary className="journal-grid" onClick={event => {
+        // Selecting a host for copying should not collapse the line under the pointer.
+        const selection = document.getSelection();
+        if (event.detail && selection && !selection.isCollapsed &&
+            selection.containsNode(event.currentTarget, true)) event.preventDefault();
+      }}>
         {time}
         <span className="journal-address">
           <ChevronRight size={11} aria-hidden="true" />
@@ -62,21 +67,19 @@ const JournalLine = memo(function JournalLine({ entry, count, onInspect }: { ent
         </span>
         <span className="journal-path">{entry.route === "unknown" ? "Неизвестен" : t.label}</span>
         <span className="journal-target">{t.server || t.policy}</span>
-        <span className="journal-outcome">{summary}</span>
+        <span className="journal-outcome">{summary === t.outcome ? summary : <>
+          <span className="journal-brief">{summary}</span>
+          <span className="journal-complete">{t.outcome}</span>
+        </>}</span>
       </summary>
-      <dl className="journal-grid">
-        <div>
-          <dt>Адрес</dt><dd dir="ltr">{t.endpoint}</dd>
-          {t.transport && <><dt>Протокол</dt><dd>{t.transport}</dd></>}
-          {count > 1 && <><dt>Соединений</dt><dd>{count}</dd></>}
-        </div>
-        <div><dt>Маршрут</dt><dd>{t.label}</dd></div>
-        <div>
-          {t.server && <><dt>Сервер</dt><dd>{t.server}</dd></>}
-          {t.policy && <><dt>Правило</dt><dd>{t.policy}</dd></>}
-        </div>
-        <div><dt>Результат</dt><dd>{t.outcome}</dd></div>
-      </dl>
+      <div className="journal-grid">
+        <dl className="journal-meta">
+          {t.transport && <div><dt>Протокол</dt><dd>{t.transport}</dd></div>}
+          {t.server && <div className="journal-extra-target"><dt>Сервер</dt><dd>{t.server}</dd></div>}
+          {t.policy && <div className={t.server ? undefined : "journal-extra-target"}><dt>Правило</dt><dd>{t.policy}</dd></div>}
+          <div className="journal-extra-outcome"><dt>Результат</dt><dd>{t.outcome}</dd></div>
+        </dl>
+      </div>
     </details>
   );
 });

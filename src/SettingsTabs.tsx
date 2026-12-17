@@ -70,7 +70,7 @@ export function SettingsTabs({
     const selected = list.current?.querySelector<HTMLElement>(
       '[aria-current="page"]',
     );
-    if (!box || !selected) return;
+    if (!box || !selected) return measure();
     const outer = box.getBoundingClientRect(),
       inner = selected.getBoundingClientRect();
     if (inner.left < outer.left) box.scrollLeft += inner.left - outer.left;
@@ -79,17 +79,12 @@ export function SettingsTabs({
     measure();
   };
   useLayoutEffect(() => {
-    const observer = new ResizeObserver(() => {
-      measure();
-      revealActive();
-    });
+    const observer = new ResizeObserver(revealActive);
     for (const el of [nav.current, viewport.current, list.current])
       if (el) observer.observe(el);
-    measure();
-    revealActive();
     return () => observer.disconnect();
-  }, [active, grid]);
-  useLayoutEffect(revealActive, [active, edges.overflow]);
+  }, [grid]);
+  useLayoutEffect(revealActive, [active, grid, edges.overflow]);
   const scroll = (direction: number) => {
     const box = viewport.current;
     if (!box || !list.current) return;

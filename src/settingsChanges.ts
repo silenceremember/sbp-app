@@ -60,7 +60,7 @@ export function settingsChanged(current: Settings, saved: Settings): boolean {
   );
 }
 
-// Keep presentation, update preferences, shortcuts and speed tests out of a
+// Keep presentation, update preferences, shortcuts and scheduled checks out of a
 // live session restart. The connection health URL is used by the running engine.
 export function connectionSettingsChanged(current: Settings, saved: Settings) {
   const runtimeSettings = (value: Settings) => {
@@ -79,7 +79,7 @@ export function connectionSettingsChanged(current: Settings, saved: Settings) {
         zapret: { ...defaultZapret, ...advanced.zapret, strategy: defaultZapret.strategy },
         hotkey_show: "",
         hotkey_toggle: "",
-        network: { ...network, test_timeout_secs: 0, speed_test_mib: 0 },
+        network: { ...network, auto_check_minutes: 0, test_timeout_secs: 0, speed_test_mib: 0 },
       },
     };
   };

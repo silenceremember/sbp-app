@@ -1,6 +1,7 @@
 import { beforeEach, expect, test, vi } from "vitest";
 import { call, type Library, type Profile } from "./api";
-import { httpsTargets, profileCount, runProfileTests, toolbarTargets } from "./ProfileActions";
+import { httpsTargets, profileCount, toolbarTargets } from "./ProfileActions";
+import { runProfileTests } from "./profileChecks";
 
 vi.mock("./api", async (original) => ({ ...(await original<typeof import("./api")>()), call: vi.fn() }));
 vi.mock("./useDialogFocus", () => ({ useDialogFocus: vi.fn() }));
@@ -57,6 +58,7 @@ test("HTTPS logs every result, including duplicates, and skips busy profiles", a
     [expect.stringContaining("HTTPS  Болгария (XHTTP)"), "warn"],
     ["HTTPS  Болгария (XHTTP 2)  37 мс", "info"],
     ["HTTPS  Болгария (AWG)  Истекло время проверки.", "error"],
+    ["Проверка HTTPS завершена, успешно 1 из 3, ошибок 1, пропущено 1", "warn"],
   ]);
   expect(result.mock.calls.map(([id]) => id)).toEqual(["c", "a"]);
   expect(call).toHaveBeenLastCalledWith("test_profile", { id: "a", kind: "delay" });
@@ -68,4 +70,41 @@ test("no profile links, credentials, endpoints or raw backend messages in the jo
   vi.mocked(call).mockRejectedValueOnce("failed https://private.example.net/token password=secret");
   await runProfileTests({ library: unsafe, result }, ["x"], "delay", append, { current: false }, vi.fn());
   expect(append).toHaveBeenCalledWith("HTTPS  Сервер 1 (XHTTP)  Проверка не удалась", "error");
+});
+
+test("background HTTPS continues past unavailable profiles and isolates cleanup from automatic failures", async () => {
+  const append = vi.fn(), result = vi.fn(), progress = vi.fn();
+  vi.mocked(call)
+    .mockRejectedValueOnce("subscription_expired")
+    .mockRejectedValueOnce(new Error("profile_not_found"))
+    .mockResolvedValueOnce({ kind: "delay", ok: false, error: "bitrix_call_inactive" })
+    .mockResolvedValueOnce({ kind: "delay", ok: true, latency_ms: 85 });
+  const ids = profiles.map(p => p.id);
+  await runProfileTests({ library, result }, ids, "delay", append, { current: false }, progress, true);
+  expect(vi.mocked(call).mock.calls).toEqual(ids.map(id => ["test_profile", { id, kind: "delay", background: true }]));
+  expect(progress).toHaveBeenCalledTimes(4);
+  expect(result.mock.calls.map(([id, value]) => [id, value.ok, value.automatic])).toEqual([["c", false, true], ["d", true, true]]);
+  expect(append).toHaveBeenCalledWith(expect.stringContaining("Битрикс не видит активного звонка"), "error");
+  expect(append).toHaveBeenLastCalledWith("Автопроверка HTTPS завершена, успешно 1 из 4, ошибок 1, пропущено 2", "warn");
+});
+
+test.each(["profile_test_busy", "test_cancelled"])("background yields to a connection without recording %s as a bad server", async code => {
+  const append = vi.fn(), result = vi.fn();
+  vi.mocked(call).mockRejectedValueOnce(code);
+  await runProfileTests({library, result}, ["a","b"], "delay", append, {current:false}, vi.fn(), true);
+  expect(call).toHaveBeenCalledTimes(1);
+  expect(result).not.toHaveBeenCalled();
+  expect(append).not.toHaveBeenCalled();
+});
+
+test("stop discards an in-flight reply and prevents the next request", async () => {
+  const append = vi.fn(), result = vi.fn(), cancelled = {current:false};
+  vi.mocked(call).mockImplementationOnce(async () => {
+    cancelled.current = true;
+    return { kind:"delay", ok:true, latency_ms:12 };
+  });
+  await runProfileTests({library, result}, ["a","b"], "delay", append, cancelled, vi.fn(), true);
+  expect(call).toHaveBeenCalledTimes(1);
+  expect(result).not.toHaveBeenCalled();
+  expect(append).not.toHaveBeenCalled();
 });

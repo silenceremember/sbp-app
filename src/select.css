@@ -28,17 +28,13 @@
 .ui-select-popup .search-field input { width:100%;min-width:0;height:100%;margin:0;padding:0;border:0;background:transparent;font:inherit;box-shadow:none; }
 .ui-select-options {
   display:flex;flex-direction:column;gap:var(--ui-gap-tiny);max-height:240px;min-height:0;
-  overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;
-  scrollbar-gutter:var(--select-scroll-gutter,auto);
+  overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:none;
+  scrollbar-gutter:auto;
   margin:0;
-  padding-right:var(--select-scroll-gap,0px);
+  padding-right:0;
 }
-.ui-select-popup.has-scroll { --select-scroll-gap:4px;--select-scroll-gutter:stable; }
-@supports selector(::-webkit-scrollbar) {
-  .ui-select-options { scrollbar-width:auto; }
-  .ui-select-options::-webkit-scrollbar { width:3px;height:3px; }
-  .ui-select-options::-webkit-scrollbar-thumb { background:var(--dim); }
-}
+.ui-select-options::-webkit-scrollbar { display:none; }
+.app .ui-select-options > :is(.ui-select-option, .ui-select-group) { padding-right:var(--scroll-clearance); }
 .ui-select-option { display:flex;align-items:center;gap:var(--ui-space);flex:none;width:100%;min-height:var(--ui-compact-height);margin:0;padding:var(--ui-gap-tiny) var(--ui-space);border:0;border-radius:var(--ui-item-radius);background:transparent;color:var(--text);text-align:left;font-size:inherit; }
 .ui-select-option:hover { background:var(--hover); }
 .ui-select-option.is-current:not(:disabled) { background:var(--selected);color:var(--accent-ink); }
@@ -76,7 +72,7 @@
    log header or form hosting the select. */
 .app .ui-select-popup .search-field {
   display:flex; flex-direction:row; align-items:center; justify-content:flex-start;
-  gap:var(--ui-gap); flex:none; width:auto; margin:0 calc(var(--select-scrollbar,0px) + var(--select-scroll-gap,0px)) 0 0; padding:0 6px; height:var(--ui-compact-height); min-height:var(--ui-compact-height);
+  gap:var(--ui-gap); flex:none; width:auto; margin:0; padding:0 6px; height:var(--ui-compact-height); min-height:var(--ui-compact-height);
   font-size:inherit; font-weight:400; line-height:var(--ui-line-height);
 }
 .app .ui-select-popup .search-field > input {

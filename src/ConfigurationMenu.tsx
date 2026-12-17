@@ -1,4 +1,5 @@
 import { ServerChevron } from "./ServerChevron";
+import { ScrollPane } from "./OverlayScrollbar";
 import { useEffect, useRef, useState } from "react";
 import {
   ClipboardPaste,
@@ -159,54 +160,56 @@ export function ConfigurationMenu({
           <ServerChevron />
         </summary>
         <div className="configuration-options">
-          <button
-            onClick={() => {
-              if (menu.current) menu.current.open = false;
-              onSubscription();
-            }}
-          >
-            <Link2 size={15} />
-            Добавить подписку
-          </button>
-          <button
-            onClick={() => {
-              if (menu.current) menu.current.open = false;
-              onImport("");
-            }}
-          >
-            <FileUp size={15} />
-            Ссылки или файл<kbd>Ctrl I</kbd>
-          </button>
-          {!isAndroid && <button onClick={() => void read("read_clipboard")}>
-            <ClipboardPaste size={15} />
-            Из буфера обмена<kbd>Ctrl V</kbd>
-          </button>}
-          {!isAndroid && <button onClick={() => void read("scan_qr_screen")}>
-            <ScanQrCode size={15} />
-            QR на экране<kbd>Ctrl S</kbd>
-          </button>}
-          <button
-            onClick={() => {
-              if (menu.current) menu.current.open = false;
-              file.current?.click();
-            }}
-          >
-            <FileImage size={15} />
-            QR из изображения
-          </button>
-          <div className="protocol-options" role="group" aria-label="Протоколы">
-            <span className="protocols-title">Добавить вручную</span>
-            {protocols.map(([key, label]) => (
-              <button key={key} onClick={() => create(key)}>
-                {label}
+          <ScrollPane menu className="menu-scroll" label="Прокрутка меню добавления">
+            <button
+              onClick={() => {
+                if (menu.current) menu.current.open = false;
+                onSubscription();
+              }}
+            >
+              <Link2 size={15} />
+              Добавить подписку
+            </button>
+            <button
+              onClick={() => {
+                if (menu.current) menu.current.open = false;
+                onImport("");
+              }}
+            >
+              <FileUp size={15} />
+              Ссылки или файл<kbd>Ctrl I</kbd>
+            </button>
+            {!isAndroid && <button onClick={() => void read("read_clipboard")}>
+              <ClipboardPaste size={15} />
+              Из буфера обмена<kbd>Ctrl V</kbd>
+            </button>}
+            {!isAndroid && <button onClick={() => void read("scan_qr_screen")}>
+              <ScanQrCode size={15} />
+              QR на экране<kbd>Ctrl S</kbd>
+            </button>}
+            <button
+              onClick={() => {
+                if (menu.current) menu.current.open = false;
+                file.current?.click();
+              }}
+            >
+              <FileImage size={15} />
+              QR из изображения
+            </button>
+            <div className="protocol-options" role="group" aria-label="Протоколы">
+              <span className="protocols-title">Добавить вручную</span>
+              {protocols.map(([key, label]) => (
+                <button key={key} onClick={() => create(key)}>
+                  {label}
+                </button>
+              ))}
+            </div>
+            {customProfiles.map(([key,label,Icon,term]) => (
+              <button key={key} onClick={() => create(key)} aria-description={term}>
+                <Icon size={15} aria-hidden="true" />{label}
               </button>
             ))}
-          </div>
-          {customProfiles.map(([key,label,Icon,term]) => (
-            <button key={key} onClick={() => create(key)} aria-description={term}>
-              <Icon size={15} aria-hidden="true" />{label}
-            </button>
-          ))}
+          </ScrollPane>
         </div>
       </details>
       <input

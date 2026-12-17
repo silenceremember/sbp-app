@@ -1,6 +1,8 @@
 import type { Library, Profile, Runtime, Subscription, TestKind, TestResults } from "./api";
 import { formatMbps } from "./trafficSize";
 
+export const slowHttpsMs = 1000;
+
 export function httpsDelay(
   id: string,
   runtime: Pick<Runtime, "state" | "profile_id" | "latency_ms">,

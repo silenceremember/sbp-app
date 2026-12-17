@@ -36,22 +36,39 @@ function savedCompact() {
   catch { return false; }
 }
 
+type Mode = "regular" | "compact" | "automatic";
+
+function rememberLayout(compact: boolean) {
+  try { localStorage.setItem(storageKey, compact ? "compact" : "regular"); } catch {}
+}
+
 export function useDesktopLayout(onError: (message: string) => void) {
-  const [manualCompact, setManualCompact] = useState(savedCompact);
-  const [autoCompact, setAutoCompact] = useState(() => desktop && window.matchMedia(narrowViewport).matches);
+  const [mode, setMode] = useState<Mode>(() => savedCompact() ? "compact" :
+    desktop && window.matchMedia(narrowViewport).matches ? "automatic" : "regular");
   const [resizing, setResizing] = useState(false);
   const regular = useRef<Frame | null>(null);
   const applied = useRef(false);
-  const busy = useRef(false);
+  const pending = useRef<boolean | null>(null);
 
-  // Only react to crossing the breakpoint. A user can ask for the full
-  // table in a narrow window until they widen it and narrow it again.
+  // A manual choice lasts until the user drags across the layout boundary.
+  // Native frame changes are initiated only by the explicit button.
   useLayoutEffect(() => {
     if (!desktop) return;
     const media = window.matchMedia(narrowViewport);
-    const update = () => setAutoCompact(media.matches);
+    const update = () => {
+      if (pending.current !== null) {
+        if (media.matches === pending.current) setMode(media.matches ? "compact" : "regular");
+        return;
+      }
+      if (!media.matches) {
+        regular.current = null;
+        if (savedCompact()) rememberLayout(false);
+      }
+      // WebView2 can deliver the size notification after setSize resolves.
+      if (media.matches) setMode(current => current === "compact" ? current : "automatic");
+      else setMode("regular");
+    };
     media.addEventListener("change", update);
-    update();
     return () => media.removeEventListener("change", update);
   }, []);
 
@@ -72,25 +89,32 @@ export function useDesktopLayout(onError: (message: string) => void) {
     };
     const target = layoutFrame(bounds, scale, original, next);
     await win.setSize(new PhysicalSize(target.width, target.height));
+    setMode(next ? "compact" : "regular");
+    rememberLayout(next);
     await win.setPosition(new PhysicalPosition(target.x, target.y));
     if (!next && original.maximized) await win.maximize();
   }
 
   function change(next: boolean) {
-    if (!desktop || busy.current) return;
-    if (!next) {
-      setAutoCompact(false);
-      if (!manualCompact) return;
+    if (!desktop || pending.current !== null) return;
+    if (!next && mode === "automatic") {
+      setMode("regular");
+      return;
     }
-    setManualCompact(next);
-    try { localStorage.setItem(storageKey, next ? "compact" : "regular"); } catch {}
-    if (!isTauri()) return;
-    busy.current = true;
+    if (!isTauri()) {
+      setMode(next ? "compact" : "regular");
+      rememberLayout(next);
+      return;
+    }
+    pending.current = next;
     setResizing(true);
     void resize(next).catch(() => {
+      const narrow = window.matchMedia(narrowViewport).matches;
+      setMode(narrow ? "automatic" : "regular");
+      if (!narrow && savedCompact()) rememberLayout(false);
       onError("Не удалось изменить размер окна. Можно изменить его вручную.");
     }).finally(() => {
-      busy.current = false;
+      pending.current = null;
       setResizing(false);
     });
   }
@@ -98,12 +122,12 @@ export function useDesktopLayout(onError: (message: string) => void) {
   useLayoutEffect(() => {
     if (applied.current) return;
     applied.current = true;
-    if (manualCompact) change(true);
+    if (mode === "compact") change(true);
   }, []);
 
   return {
-    compact: manualCompact || autoCompact,
-    automatic: !manualCompact && autoCompact,
+    compact: mode !== "regular",
+    automatic: mode === "automatic",
     resizing,
     change,
   };

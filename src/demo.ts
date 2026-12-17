@@ -364,6 +364,12 @@ export class DemoBackend {
         return structuredClone(this.zapret);
       case "zapret_status":
         return structuredClone(this.zapret);
+      case "uninstall_zapret": {
+        if (this.zapret.running) throw new Error("zapret_stop_required");
+        const { auto_update, auto_vpn } = this.zapret;
+        this.zapret = { ...emptyZapret(), auto_update, auto_vpn };
+        return structuredClone(this.zapret);
+      }
       case "check_zapret_update":
         this.zapret.latest = "2.0.1";
         return structuredClone(this.zapret);
@@ -433,7 +439,7 @@ export class DemoBackend {
         if (!p) throw Error("profile_not_found");
         const ok = p.id !== "unavailable";
         const kind = String(args.kind);
-        this.testResults.set(p.id, { kind, ok });
+        if (!args.background || ok) this.testResults.set(p.id, { kind, ok });
         return {
           kind,
           ok,

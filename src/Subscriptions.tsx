@@ -2,7 +2,8 @@ import { ToggleSwitch } from "./ToggleSwitch";
 import { subscriptionTarget, unwrapLink } from "./subscriptionLink";
 import { useDialogFocus } from "./useDialogFocus";
 import { ServerDisclosure } from "./ServerChevron";
-import { useId, useRef, useState } from "react";
+import { ruleConditions, ruleKinds } from "./RoutingRules";
+import { Fragment, useId, useRef, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { Plus, X, Check, RefreshCw, FileUp, Download, Link2, CircleAlert, Server, ShieldQuestion, ClipboardPaste } from "lucide-react";
 import { call, errorText, isAndroid, type Library, type Subscription } from "./api";
@@ -10,6 +11,12 @@ import { call, errorText, isAndroid, type Library, type Subscription } from "./a
 type Task = (work: () => Promise<void>) => Promise<void>;
 type PanelCertificate = { origin: string; pin: string };
 const maxFileSize = 8 * 1024 * 1024;
+const subscriptionActions: Record<string, string> = {
+  direct: "Напрямую",
+  block: "Блокировать",
+  proxy: "Через сервер",
+  profile: "Через профиль",
+};
 
 function useSubscriptionFiles(
   task: Task,
@@ -461,6 +468,8 @@ export function SubscriptionOptions({
 }) {
   const files = useSubscriptionFiles(task, accept, subscription.id);
   const intervalId = useId();
+  const proxyLabel = useId();
+  const rulesLabel = useId();
   const [preferences, set] = useState(
     subscription.preferences ?? {
       name: "",
@@ -512,32 +521,44 @@ export function SubscriptionOptions({
           {intervalValid ? intervalCaption(preferences.refresh_seconds) : "Целое число от 0 до 86 400"}
         </small>
       </div>
-      <label className="setting-row">
-        <span>Автообновление через прокси</span>
+      <div className="setting-row">
+        <span id={proxyLabel}>Автообновление через прокси</span>
         <ToggleSwitch
+          aria-labelledby={proxyLabel}
           checked={preferences.use_proxy}
           onChange={(e) => set({ ...preferences, use_proxy: e.target.checked })}
         />
-      </label>
+      </div>
       {!!subscription.routing?.length && (
         <>
-          <label className="setting-row">
-            <span>Правила подписки ({subscription.routing.length})</span>
+          <div className="setting-row">
+            <span id={rulesLabel}>Правила подписки ({subscription.routing.length})</span>
             <ToggleSwitch
+              aria-labelledby={rulesLabel}
               checked={!preferences.ignore_routing}
               onChange={(e) =>
                 set({ ...preferences, ignore_routing: !e.target.checked })
               }
             />
-          </label>
+          </div>
           <details>
             <ServerDisclosure>Просмотреть правила</ServerDisclosure>
             <div className="subscription-routing">
-              {subscription.routing.map((r, i) => (
-                <div key={i}>
-                  <span>{r.kind}</span>
-                  <span>{r.value}</span>
-                  <span>{({ direct: "Напрямую", block: "Блокировать", proxy: "Через сервер", profile: "Через профиль" } as Record<string, string>)[r.action] ?? r.action}</span>
+              {subscription.routing.map((rule, i) => (
+                <div key={rule.id ?? i}>
+                  {ruleConditions(rule).map((condition, index) => (
+                    <Fragment key={index}>
+                      <span className="subscription-condition">
+                        {Object.hasOwn(ruleKinds, condition.kind) ? ruleKinds[condition.kind] : condition.kind}
+                      </span>
+                      <span className="subscription-value">
+                        {condition.negate ? "кроме " : ""}{condition.values.join(", ")}
+                      </span>
+                    </Fragment>
+                  ))}
+                  <span className="subscription-action">
+                    {Object.hasOwn(subscriptionActions, rule.action) ? subscriptionActions[rule.action] : rule.action}
+                  </span>
                 </div>
               ))}
             </div>

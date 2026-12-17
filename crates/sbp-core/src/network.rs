@@ -24,6 +24,7 @@ pub struct Network {
     pub dns_hosts: String,
     pub dns_disable_cache: bool,
     pub dns_block_https: bool,
+    pub auto_check_minutes: u16,
     pub test_timeout_secs: u16,
     pub speed_test_mib: u16,
 }
@@ -50,6 +51,7 @@ impl Default for Network {
             dns_hosts: String::new(),
             dns_disable_cache: false,
             dns_block_https: false,
+            auto_check_minutes: 0,
             test_timeout_secs: 20,
             speed_test_mib: 10,
         }
@@ -87,6 +89,9 @@ impl Network {
             .contains(&self.tls_fingerprint.as_str())
         {
             return Err("invalid_engine_settings");
+        }
+        if !matches!(self.auto_check_minutes, 0 | 5 | 15 | 30 | 60) {
+            return Err("invalid_auto_check_interval");
         }
         if !(3..=120).contains(&self.test_timeout_secs) || !(1..=100).contains(&self.speed_test_mib)
         {
@@ -275,6 +280,27 @@ fn dns_server(address: &str, tag: &str, detour: &str) -> Result<Value, &'static 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn profile_checks_are_opt_in_and_keep_the_saved_interval() {
+        let legacy: Network = serde_json::from_str(r#"{"test_timeout_secs":15}"#).unwrap();
+        assert_eq!(legacy.auto_check_minutes, 0);
+        for minutes in [0, 5, 15, 30, 60] {
+            let mut s = crate::storage::Settings::default();
+            s.advanced.network.auto_check_minutes = minutes;
+            assert!(s.validate().is_ok());
+            let stored = serde_json::to_value(&s).unwrap();
+            let loaded: crate::storage::Settings = serde_json::from_value(stored).unwrap();
+            assert_eq!(loaded.advanced.network.auto_check_minutes, minutes);
+        }
+        for minutes in [1, 10, 61, u16::MAX] {
+            let n = Network {
+                auto_check_minutes: minutes,
+                ..Network::default()
+            };
+            assert_eq!(n.validate(), Err("invalid_auto_check_interval"));
+        }
+    }
+
     #[test]
     fn migrates_and_rejects_invalid_values() {
         let mut n: Network = serde_json::from_str("{}").unwrap();

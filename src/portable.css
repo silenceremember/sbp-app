@@ -201,7 +201,7 @@ body { font-family: "Segoe UI", system-ui, sans-serif; -webkit-font-smoothing: a
 .app .log-heading .icon-button:hover { color: var(--accent); background: var(--hover); }
 .app .dock-tab { border-radius: var(--ui-item-radius); }
 .app .dock-tab.active { color: var(--text); background: var(--selected); }
-.app .member-options label { border-radius: var(--ui-item-radius); }
+.app .member-options .member-option { border-radius: var(--ui-item-radius); }
 .app .profiles-page .toolbar .search input { border: 0; background: transparent; box-shadow: none; }
 .app .profiles-page .empty { flex-direction:row;justify-content:flex-start;padding:12px;gap:12px; }
 .app .profiles-page .empty h2 { font-size:12px;font-weight:400; }

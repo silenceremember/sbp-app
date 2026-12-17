@@ -88,6 +88,25 @@ test("Zapret download, update and strategy changes never start the demo process 
   expect(await demo.call("start_zapret", { ...options, strategy: "ALT2" })).toMatchObject({ active_strategy: "ALT2" });
 });
 
+test("Zapret removal requires a stopped demo session and keeps preferences without reinstalling", async () => {
+  const demo = new DemoBackend();
+  await demo.call("download_zapret");
+  await demo.call("set_zapret_auto_vpn", { enabled: true });
+  await demo.call("set_zapret_auto_update", { enabled: false });
+  await demo.call("start_zapret", { discord: true, strategy: "ALT1" });
+  await expect(demo.call("uninstall_zapret")).rejects.toThrow("zapret_stop_required");
+  await demo.call("stop_zapret");
+  demo.editZapretRules("Discord.txt");
+  const removed = {
+    available: false, running: false, owned: false, version: "", strategies: [],
+    auto_vpn: true, auto_update: false, active_strategy: null, rules_changed: [],
+  };
+  expect(await demo.call("uninstall_zapret")).toMatchObject(removed);
+  expect(await demo.call("check_zapret_update")).toMatchObject(removed);
+  expect(await demo.call("zapret_status")).toMatchObject(removed);
+  expect(await demo.call("download_zapret")).toMatchObject({ available: true, auto_vpn: true, auto_update: false });
+});
+
 test("Zapret rule changes survive checks and restarts until explicit repair", async () => {
   const demo = new DemoBackend();
   const options = { discord: true, youtube: false, strategy: "ALT12" };

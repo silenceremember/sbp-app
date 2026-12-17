@@ -130,6 +130,7 @@ export function TrafficBackdrop({ points }: { points: TrafficPoint[] }) {
     const refresh = () => {
       cancelAnimationFrame(frame);
       if (!width || !height || document.hidden) return;
+      context.setTransform(element.width / width, 0, 0, element.height / height, 0, 0);
       const history = latest.current;
       const anchor = history.at(-1)?.at ?? 0;
       const styles = getComputedStyle(element);
@@ -178,17 +179,18 @@ export function TrafficBackdrop({ points }: { points: TrafficPoint[] }) {
       const pixelsHigh = Math.round(height * ratio);
       if (element.width !== pixelsWide) element.width = pixelsWide;
       if (element.height !== pixelsHigh) element.height = pixelsHigh;
-      context.setTransform(ratio, 0, 0, ratio, 0, 0);
       refresh();
     });
     redraw.current = refresh;
     resize.observe(element);
+    element.addEventListener("contextrestored", refresh);
     reduced.addEventListener("change", refresh);
     document.addEventListener("visibilitychange", refresh);
     return () => {
       redraw.current = () => {};
       cancelAnimationFrame(frame);
       resize.disconnect();
+      element.removeEventListener("contextrestored", refresh);
       reduced.removeEventListener("change", refresh);
       document.removeEventListener("visibilitychange", refresh);
     };

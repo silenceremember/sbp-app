@@ -1,3 +1,4 @@
+import { OverlayScrollbar } from "./OverlayScrollbar";
 import { formatBytes } from "./trafficSize";
 import {
   useEffect,
@@ -384,7 +385,7 @@ function ApplicationRules({
   };
   return (
     <div className="application-rules">
-      <label className="service-toggle">
+      <div className="service-toggle">
         <span>VPN устройства</span>
         <select
           aria-label="Приложения в VPN"
@@ -397,7 +398,7 @@ function ApplicationRules({
           <option value="include">Только выбранные</option>
           <option value="exclude">Кроме выбранных</option>
         </select>
-      </label>
+      </div>
       {!vpn && (
         <p className="service-warning">
           Для фильтра приложений выберите «VPN устройства» в профилях.
@@ -450,12 +451,13 @@ function ApplicationRules({
           )}
           {!visible.length && apps && <p>Приложения не найдены.</p>}
           {visible.map((app) => (
-            <label className="service-toggle" key={app.id}>
+            <div className="service-toggle" key={app.id}>
               <span>
                 {app.name}
                 {app.id !== app.name && <small>{app.id}</small>}
               </span>
               <ToggleSwitch
+                aria-label={app.id === app.name ? app.name : app.name + " " + app.id}
                 checked={selected.has(app.id)}
                 disabled={selected.size >= 512 && !selected.has(app.id)}
                 onChange={(e) =>
@@ -466,7 +468,7 @@ function ApplicationRules({
                   })
                 }
               />
-            </label>
+            </div>
           ))}
         </>
       )}
@@ -502,7 +504,7 @@ function WifiRules({ value, change }: { value: boolean; change: Change }) {
   };
   return (
     <>
-      <label className="service-toggle">
+      <div className="service-toggle">
         <Wifi size={17} aria-hidden="true" />
         <span>
           Запоминать Wi-Fi
@@ -514,7 +516,7 @@ function WifiRules({ value, change }: { value: boolean; change: Change }) {
           disabled={pending}
           onChange={(event) => void toggle(event.target.checked)}
         />
-      </label>
+      </div>
       {error && (
         <p role="status" className="service-warning">
           {error}
@@ -596,7 +598,7 @@ export function Services({
         onChange={setTab}
         label="Разделы сервисов"
       />
-      <div className="service-content" ref={scroll}>
+      <div id="service-content" className="service-content" ref={scroll}>
         {tab === "apps" && (
           <ApplicationRules
             config={config}
@@ -745,6 +747,7 @@ export function Services({
           </>
         )}
       </div>
+      <OverlayScrollbar viewport={scroll} controls="service-content" label="Прокрутка сервисов" />
     </section>
   );
 }

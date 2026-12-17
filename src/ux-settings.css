@@ -212,7 +212,7 @@
 .app.android .routing-table .rule-open .android-rule-unsupported {
   color: var(--warning);
 }
-.app.android .modal.rule-editor .android-rule-scope > label {
+.app.android .modal.rule-editor .android-rule-scope > .scope-control {
   display: flex;
   flex-direction: row;
   align-items: center;

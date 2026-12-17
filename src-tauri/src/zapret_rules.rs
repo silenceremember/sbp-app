@@ -11,6 +11,8 @@ const LIMIT: usize = 256 * 1024;
 pub(super) const BAD: &str = "zapret_rules_invalid";
 pub(super) const UNAVAILABLE: &str = "zapret_rules_unavailable";
 const BACKUP_FAILED: &str = "zapret_rules_backup_failed";
+const REMOVE_FAILED: &str = "zapret_remove_failed";
+const NO_IMPORT: &str = "Zapret/.skip-legacy-import";
 pub(super) type Files = BTreeMap<String, Vec<u8>>;
 
 fn regular(path: &Path) -> bool {
@@ -119,6 +121,19 @@ pub(super) fn snapshot(
 
 // Stage everything first. The backup is a rename of the entire former folder,
 // so notes and extra files survive a repair as well. Never follow a junction.
+fn backup_rules(path: &Path) -> Result<PathBuf, &'static str> {
+    if !plain_dir(path) {
+        return Err(BACKUP_FAILED);
+    }
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|_| BACKUP_FAILED)?
+        .as_nanos();
+    let backup = path.with_file_name(format!("rules-backup-{stamp}"));
+    std::fs::rename(path, &backup).map_err(|_| BACKUP_FAILED)?;
+    Ok(backup)
+}
+
 pub(super) fn publish(path: &Path, files: &Files, repair: bool) -> Result<(), &'static str> {
     let parent = path.parent().ok_or(UNAVAILABLE)?;
     std::fs::create_dir_all(parent).map_err(|_| UNAVAILABLE)?;
@@ -136,16 +151,7 @@ pub(super) fn publish(path: &Path, files: &Files, repair: bool) -> Result<(), &'
         if !repair {
             return Err("zapret_rules_modified");
         }
-        if !plain_dir(path) {
-            return Err(BACKUP_FAILED);
-        }
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_err(|_| BACKUP_FAILED)?
-            .as_millis();
-        let backup = parent.join(format!("rules-backup-{stamp}"));
-        std::fs::rename(path, &backup).map_err(|_| BACKUP_FAILED)?;
-        Some(backup)
+        Some(backup_rules(path)?)
     } else {
         None
     };
@@ -190,8 +196,90 @@ fn legacy_hashes(
     Ok(fingerprints(&defaults(originals)))
 }
 
+// Only the app's package cache and manifest belong to the uninstaller.
+// Never recurse through the writable component folder or remove user files.
+pub(super) fn uninstall(dir: &Path) -> Result<(), &'static str> {
+    let root = dir.join("Zapret");
+    let manifest = root.join("current.json");
+    let exists = |p: &Path| p.try_exists().map_err(|_| REMOVE_FAILED);
+    if !exists(&root)? {
+        return Ok(());
+    }
+    if !plain_dir(&root) {
+        return Err(REMOVE_FAILED);
+    }
+    if !exists(&manifest)? {
+        return Ok(());
+    }
+    if !regular(&manifest) {
+        return Err(REMOVE_FAILED);
+    }
+    let current = installed(dir).ok_or(REMOVE_FAILED)?;
+    let version = root.join(&current.version);
+    let active = version.join("rules");
+    if (exists(&version)? && !plain_dir(&version)) || (exists(&active)? && !plain_dir(&active)) {
+        return Err(REMOVE_FAILED);
+    }
+    let mut archives = Vec::new();
+    for entry in std::fs::read_dir(&root).map_err(|_| REMOVE_FAILED)? {
+        let entry = entry.map_err(|_| REMOVE_FAILED)?;
+        let name = entry.file_name();
+        let Some(v) = name
+            .to_str()
+            .and_then(|s| s.strip_prefix("zapret-discord-youtube-"))
+            .and_then(|s| s.strip_suffix(".zip"))
+            .filter(|s| super::safe_version(s))
+        else {
+            continue;
+        };
+        if v != current.version && !plain_dir(&root.join(v)) {
+            continue;
+        }
+        if !regular(&entry.path()) {
+            return Err(REMOVE_FAILED);
+        }
+        archives.push(entry.path());
+    }
+    // Keep an explicit opt-out even when upgrading from a pre-portable build.
+    let marker = dir.join(NO_IMPORT);
+    if !regular(&marker) {
+        std::fs::File::create_new(marker).map_err(|_| REMOVE_FAILED)?;
+    }
+    let backup = if exists(&active)? {
+        Some(backup_rules(&active)?)
+    } else {
+        None
+    };
+    // Commit last so a locked archive leaves a visible, retryable installation.
+    if archives
+        .iter()
+        .try_for_each(std::fs::remove_file)
+        .and_then(|_| std::fs::remove_file(&manifest))
+        .is_err()
+    {
+        if let Some(path) = backup {
+            std::fs::rename(path, active).map_err(|_| BACKUP_FAILED)?;
+        }
+        return Err(REMOVE_FAILED);
+    }
+    if let Some(path) = backup
+        && differences(&path, &current).is_empty()
+        && std::fs::read_dir(&path).is_ok_and(|mut entries| {
+            entries.all(|e| e.is_ok_and(|f| names(&current).any(|n| f.file_name() == n.as_str())))
+        })
+    {
+        // All files still match stock rules. Keep the backup on any uncertainty.
+        for name in names(&current) {
+            let _ = std::fs::remove_file(path.join(name));
+        }
+        let _ = std::fs::remove_dir(path);
+    }
+    let _ = std::fs::remove_dir(version);
+    Ok(())
+}
+
 pub(super) fn migrate(old: &Path, dir: &Path) -> Result<(), &'static str> {
-    if old == dir || dir.join("Zapret/current.json").exists() {
+    if old == dir || dir.join("Zapret/current.json").exists() || dir.join(NO_IMPORT).exists() {
         return Ok(());
     }
     let Some(mut current) = installed(old) else {
@@ -250,4 +338,106 @@ pub(super) fn root() -> Result<PathBuf, &'static str> {
         migrate(&old, &dir)?;
     }
     Ok(dir)
+}
+
+#[cfg(test)]
+mod removal_tests {
+    use super::*;
+    const VERSION: &str = "2.0.0";
+
+    fn fixture(dir: &Path) {
+        let files = defaults(vec![("General".into(), b"test".to_vec())]);
+        let data = Installed {
+            version: VERSION.into(),
+            strategies: vec!["General".into()],
+            hashes: fingerprints(&files),
+        };
+        publish(&rules(dir, VERSION), &files, false).unwrap();
+        save(&archive(dir, VERSION), b"local fixture").unwrap();
+        save(
+            &dir.join("Zapret/current.json"),
+            &serde_json::to_vec(&data).unwrap(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn uninstalls_only_managed_files_and_blocks_import_after_restart() {
+        let sandbox = tempfile::tempdir().unwrap();
+        let dir = sandbox.path();
+        let old = dir.join("legacy");
+        fixture(dir);
+        fixture(&old);
+        let keep = [
+            "Zapret/options.json",
+            "Zapret/notes.zip",
+            "Zapret/2.0.0/rules-backup-old/a.txt",
+            "Zapret/zapret-discord-youtube-2.9.9.zip",
+            "sbp-app.json",
+        ];
+        for path in keep {
+            save(&dir.join(path), b"keep").unwrap();
+        }
+        uninstall(dir).unwrap();
+        migrate(&old, dir).unwrap();
+        uninstall(dir).unwrap();
+        assert!(installed(dir).is_none());
+        assert!(!rules(dir, VERSION).exists());
+        assert!(!archive(dir, VERSION).exists());
+        assert!(installed(&old).is_some());
+        for path in keep {
+            assert_eq!(std::fs::read(dir.join(path)).unwrap(), b"keep");
+        }
+        fixture(dir);
+        assert!(installed(dir).is_some());
+    }
+
+    #[test]
+    fn edited_and_extra_rules_survive_reinstallation() {
+        let sandbox = tempfile::tempdir().unwrap();
+        let dir = sandbox.path();
+        fixture(dir);
+        let path = rules(dir, VERSION);
+        save(&path.join("Discord.txt"), b"personal").unwrap();
+        save(&path.join("mine.txt"), b"extra").unwrap();
+        uninstall(dir).unwrap();
+        let backup = std::fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        assert!(
+            backup
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("rules-backup-")
+        );
+        fixture(dir);
+        assert_eq!(
+            std::fs::read(backup.join("Discord.txt")).unwrap(),
+            b"personal"
+        );
+        assert_eq!(std::fs::read(backup.join("mine.txt")).unwrap(), b"extra");
+        assert!(differences(&path, &installed(dir).unwrap()).is_empty());
+    }
+
+    #[test]
+    fn locked_archive_leaves_the_component_retryable() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let sandbox = tempfile::tempdir().unwrap();
+        let dir = sandbox.path();
+        fixture(dir);
+        let lock = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(archive(dir, VERSION))
+            .unwrap();
+        assert_eq!(uninstall(dir), Err(REMOVE_FAILED));
+        assert!(differences(&rules(dir, VERSION), &installed(dir).unwrap()).is_empty());
+        drop(lock);
+        uninstall(dir).unwrap();
+        assert!(installed(dir).is_none());
+    }
 }

@@ -5,7 +5,7 @@ import { useJournal } from "./journal";
 import { useComponentStatus } from "./useComponentStatus";
 
 type Status = ZapretStatus | null | undefined;
-type Command = "start_zapret" | "stop_zapret" | "download_zapret" |
+type Command = "start_zapret" | "stop_zapret" | "download_zapret" | "uninstall_zapret" |
   "check_zapret_update" | "repair_zapret_rules" | "set_zapret_auto_update" | "set_zapret_auto_vpn" | "open_zapret_folder";
 type Preferences = Pick<ZapretStatus, "auto_update" | "auto_vpn">;
 // Mirrors zapret_auto::Preferences::default. These two flags are persisted
@@ -17,7 +17,7 @@ export function zapretEvents(previous: ZapretStatus | undefined, current: Zapret
   if (current.available && previous && (!previous.available || current.version !== previous.version))
     events.push("Zapret установлен, версия " + current.version);
   if (!current.available && previous?.available)
-    events.push("Zapret больше не установлен");
+    events.push("Zapret удалён");
   const files = current.rules_changed?.slice().sort().join(", ");
   if (current.available && files && files !== previous?.rules_changed?.slice().sort().join(", "))
     events.push("Файлы Zapret отличаются от исходных. " + files);

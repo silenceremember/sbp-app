@@ -10,11 +10,14 @@
   --red: var(--danger);
   --warn: var(--warning);
   --line-strong: light-dark(#b3b7ae, #687263);
+  --scroll-hit: 8px;
+  --scroll-thumb: 3px;
+  --scroll-clearance: calc(var(--scroll-hit) + var(--ui-gap-tiny));
 }
 
 /* Same square 3px scrollbar as SBP's shell; no animated scrolling. */
 * { scroll-behavior: auto !important; scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; }
-.editor-scroll, .profile-context, .configuration-options, textarea { scrollbar-gutter: stable; }
+textarea { scrollbar-gutter: stable; }
 @supports selector(::-webkit-scrollbar) {
   * { scrollbar-width: auto; scrollbar-color: auto; }
   *::-webkit-scrollbar { width: 3px; height: 3px; }
@@ -116,7 +119,7 @@
 .app :is(.configuration-options, .profile-context) hr { margin: 4px 0; }
 .app .modal { border-radius: 6px; background: var(--surface); padding: 12px; }
 .app .modal h2 { font-size: 13px; margin-bottom: 12px; }
-.app .modal form label { font-size: var(--ui-font-size); gap: var(--ui-gap); margin-bottom: var(--ui-space); }
+.app .modal form :is(label, .control-field) { font-size: var(--ui-font-size); gap: var(--ui-gap); margin-bottom: var(--ui-space); }
 .app .modal .editor-note { font-size: var(--ui-font-size); line-height: var(--ui-line-height); margin-bottom: 8px; }
 .app .modal .modal-actions { padding: 10px 0 0; gap: var(--ui-gap); }
 .app .modal .modal-actions .button { height: var(--ui-dialog-action-height); }
@@ -206,7 +209,7 @@
 .connection-table td:first-child {width:auto;max-width:160px;}
 .dock-tab {border:0;background:none;color:inherit;opacity:.6;font-size:var(--ui-font-size);padding:4px 8px;cursor:pointer;}
 .dock-tab.active {opacity:1;background:var(--surface-2);}
-.connections-mode .log-filters,.connections-mode .log-heading>label,.connections-mode .log-heading>.icon-button {display:none;}
+.connections-mode .log-filters,.connections-mode .log-heading>.follow-log,.connections-mode .log-heading>.icon-button {display:none;}
 @media(max-width:700px){
   .compound-condition{grid-template-columns:28px minmax(0,1fr) 68px 28px;gap:var(--ui-gap);margin:12px 0}
   .compound-condition>:nth-child(1){grid-column:1 / -1}
@@ -227,14 +230,21 @@
 }
 .app .profiles-page .table-wrap::-webkit-scrollbar { display:none;width:0;height:0; }
 .app .profiles-page { position:relative; }
+.app .scroll-frame, .app.android .services-page { position: relative; }
+.app :is(.menu-scroll, .editor-scroll, .scroll-frame > :first-child, .settings-help-panel,
+  .service-content, .compact-home, #settings-results) {
+  scrollbar-width: none;
+}
+.app :is(.menu-scroll, .editor-scroll, .scroll-frame > :first-child, .settings-help-panel,
+  .service-content, .compact-home, #settings-results)::-webkit-scrollbar { display: none; }
 .overlay-scrollbar {
-  position:absolute;right:0;width:8px;z-index:3;
+  position:absolute;right:0;width:var(--scroll-hit);z-index:5;
   border:0;background:transparent;outline:0;
   touch-action:none;user-select:none;cursor:default;
 }
-.overlay-scrollbar-thumb { position:absolute;top:0;right:0;width:8px; }
+.overlay-scrollbar-thumb { position:absolute;top:0;right:0;width:100%; }
 .overlay-scrollbar-thumb::before {
-  content:"";position:absolute;inset:0 0 0 auto;width:3px;
+  content:"";position:absolute;inset:0 0 0 auto;width:var(--scroll-thumb);
   background:var(--line-strong);
 }
 .overlay-scrollbar:is(:hover,:focus-visible) .overlay-scrollbar-thumb::before { background:var(--muted); }
@@ -256,7 +266,7 @@
 .app .log-filters { flex: 1 1 280px; min-width: 0; width: auto; }
 .app .log-filters > input { flex: 1 1 180px; min-width: 40px; width: min(180px, 100%); }
 .app .log-filters > .server-select { flex: 0 0 125px; }
-.app .log-heading > label { flex-shrink: 0; }
+.app .log-heading > .follow-log { flex-shrink: 0; }
 .app .log-heading > .icon-button { flex-shrink: 0; }
 .app .connections-toolbar { padding: 4px 10px; }
 .app .connections-toolbar input { width: 340px; max-width: 100%; height: 24px; padding: 0 8px; font-size: var(--ui-font-size); }
@@ -273,14 +283,14 @@
   width:var(--ui-control-height);height:var(--ui-control-height);padding:var(--ui-gap-small);
 }
 .app .modal.profile-editor .rule-negate { margin:0; }
-.app .modal.profile-editor .member-options label {
+.app .modal.profile-editor .member-options .member-option {
   display:flex;flex-direction:row;align-items:center;gap:var(--ui-space);
   min-height:var(--ui-setting-height);padding:var(--ui-gap-tiny) var(--ui-space);margin:0;
 }
 .app .modal.profile-editor .member-options input[type=checkbox] {
   flex:none;width:var(--ui-icon-size);height:var(--ui-icon-size);margin:0;
 }
-.app .modal.profile-editor .member-options label > span {
+.app .modal.profile-editor .member-options .member-option > span {
   min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;line-height:var(--ui-line-height);
 }
 .app .modal.profile-editor .member-options small { line-height:14px;opacity:1;color:var(--dim); }
@@ -289,7 +299,7 @@
   .app .log-heading { gap: var(--ui-gap-tiny); padding-inline: 4px; }
   .app .log-heading .dock-tab { padding-inline: 4px; }
   .app .log-filters { order: 0; flex: 1 1 80px; gap: 3px; }
-  .app .log-heading > label { font-size: 0; gap: 0; }
+  .app .log-heading > .follow-log { font-size: 0; gap: 0; }
 }
 
 .start-profiles {
@@ -308,7 +318,7 @@
     flex-basis: 60px;
     align-content: space-between;
   }
-  .app .log-heading > label { margin-left: auto; }
+  .app .log-heading > .follow-log { margin-left: auto; }
   .app .log-heading .log-filters { order: 2; flex: 1 0 100%; }
   .app .log-heading .log-filters > input { width: auto; }
 }

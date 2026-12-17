@@ -429,6 +429,10 @@ pub async fn download_zapret() -> Result<ZapretStatus, &'static str> {
 async fn refresh(background: bool) -> Result<(), &'static str> {
     let _refresh = REFRESH.lock().await;
     let dir = base_dir()?;
+    // The automatic check may have queued just before an uninstall.
+    if background && installed(&dir).is_none() {
+        return Ok(());
+    }
     let package = match release::latest().await {
         Ok(latest) => latest,
         Err(_) if installed(&dir).is_none() => release::by_version("2.0.0").await?,
@@ -457,7 +461,8 @@ async fn refresh(background: bool) -> Result<(), &'static str> {
         None => package.download().await?,
     };
     let package = tokio::task::spawn_blocking(move || {
-        if !background || installed(&dir).is_none_or(|current| changed(&dir, &current).is_empty()) {
+        if !background || installed(&dir).is_some_and(|current| changed(&dir, &current).is_empty())
+        {
             install(&dir, &package, &bytes, false)?;
         }
         Ok::<_, &'static str>(package)
@@ -501,7 +506,26 @@ pub async fn repair_zapret_rules() -> Result<ZapretStatus, &'static str> {
 }
 
 #[tauri::command]
+pub async fn uninstall_zapret() -> Result<ZapretStatus, &'static str> {
+    let _start = START.try_lock().map_err(|_| "zapret_busy")?;
+    let _refresh = REFRESH.try_lock().map_err(|_| "zapret_busy")?;
+    let status = zapret_status().await;
+    if status.running || status.owned {
+        return Err("zapret_stop_required");
+    }
+    let dir = base_dir()?;
+    pause_automatic();
+    tokio::task::spawn_blocking(move || local::uninstall(&dir))
+        .await
+        .map_err(|_| "zapret_remove_failed")??;
+    *LATEST.lock().await = None;
+    *automatic::UPDATE_ERROR.lock().await = None;
+    Ok(zapret_status().await)
+}
+
+#[tauri::command]
 pub fn open_zapret_folder() -> Result<(), &'static str> {
+    let _guard = START.try_lock().map_err(|_| "zapret_busy")?;
     let dir = base_dir()?;
     let current = installed(&dir).ok_or(MISSING)?;
     let system = system_dir()?;

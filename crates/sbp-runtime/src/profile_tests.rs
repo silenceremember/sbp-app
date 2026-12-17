@@ -94,14 +94,17 @@ impl Runtime {
                     let context = EngineContext { root, bootstrap };
                     let mut engine =
                         start_routed(&context, profile, &isolated, &Default::default()).await?;
-                    let latency = wait_healthy(&mut engine, &settings.test_url).await;
-                    if let Err(error) = latency
-                        && profile.engine == Engine::AmneziaWg
-                    {
-                        let metrics = engine.metrics.read().await;
-                        return Err(awg_startup_failure(error, &metrics));
-                    }
-                    result.latency_ms = Some(latency?);
+                    result.latency_ms = Some(match wait_healthy(&mut engine, &settings.test_url).await {
+                        Ok(ms) => ms,
+                        Err(error) => {
+                            let metrics = engine.metrics.read().await;
+                            return Err(if profile.engine == Engine::AmneziaWg {
+                                awg_startup_failure(error, &metrics)
+                            } else {
+                                room_failure(&profile.protocol, error, &metrics)
+                            });
+                        }
+                    });
                     (engine.endpoint.clone(), Some(engine))
                 };
                 if kind == "speed" {

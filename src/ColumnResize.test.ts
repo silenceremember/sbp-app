@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { moveDivider, restoreWidths } from "./ColumnResize";
+import { fitTimestamp, moveDivider, restoreWidths } from "./ColumnResize";
 
 describe("column geometry", () => {
   const initial = [140, 180, 90, 150];
@@ -19,5 +19,9 @@ describe("column geometry", () => {
     for (const saved of [[1], [1, 1, 1, 1], [1, 0, -.2, .2], [NaN, 0, 0, 1]]) {
       expect(restoreWidths(saved, limits, 500)).toBeNull();
     }
+  });
+  it("returns surplus timestamp space to the event without changing the table width", () => {
+    expect(fitTimestamp([497, 140, 108, 116, 108])).toEqual([108, 529, 108, 116, 108]);
+    expect(fitTimestamp([98, 185, 140])).toEqual([98, 185, 140]);
   });
 });

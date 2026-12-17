@@ -35,6 +35,17 @@ describe("settings change detection", () => {
     expect(settingsChanged(updated, saved)).toBe(false);
     expect(connectionSettingsChanged(updated, saved)).toBe(false);
   });
+  it("saves the profile check schedule without restarting the current connection", () => {
+    const withSchedule = (minutes: number) => ({
+      ...saved,
+      advanced: { ...defaultAdvanced, network: { ...defaultNetwork, auto_check_minutes: minutes } },
+    });
+    expect(settingsChanged(withSchedule(0), saved)).toBe(false);
+    for (const [current, previous] of [[15, 0], [30, 15], [0, 30]]) {
+      expect(settingsChanged(withSchedule(current), withSchedule(previous))).toBe(true);
+      expect(connectionSettingsChanged(withSchedule(current), withSchedule(previous))).toBe(false);
+    }
+  });
   it("reconnects for engine options and leaves presentation and speed tests alone", () => {
     const network = { ...defaultNetwork, speed_test_mib: 50, test_timeout_secs: 15 };
     const appearance = {

@@ -1,4 +1,5 @@
 import { ToggleSwitch } from "./ToggleSwitch";
+import { ScrollPane } from "./OverlayScrollbar";
 import { useJournal } from "./journal";
 import { useDialogFocus } from "./useDialogFocus";
 import { SettingLabel } from "./SettingHint";
@@ -163,7 +164,7 @@ export function RuleEditor({
           </button>
         </header>
         {readOnly ? (
-          <div className="editor-scroll android-rule-preview">
+          <ScrollPane className="editor-scroll android-rule-preview" label="Прокрутка условий правила">
             {initial.name && <strong>{initial.name}</strong>}
             <p className="android-rule-note">
               <Monitor size={16} aria-hidden="true" />
@@ -183,7 +184,7 @@ export function RuleEditor({
                   : {direct: "Напрямую", block: "Блокировать", proxy: "Выбранный профиль"}[initial.action]}</dd>
               </div>
             </dl>
-          </div>
+          </ScrollPane>
         ) : (
         <form
           aria-busy={busy}
@@ -213,7 +214,7 @@ export function RuleEditor({
               .finally(() => setBusy(false));
           }}
         >
-          <div className="editor-scroll" inert={busy}>
+          <ScrollPane className="editor-scroll" label="Прокрутка параметров правила" inert={busy}>
             <label>
               Название
               <input
@@ -279,13 +280,14 @@ export function RuleEditor({
                 ) : (
                   <span />
                 )}
-                <label className="rule-negate">
+                <div className="rule-negate">
                   <ToggleSwitch
+                    aria-label="Кроме"
                     checked={!!c.negate}
                     onChange={(e) => update(i, { negate: e.target.checked })}
                   />
                   Кроме
-                </label>
+                </div>
                 <button
                   type="button"
                   className="icon-button"
@@ -319,7 +321,7 @@ export function RuleEditor({
               <Plus size={14} />
               Условие
             </button>
-            <label className="setting-row rule-output">
+            <div className="setting-row rule-output control-field">
               Действие
               <ServerSelect
                 aria-label="Действие правила"
@@ -331,9 +333,9 @@ export function RuleEditor({
                 <option value="block">Блокировать</option>
                 <option value="profile">Другой сервер или цепочка</option>
               </ServerSelect>
-            </label>
+            </div>
             {draft.action === "profile" && (
-              <label className="setting-row rule-output">
+              <div className="setting-row rule-output control-field">
                 <SettingLabel hint="Выход запускается отдельно. При его отказе соединение не переходит напрямую.">
                   Выход
                 </SettingLabel>
@@ -350,7 +352,7 @@ export function RuleEditor({
                     <option key={id} value={id}>{label}</option>
                   ))}
                 </ServerSelect>
-              </label>
+              </div>
             )}
 
             {confirmScope && (
@@ -359,13 +361,13 @@ export function RuleEditor({
                   <Info size={16} aria-hidden="true" />
                   Android не передаёт имя процесса. Исключение затронет все приложения с подходящим трафиком. Выбор приложений доступен в разделе «Сервисы».
                 </p>
-                <label>
+                <div className="scope-control">
                   <span>Применить ко всем приложениям</span>
-                  <ToggleSwitch checked={scopeConfirmed} onChange={event => setScopeConfirmed(event.target.checked)} />
-                </label>
+                  <ToggleSwitch aria-label="Применить ко всем приложениям" checked={scopeConfirmed} onChange={event => setScopeConfirmed(event.target.checked)} />
+                </div>
               </div>
             )}
-          </div>
+          </ScrollPane>
           <div className="modal-actions">
             {(failed || guidance) && (
               <small role={failed ? "alert" : "status"} className="rule-guidance">

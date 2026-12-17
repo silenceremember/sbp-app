@@ -1,7 +1,7 @@
 import { useJournal } from "./journal";
 import { ToggleSwitch } from "./ToggleSwitch";
 import { SettingLabel } from "./SettingHint";
-import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useState, type ReactNode, type Ref } from "react";
 import { Download, RefreshCw, CheckCircle2, CircleAlert, ArrowRight, PackageCheck, Clock3 } from "lucide-react";
 import { call, errorText, type Library } from "./api";
 
@@ -94,8 +94,9 @@ export function UpdateAction({ task, busy, compact = false }: ActionProps & { co
 }
 
 export function Updates({
-  library, accept, task, busy, embedded = false, onPreferencesChange, reset,
+  library, accept, task, busy, embedded = false, onPreferencesChange, reset, viewport,
 }: ActionProps & {
+  viewport?: Ref<HTMLElement>;
   reset?: ReactNode;
   onPreferencesChange?: (preferences: Library["settings"]["updates"]) => void;
   library: Library;
@@ -129,7 +130,7 @@ export function Updates({
   const StatusIcon = ({up_to_date: CheckCircle2, ready: PackageCheck, error: CircleAlert,
     checking: RefreshCw, downloading: Download, available: Download} as Record<string, typeof Clock3>)[state] ?? Clock3;
   return (
-    <section className={embedded ? "embedded-updates" : "settings-page"}>
+    <section ref={viewport} id={embedded ? "settings-updates" : undefined} className={embedded ? "embedded-updates" : "settings-page"}>
       {!embedded && <h1>Обновления SBP App</h1>}
       <div className="settings-section update-status-section">
         <div className="update-status-row" data-state={state}>
@@ -196,7 +197,7 @@ export function Updates({
         )}
       </div>
       <div className="settings-section update-preferences">
-        <label className="setting-row">
+        <div className="setting-row">
           <SettingLabel hint="Проверка на GitHub каждые 6 часов. Подписка не нужна.">
             Проверять автоматически
           </SettingLabel>
@@ -206,8 +207,8 @@ export function Updates({
             disabled={busy}
             onChange={(e) => save("automatic", e.target.checked)}
           />
-        </label>
-        <label className="setting-row">
+        </div>
+        <div className="setting-row">
           <SettingLabel hint={android ? "Загрузка в сети без ограничений трафика. Установку нужно подтвердить." : "Загрузка и проверка идут в фоне. Вы выбираете, когда установить обновление."}>
             Загружать автоматически
           </SettingLabel>
@@ -217,9 +218,9 @@ export function Updates({
             disabled={busy}
             onChange={(e) => save("download_automatically", e.target.checked)}
           />
-        </label>
+        </div>
         {!android && (
-          <label className="setting-row">
+          <div className="setting-row">
             <SettingLabel hint="Выберите «Выйти» в трее для установки. Крестик только скрывает окно.">
               Устанавливать при выходе
             </SettingLabel>
@@ -229,7 +230,7 @@ export function Updates({
               disabled={busy}
               onChange={(e) => save("install_on_exit", e.target.checked)}
             />
-          </label>
+          </div>
         )}
       </div>
       {reset}

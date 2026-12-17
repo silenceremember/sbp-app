@@ -141,8 +141,40 @@
 .app.android.compact-desktop .compact-home .ui-select-popup .ui-select-option {
   min-height: var(--ui-control-height);
 }
+/* The handle is the leading edge of the sheet, including while dragging. */
+.app .profile-sheet { display: contents; }
+.app.android > main {
+  --strip-height: 73px;
+}
+@media (max-height: 660px) {
+  .app.android > main { --strip-height: 60px; }
+}
+.app.android.compact-desktop > main { --strip-height: calc(2 * var(--ui-control-height)); }
+.app.android > main:has(> .profile-sheet[data-sheet]) { overflow: clip; }
+.app.android .compact-home { margin-bottom: var(--strip-height); }
+.app.android .profile-sheet[data-sheet] {
+  display: flex;
+  flex-direction: column;
+  position: absolute;
+  inset: 0;
+  background: var(--bg);
+}
+.app.android .profile-sheet[data-sheet="closed"] {
+  transform: translateY(calc(100% - var(--strip-height)));
+}
+.app.android .profile-sheet[data-sliding] {
+  z-index: 1;
+  box-shadow: 0 -8px 22px rgb(0 0 0 / 10%);
+}
+.app.android .profile-sheet button.profile-strip[aria-expanded] {
+  height: var(--strip-height);
+  min-height: 0;
+  user-select: none;
+  cursor: grab;
+}
+.app.android .profile-sheet button.profile-strip:active { cursor: grabbing; }
+.app.android .profile-sheet:not([data-sliding]) button.profile-strip[aria-expanded=true] { border-top-color: transparent; }
 .app.android.compact-desktop button.profile-strip[aria-expanded] {
-  min-height: calc(2 * var(--ui-control-height));
   padding: calc(var(--ui-space) + var(--ui-gap-small)) var(--ui-space) var(--ui-gap);
   gap: var(--ui-space);
 }

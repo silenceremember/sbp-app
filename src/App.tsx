@@ -1,4 +1,5 @@
 import { ConnectionOrb, ProfileStrip, TransferRates } from "./ConnectionOrb";
+import { focusSearchField } from "./focusSearchField";
 import { formatBytes, formatMbps } from "./trafficSize";
 import { useTrafficHistory } from "./TrafficBackdrop";
 import { ConnectionJournal, JournalContext, useJournal } from "./journal";
@@ -24,14 +25,16 @@ import { useColumnResize } from "./ColumnResize";
 import { useProfileSelection } from "./useProfileSelection";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { ProfileActions, profileCount, type ContextTarget } from "./ProfileActions";
-import { type TestKind, type TestResults } from "./api";
+import { type TestKind } from "./api";
+import { useProfileResults } from "./profileChecks";
 import { SubscriptionAdd, useSubscriptionTrust } from "./Subscriptions";
 import { useSubscriptionLink } from "./useSubscriptionLink";
 import { subscriptionTarget, unwrapLink } from "./subscriptionLink";
 import { UpdateAction, UpdateProvider } from "./Updates";
 import { WindowBar, ConnectionLog } from "./WindowChrome";
 import { useDesktopLayout } from "./useDesktopLayout";
-import { ConnectionRows, EmptyProfileCells, PROFILE_COLUMNS, ServerProtocols } from "./ConnectionRows";
+import { useProfileSheet } from "./useProfileSheet";
+import { ConnectionRows, EmptyProfileCells, PROFILE_COLUMNS, ProtocolReadings, ServerProtocols } from "./ConnectionRows";
 import { type ServerNode, compareDelay, connectionSections, httpsDelay, PICKS_STORAGE, preferredProtocol, profileGroup, protocolLabels, readProtocolPicks, rememberProtocol } from "./connections";
 import { validProxyPort } from "./ProxyPortField";
 import { SettingsPanel } from "./SettingsPanel";
@@ -97,6 +100,17 @@ const offline: Runtime = {
   received: 0,
   switches: 0,
 };
+const profileHeaders = [
+  ["name", "Сервер", "server-column"],
+  ["protocol", "Протоколы", "protocols-column"],
+  ["port", "Порт", "metadata-column port-column"],
+  ["transport", "Транспорт", "metadata-column transport-column"],
+  ["tls", "TLS", "metadata-column tls-column"],
+  ["tcp", "TCP", "latency-column"],
+  ["delay", "HTTPS", "latency-column"],
+  ["speed", "Скорость", "latency-column"],
+] as const;
+
 export function App() {
   const [journal] = useState(() => new ConnectionJournal());
   return (
@@ -176,6 +190,8 @@ function AppWindow() {
   const [requestingProfile, setRequestingProfile] = useState<Profile | null>(null);
   const [pendingSwitch, setPendingSwitch] = useState<string | null>(null);
   const selection = useProfileSelection(checked, setChecked, setHighlighted);
+  const homeViewport = useRef<HTMLElement>(null);
+  const deletionViewport = useRef<HTMLUListElement>(null);
   const profileColumns = useColumnResize("profiles");
   const [sectionOrder, setSectionOrder] = useState<string[]>(() => {
     try {
@@ -237,7 +253,7 @@ function AppWindow() {
     }
   }, [compact, layout.automatic, page, windows, settingsTab, query, checked, subscriptionOptions]);
   const [deleteTargets, setDeleteTargets] = useState<Set<string>>(new Set());
-  const [testResults, setTestResults] = useState<TestResults>({});
+  const { results: testResults, result, clearResult } = useProfileResults(library);
   const [modal, setModal] = useState<"import" | "delete" | null>(null);
   const [importText, setImportText] = useState("");
   const [importIssue, setImportIssue] = useState("");
@@ -267,6 +283,11 @@ function AppWindow() {
   const dialogRef = useDialogFocus(!!modal && !subscriptionImport.trustDialog, () => {
     if (!busy) setModal(null);
   });
+  const sheetEnabled = !!library && phoneLayout && page === "profiles";
+  const sheet = useProfileSheet(
+    sheetEnabled, drawer, !!(modal || editor || subscriptionDialog || subscriptionImport.trustDialog),
+    () => drawer ? returnHome() : setDrawer(true),
+  );
   const fileInput = useRef<HTMLInputElement>(null);
   useSubscriptionLink(!!library, busy || !!subscriptionDialog || !!editor || !!modal || !!subscriptionImport.trustDialog,
     (url) => {
@@ -595,9 +616,12 @@ function AppWindow() {
     !!requestingProfile || runtime.state === "connecting" || runtime.state === "switching";
   const displayedProfile = requestingProfile ?? (connecting && active ? active : selectedProfile);
   const selectProfile = (id: string) => {
-    selection.selectOne(id);
     setSelected(id);
     setPendingSwitch(runtime.session_active && runtime.profile_id !== id ? id : null);
+    void call("select_profile", { id }).catch(journal.error);
+    // The connection bar also works in Settings. Leave the hidden list as it was.
+    if (!showingProfiles) return;
+    selection.selectOne(id);
     const section = allSections.find((s) =>
       s.servers.some((n) => n.profiles.some((p) => p.id === id)),
     );
@@ -608,7 +632,6 @@ function AppWindow() {
         return next;
       });
     if (query && !profiles.some((p) => p.id === id)) setQuery("");
-    void call("select_profile", { id }).catch(journal.error);
   };
   const dirtyForm = !!(
     settings &&
@@ -965,9 +988,20 @@ function AppWindow() {
         ) : (
           <>
             {/* ProfileActions owns the running tests. Opening the log must not cancel them. */}
-              <section id="profile-drawer" className="profiles-page" hidden={!showingProfiles}>
+            <div className="profile-sheet" ref={sheet.ref} data-sliding={sheet.moving || undefined}
+              data-sheet={sheetEnabled ? (drawer ? "open" : "closed") : undefined}>
+              {sheetEnabled && (
+                <ProfileStrip open={drawer} handle={sheet.handle}
+                  name={currentServer?.label || currentProfile?.name || (library.profiles.length ? "Выберите сервер" : "Нет профилей")}
+                  detail={switchReady ? "Переключиться на" : currentServer?.sectionLabel}
+                  protocol={currentProfile && labels.get(currentProfile.id)}
+                  latency={currentProfile ? delayFor(currentProfile.id).ms : null}
+                />
+              )}
+              <section id="profile-drawer" className="profiles-page" hidden={!showingProfiles && !sheet.moving}
+                inert={!showingProfiles} aria-label="Профили">
                 <div className="toolbar">
-                  <div className="search">
+                  <div className="search" onMouseDown={focusSearchField}>
                     <ListFilter size={15} aria-hidden="true" />
                     <input
                       id="profile-search"
@@ -997,6 +1031,7 @@ function AppWindow() {
                   />
                   <ProfileActions
                     library={library}
+                    connecting={connecting}
                     visible={visibleProfiles}
                     labels={labels}
                     section={context?.sectionKey ? sections.find((s) => s.key === context.sectionKey) : undefined}
@@ -1023,12 +1058,8 @@ function AppWindow() {
                       setSort(key);
                       setReverse(false);
                     }}
-                    result={(id, result) =>
-                      setTestResults((old) => ({
-                        ...old,
-                        [id]: { ...old[id], [result.kind]: result },
-                      }))
-                    }
+                    result={result}
+                    clearResult={clearResult}
                     task={task}
                     busy={busy}
                     enabled={
@@ -1043,13 +1074,14 @@ function AppWindow() {
                   className="table-wrap"
                   id="server-list-scroll"
                   ref={selection.container}
-                  onPointerDown={selection.begin}
+                  onPointerDownCapture={selection.begin}
                   onClickCapture={selection.clickCapture}
                   onContextMenu={(e) => {
                     const target = e.target as HTMLElement;
-                    if (target.closest(".server-entry, .subscription-settings-row, [role=separator]"))
+                    if (target.closest(".server-entry, .subscription-settings-row"))
                       return;
                     e.preventDefault();
+                    if (target.closest("thead, [role=separator]")) return;
                     const sectionKey = target.closest<HTMLElement>("[data-section-key]")?.dataset.sectionKey;
                     setContext({ x: e.clientX, y: e.clientY, ids: [], sectionKey });
                   }}
@@ -1064,99 +1096,23 @@ function AppWindow() {
                   <table aria-label="Список профилей">
                     {(library.profiles.length > 0 || library.subscriptions.length > 0) && <thead>
                       <tr ref={profileColumns.ref}>
-                        {(["name"] as const).map((key) => (
-                          <th
-                            key={key}
-                            aria-label="Сервер"
-                            aria-sort={
-                              sort === key
-                                ? reverse
-                                  ? "descending"
-                                  : "ascending"
-                                : "none"
-                            }
-                          >
-                            <button onClick={() => cycleSort(key)}>
-                              Сервер
-                              {sort === key ? (
-                                reverse ? (
-                                  <ArrowDown size={12} />
-                                ) : (
-                                  <ArrowUp size={12} />
-                                )
-                              ) : (
-                                <ArrowUpDown size={12} />
+                        {profileHeaders.map(([key, label, className], index) => {
+                          const direction = sort !== key ? "none" :
+                            (key === "speed" ? !reverse : reverse) ? "descending" : "ascending";
+                          const Icon = direction === "none" ? ArrowUpDown : direction === "ascending" ? ArrowUp : ArrowDown;
+                          return (
+                            <th key={key} className={className} aria-label={label}
+                              aria-sort={key === "protocol" ? undefined : direction}>
+                              {key === "protocol" ? label : (
+                                <button onClick={() => cycleSort(key)}>
+                                  <span>{label}</span>
+                                  <Icon aria-hidden="true" size={12} />
+                                </button>
                               )}
-                            </button>
-                            {profileColumns.handle(0, "Сервер")}
-                          </th>
-                        ))}
-                        <th className="protocols-column" aria-label="Протоколы">Протоколы{profileColumns.handle(1, "Протоколы")}</th>
-                        {(
-                          [
-                            ["port", "Порт"],
-                            ["transport", "Транспорт"],
-                            ["tls", "TLS"],
-                          ] as const
-                        ).map(([key, label], index) => (
-                          <th
-                            key={key}
-                            aria-label={label}
-                            aria-sort={
-                              sort === key
-                                ? reverse
-                                  ? "descending"
-                                  : "ascending"
-                                : "none"
-                            }
-                            className={`metadata-column ${key}-column`}
-                          >
-                            <button onClick={() => cycleSort(key)}>
-                              {label}
-                              {sort === key &&
-                                (reverse ? (
-                                  <ArrowDown size={12} />
-                                ) : (
-                                  <ArrowUp size={12} />
-                                ))}
-                            </button>
-                            {profileColumns.handle(index + 2, label)}
-                          </th>
-                        ))}
-                        {(
-                          [
-                            ["tcp", "TCP"],
-                            ["delay", "HTTPS"],
-                            ["speed", "Скорость"],
-                          ] as const
-                        ).map(([key, label], index) => (
-                          <th
-                            className="latency-column"
-                            key={key}
-                            aria-label={label}
-                            aria-sort={
-                              sort === key
-                                ? (key === "speed" ? !reverse : reverse)
-                                  ? "descending"
-                                  : "ascending"
-                                : "none"
-                            }
-                          >
-                            <button onClick={() => cycleSort(key)}>
-                              {label}
-                              {sort === key ? (
-                                (key === "speed" ? !reverse : reverse) ? (
-                                  <ArrowDown size={12} />
-                                ) : (
-                                  <ArrowUp size={12} />
-                                )
-                              ) : (
-                                <ArrowUpDown size={12} />
-                              )}
-                            </button>
-                            {index < 2 && profileColumns.handle(index + 5, label)}
-                          </th>
-                        ))}
+                              {index < profileHeaders.length - 1 && profileColumns.handle(index, label)}
+                            </th>
+                          );
+                        })}
                         <th className="actions-cell" />
                       </tr>
                     </thead>}
@@ -1193,39 +1149,44 @@ function AppWindow() {
                         busy={busy}
                         displayedProtocol={displayedProtocol}
                         moveSection={moveSection}
-                        render={(profile, server) => (
-                          <tr
+                        render={(profile, server) => {
+                          const checkedId = checked.has(profile.id) ? profile.id
+                            : server.profiles.find((item) => checked.has(item.id))?.id;
+                          const rowSelected = !!checkedId || (isAndroid && selected === profile.id);
+                          return <tr
                             data-profile-id={profile.id}
-                            className={`server-entry ${checked.has(profile.id) || (isAndroid && selected === profile.id) ? "selected" : ""} ${active?.id === profile.id && connected ? "connected" : ""}`}
+                            data-selection-id={checkedId}
+                            className={`server-entry ${rowSelected ? "selected" : ""} ${active?.id === profile.id && connected ? "connected" : ""}`}
                             onContextMenu={(e) => {
                               e.preventDefault();
-                              const ids = checked.has(profile.id)
-                                ? [...checked]
-                                : [profile.id];
-                              if (!checked.has(profile.id)) selection.selectOne(profile.id);
+                              const ids = checkedId ? [...checked] : [profile.id];
+                              if (!checkedId) selection.selectOne(profile.id);
                               setContext({ x: e.clientX, y: e.clientY, ids, origin: "row",
                                 serverIds: server.profiles.map((item) => item.id) });
                             }}
                             onClick={(e) => phoneLayout && !(e.shiftKey || e.ctrlKey || e.metaKey)
                               ? selectProfile(profile.id) : selection.pick(profile.id, e, server.profiles)}
                             onDoubleClick={(e) => {
-                              if (phoneLayout || busy || (e.target as HTMLElement).closest("button,input,select,a")) return;
+                              if (phoneLayout || busy || e.shiftKey || e.ctrlKey || e.metaKey ||
+                                  (e.target as HTMLElement).closest("button,input,select,a")) return;
                               e.preventDefault();
+                              // Both clicks have already toggled the row. Keep the edit target
+                              // selected without changing the protocol used for connections.
+                              selection.selectOne(profile.id);
                               edit(profile);
                             }}
                             tabIndex={0}
-                            aria-selected={checked.has(profile.id) || (isAndroid && selected === profile.id)}
+                            aria-selected={rowSelected}
                             onKeyDown={(e) => {
-                              if (
-                                e.target === e.currentTarget &&
-                                (e.key === "Enter" || e.key === " ")
-                              ) {
+                              if (e.target !== e.currentTarget) return;
+                              if (e.key === "Enter" || e.key === " ") {
                                 e.preventDefault();
                                 e.stopPropagation();
+                                if (e.repeat) return;
                                 if (e.key === "Enter")
                                   chooseProtocol(profile.id);
                                 else selection.pick(profile.id, e, server.profiles);
-                              }
+                              } else selection.navigate(e);
                             }}
                           >
                             <ServerProtocols
@@ -1265,46 +1226,40 @@ function AppWindow() {
                                 if (kind === "delay" && delayFor(profile.id).live) {
                                   return (
                                     <td key={kind} className="latency-column" aria-description={liveTitle}>
-                                      <span className={runtime.latency_ms == null ? "test-failed" : "latency"}>
-                                        {liveDelay}
-                                      </span>
+                                      <ProtocolReadings server={server} labels={labels} testResults={testResults}>
+                                        <span className={runtime.latency_ms == null ? "test-failed" : "latency"}>
+                                          {liveDelay}
+                                        </span>
+                                      </ProtocolReadings>
                                     </td>
                                   );
                                 }
                                 const result = testResults[profile.id]?.[kind];
+                                const value = !result ? <span className="muted" aria-label="Не проверено" />
+                                  : !result.ok ? <span className="test-failed">{result.error === "tcp_test_not_applicable" ? "Недоступно" : "Ошибка"}</span>
+                                  : <span className="latency">{kind === "speed"
+                                    ? (result.mbps == null ? "" : formatMbps(result.mbps))
+                                    : `${result.latency_ms} мс`}</span>;
                                 return (
                                   <td
                                     key={kind}
                                     className="latency-column"
                                     aria-description={
                                       result
-                                        ? `Ручная проверка в ${new Date(result.tested_at * 1000).toLocaleTimeString("ru")}: ${result.error ? errorText(result.error) : kind === "speed" ? formatBytes(result.bytes) : "Успешно"}`
+                                        ? `${result.automatic ? "Автопроверка" : "Ручная проверка"} в ${new Date(result.tested_at * 1000).toLocaleTimeString("ru")}: ${result.error ? errorText(result.error) : kind === "speed" ? formatBytes(result.bytes) : "Успешно"}`
                                         : undefined
                                     }
                                   >
-                                    {result ? (
-                                      result.ok ? (
-                                        <span className="latency">
-                                          {kind === "speed"
-                                            ? (result.mbps == null ? "" : formatMbps(result.mbps))
-                                            : `${result.latency_ms} мс`}
-                                        </span>
-                                      ) : (
-                                        <span className="test-failed">
-                                          {result.error ===
-                                          "tcp_test_not_applicable"
-                                            ? "Недоступно"
-                                            : "Ошибка"}
-                                        </span>
-                                      )
-                                    ) : (
-                                      <span className="muted" aria-label="Не проверено" />
-                                    )}
+                                    {kind === "delay" ? <ProtocolReadings server={server} labels={labels} testResults={testResults}>
+                                      {value}
+                                    </ProtocolReadings> : value}
                                   </td>
                                 );
                               },
                             )}
-                            <td className="actions-cell">
+                            <td className="actions-cell"
+                              onClick={(event) => event.stopPropagation()}
+                              onDoubleClick={(event) => event.stopPropagation()}>
                               <button
                                 className="icon-button"
                                 aria-label={`Изменить ${profile.name}`}
@@ -1316,8 +1271,8 @@ function AppWindow() {
                                 <Pencil size={14} />
                               </button>
                             </td>
-                          </tr>
-                        )}
+                          </tr>;
+                        }}
                       />}
                     </tbody>
                     {(profiles.length > 0 || (!query && library.subscriptions.length > 0)) && (
@@ -1352,6 +1307,7 @@ function AppWindow() {
                   label="Прокрутка серверов"
                 />
               </section>
+            </div>
             {isAndroid && page === "services" && settings && (
               <Services
                 tab={serviceTab}
@@ -1402,8 +1358,8 @@ function AppWindow() {
             </button>
           </div>
         )}
-        {library && home && (
-          <section className="compact-home" aria-label="Состояние подключения">
+        {library && (home || sheet.moving) && (
+          <section ref={homeViewport} id="compact-home" className="compact-home" aria-label="Состояние подключения" inert={!home}>
             <div className="home-body">
               <div className="home-status">
                 <h1 role="status">{needsProfile && !connecting
@@ -1480,13 +1436,8 @@ function AppWindow() {
             </div>
           </section>
         )}
-        {library && phoneLayout && page === "profiles" && (
-          <ProfileStrip open={drawer} onToggle={() => drawer ? returnHome() : setDrawer(true)}
-            name={currentServer?.label || currentProfile?.name || (library.profiles.length ? "Выберите сервер" : "Нет профилей")}
-            detail={switchReady ? "Переключиться на" : currentServer?.sectionLabel}
-            protocol={currentProfile && labels.get(currentProfile.id)}
-            latency={currentProfile ? delayFor(currentProfile.id).ms : null}
-          />
+        {library && home && !sheet.moving && (
+          <OverlayScrollbar viewport={homeViewport} controls="compact-home" label="Прокрутка состояния подключения" />
         )}
         {library && (!phoneLayout || page !== "profiles") && (
           <section
@@ -1520,9 +1471,10 @@ function AppWindow() {
               {indicators}
             </div>
             {!phoneLayout && <div className="connection-picker">
-              <label htmlFor="connection-server">Сервер</label>
+              <span className="picker-caption">Сервер</span>
               <ServerSelect
                 id="connection-server"
+                aria-label="Сервер"
                 value={selectedServer?.key || ""}
                 disabled={busy || !allServers.length}
                 onChange={(e) => {
@@ -1546,9 +1498,10 @@ function AppWindow() {
                   </optgroup>
                 ))}
               </ServerSelect>
-              <label htmlFor="connection-protocol">Протокол</label>
+              <span className="picker-caption">Протокол</span>
               <ServerSelect
                 id="connection-protocol"
+                aria-label="Протокол"
                 value={selected || ""}
                 disabled={busy || !selectedServer}
                 onChange={(e) => selectProfile(e.target.value)}
@@ -1766,15 +1719,18 @@ function AppWindow() {
               </form>
             ) : (
               <>
-                <ul className="deletion-list">
-                  {library?.profiles
-                    .filter((p) => deleteTargets.has(p.id))
-                    .map((p) => (
-                      <li key={p.id} data-protocol={labels.get(p.id)}>
-                        <Server size={13} aria-hidden="true" /><span>{p.name}</span>
-                      </li>
-                    ))}
-                </ul>
+                <div className="scroll-frame">
+                  <ul ref={deletionViewport} id="deletion-list" className="deletion-list">
+                    {library?.profiles
+                      .filter((p) => deleteTargets.has(p.id))
+                      .map((p) => (
+                        <li key={p.id} data-protocol={labels.get(p.id)}>
+                          <Server size={13} aria-hidden="true" /><span>{p.name}</span>
+                        </li>
+                      ))}
+                  </ul>
+                  <OverlayScrollbar viewport={deletionViewport} controls="deletion-list" label="Прокрутка списка удаления" />
+                </div>
                 <p>Для восстановления понадобится исходная конфигурация.</p>
                 <div className="modal-actions">
                   <button className="button" disabled={busy} onClick={() => setModal(null)}>

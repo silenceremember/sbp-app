@@ -1,4 +1,5 @@
 import "./ux-settings.css";
+import { focusSearchField } from "./focusSearchField";
 import { ProxyPortField } from "./ProxyPortField";
 import { ToggleSwitch } from "./ToggleSwitch";
 import { connectionMode } from "./connectionModes";
@@ -9,6 +10,7 @@ import { NetworkControls } from "./NetworkControls";
 import { ServerSelect } from "./ServerSelect";
 import { Updates } from "./Updates";
 import { SettingsTabs } from "./SettingsTabs";
+import { OverlayScrollbar } from "./OverlayScrollbar";
 import { resetSettingsSection } from "./settingsReset";
 import { settingsChanged } from "./settingsChanges";
 import { useZapret } from "./ZapretStatus";
@@ -78,6 +80,9 @@ export function SettingsPanel({
     [appQuery, setAppQuery] = useState("");
   const input = useRef<HTMLInputElement>(null);
   const panel = useRef<HTMLElement>(null);
+  const formViewport = useRef<HTMLFormElement>(null);
+  const helpViewport = useRef<HTMLElement>(null);
+  const updatesViewport = useRef<HTMLElement>(null);
   const { help, activate } = useSettingsHelp(panel, tab);
   const trigger = useRef<HTMLButtonElement>(null);
   const [finding, setFinding] = useState(false);
@@ -253,6 +258,7 @@ export function SettingsPanel({
       {tab === "updates" ? (
         <Updates
           embedded
+          viewport={updatesViewport}
           reset={narrow && reset}
           library={{ ...library, settings: draft }}
           onPreferencesChange={(updates) => set({ ...draft, updates })}
@@ -262,6 +268,7 @@ export function SettingsPanel({
         />
       ) : (
         <form
+          ref={formViewport}
           id="settings-form"
           data-section={tab}
           onSubmit={(e) => {
@@ -279,7 +286,7 @@ export function SettingsPanel({
           {tab === "general" && (
             <div className="settings-section settings-general">
               <h2 className="settings-title"><SlidersHorizontal size={14} /> Приложение</h2>
-              {!isAndroid && <label className="setting-row">
+              {!isAndroid && <div className="setting-row">
                 <SettingLabel hint="Задайте прокси в каждом приложении. VPN и системный прокси будут недоступны.">
                   Локальный прокси вручную
                 </SettingLabel>
@@ -289,13 +296,13 @@ export function SettingsPanel({
                   disabled={busy}
                   onChange={event => onManualProxyChange(event.target.checked)}
                 />
-              </label>}
+              </div>}
               <ProxyPortField
                 value={draft.proxy_port}
                 mode={connectionMode(draft)}
                 onChange={(proxy_port) => set({ ...draft, proxy_port })}
               />
-              <label className="setting-row">
+              <div className="setting-row">
                 <SettingLabel>Тема</SettingLabel>
                 <ServerSelect
                   aria-label="Тема"
@@ -306,7 +313,7 @@ export function SettingsPanel({
                   <option value="light">Светлая</option>
                   <option value="system">Системная</option>
                 </ServerSelect>
-              </label>
+              </div>
               <h2 className="settings-title"><Gauge size={14} /> Проверка соединения</h2>
               <label className="setting-row">
                 <SettingLabel hint="SBP проверит, отвечает ли этот адрес по HTTPS через выбранный профиль.">Адрес проверки подключения</SettingLabel>
@@ -318,6 +325,22 @@ export function SettingsPanel({
                   onChange={(e) => set({ ...draft, test_url: e.target.value })}
                 />
               </label>
+              <div className="setting-row">
+                <SettingLabel hint="После сохранения SBP проверит HTTPS через каждый профиль по очереди и повторит проверку с выбранным интервалом. Текущее подключение не изменится.">
+                  Автопроверка профилей
+                </SettingLabel>
+                <ServerSelect
+                  aria-label="Автопроверка профилей"
+                  value={String(network.auto_check_minutes)}
+                  onChange={(e) => change({ network: { ...network, auto_check_minutes: Number(e.target.value) } })}
+                >
+                  <option value="0">Выключена</option>
+                  <option value="5">Каждые 5 минут</option>
+                  <option value="15">Каждые 15 минут</option>
+                  <option value="30">Каждые 30 минут</option>
+                  <option value="60">Каждый час</option>
+                </ServerSelect>
+              </div>
               <label className="setting-row">
                 <SettingLabel
                   hint={`С этого адреса SBP скачает до ${network.speed_test_mib} МиБ для каждого профиля.`}
@@ -356,15 +379,15 @@ export function SettingsPanel({
           )}
           {tab === "routing" && (
             <div className="settings-section">
-              <label className="setting-row">
+              <div className="setting-row">
                 <SettingLabel hint="Подключаться к устройствам домашней сети без VPN, например к принтеру или роутеру.">Локальная сеть напрямую</SettingLabel>
                 <ToggleSwitch
                   aria-label="Локальная сеть напрямую"
                   checked={!!advanced.bypass_lan}
                   onChange={(e) => change({ bypass_lan: e.target.checked })}
                 />
-              </label>
-              <label className="setting-row">
+              </div>
+              <div className="setting-row">
                 <SettingLabel hint="Блокировать соединения с рекламными доменами из списка GeoSite category-ads-all.">
                   Блокировать рекламу
                 </SettingLabel>
@@ -373,8 +396,8 @@ export function SettingsPanel({
                   checked={!!advanced.block_ads}
                   onChange={(e) => change({ block_ads: e.target.checked })}
                 />
-              </label>
-              <label className="setting-row">
+              </div>
+              <div className="setting-row">
                 <SettingLabel hint="Используется, если не подошло ни одно правило.">Маршрут по умолчанию</SettingLabel>
                 <ServerSelect
                   aria-label="Маршрут по умолчанию"
@@ -390,7 +413,7 @@ export function SettingsPanel({
                     Напрямую, VPN только по правилам
                   </option>
                 </ServerSelect>
-              </label>
+              </div>
               <RoutingRules
                 rules={advanced.rules}
                 profiles={library.profiles}
@@ -432,7 +455,7 @@ export function SettingsPanel({
           {tab === "dns" && (
             <div className="settings-section">
               <h2 className="settings-title"><Globe size={14} /> Обработка запросов</h2>
-              <label className="setting-row">
+              <div className="setting-row">
                 <SettingLabel>Разрешение имён</SettingLabel>
                 <ServerSelect
                   aria-label="Разрешение имён"
@@ -445,7 +468,7 @@ export function SettingsPanel({
                   </option>
                   <option value="direct">DNS напрямую</option>
                 </ServerSelect>
-              </label>
+              </div>
               <label className="setting-row">
                 <SettingLabel hint="Введите IP-адреса через запятую. Xray берёт весь список, остальные движки только первый адрес.">
                   DNS-серверы
@@ -462,7 +485,7 @@ export function SettingsPanel({
                   }
                 />
               </label>
-              <label className="setting-row">
+              <div className="setting-row">
                 <SettingLabel hint="«Предпочитать» разрешает вторую версию IP, если адрес нужного типа недоступен.">Версия IP</SettingLabel>
                 <ServerSelect
                   aria-label="Версия IP"
@@ -474,7 +497,7 @@ export function SettingsPanel({
                   <option value="ipv4_only">Только IPv4</option>
                   <option value="ipv6_only">Только IPv6</option>
                 </ServerSelect>
-              </label>
+              </div>
               <h2 className="settings-title"><Network size={14} /> Серверы и исключения</h2>
             </div>
           )}
@@ -764,9 +787,10 @@ export function SettingsPanel({
                     a.name.toLowerCase().includes(appQuery.toLowerCase()),
                   )
                   .map((a) => (
-                    <label className="setting-row" key={a.family}>
+                    <div className="setting-row" key={a.family}>
                       <SettingLabel>{a.name}</SettingLabel>
                       <ToggleSwitch
+                        aria-label={a.name}
                         checked={a.enabled}
                         disabled={busy}
                         onChange={(e) => {
@@ -780,7 +804,7 @@ export function SettingsPanel({
                           });
                         }}
                       />
-                    </label>
+                    </div>
                   ))}
               </div>
             </div>
@@ -788,11 +812,20 @@ export function SettingsPanel({
           {narrow && reset}
         </form>
       )}
+      <OverlayScrollbar
+        key={tab === "updates" ? "updates" : "form"}
+        viewport={tab === "updates" ? updatesViewport : formViewport}
+        controls={tab === "updates" ? "settings-updates" : "settings-form"}
+        label="Прокрутка настроек"
+      />
       {help && !narrow && (
-        <aside className="settings-help-panel" aria-label="Описание настройки" aria-live="polite">
-          <h2>{help.name}</h2>
-          <p>{help.text}</p>
-        </aside>
+        <>
+          <aside ref={helpViewport} id="setting-description" className="settings-help-panel" aria-label="Описание настройки" aria-live="polite">
+            <h2>{help.name}</h2>
+            <p>{help.text}</p>
+          </aside>
+          <OverlayScrollbar viewport={helpViewport} controls="setting-description" label="Прокрутка описания" />
+        </>
       )}
     </section>
   );
@@ -809,6 +842,7 @@ function searchIndex(tabs: string[][], lan: boolean, windows: boolean): SearchHi
       ["Порт SOCKS5 и HTTP", "порт локального прокси 10808 localhost port proxy"],
       ["Тема", "оформление светлая темная системная цвет"],
       ["Адрес проверки подключения", "url тест ping пинг задержка соединение"],
+      ["Автопроверка профилей", "автоматическая проверка всех подключений серверов интервал расписание задержка пинг ping https"],
       ["Адрес теста скорости", "url speedtest проверка скорости"],
       ["Таймаут теста скорости, с", "timeout время ожидания"],
       ["Объём теста скорости, МиБ", "лимит размер трафик"],
@@ -869,7 +903,7 @@ function searchIndex(tabs: string[][], lan: boolean, windows: boolean): SearchHi
     ],
     zapret: [
       ["Состояние", "запрет запустить остановить"],
-      ["Версия", "обновление"],
+      ["Версия", "запрет обновление скачать загрузить удалить удаление"],
       ["Автообновление Zapret", "запрет"],
       ["Сервисы", "discord дискорд youtube ютуб"],
       ["Включать VPN при сбое", "резерв"],
@@ -919,6 +953,7 @@ function SettingsSearch({ tabs, lan, windows, choose, close }: {
   choose: (hit: SearchHit) => void;
   close: (restore: boolean) => void;
 }) {
+  const resultsViewport = useRef<HTMLDivElement>(null);
   const box = useRef<HTMLDivElement>(null);
   const [query, setQuery] = useState("");
   const [index, setIndex] = useState(0);
@@ -959,7 +994,7 @@ function SettingsSearch({ tabs, lan, windows, choose, close }: {
         }
       }}
     >
-      <div className="settings-find-bar">
+      <div className="settings-find-bar" onMouseDown={focusSearchField}>
         <ListFilter size={15} aria-hidden="true" />
         <input
           autoFocus
@@ -988,7 +1023,7 @@ function SettingsSearch({ tabs, lan, windows, choose, close }: {
           <X size={15} />
         </button>
       </div>
-      <div id="settings-results" role="listbox" aria-label="Результаты поиска" onMouseDown={event => event.preventDefault()}>
+      <div ref={resultsViewport} id="settings-results" role="listbox" aria-label="Результаты поиска" onMouseDown={event => event.preventDefault()}>
         {results.map(({ hit }, i) => (
           <div role="option" id={"setting-" + i} key={hit.tab + hit.label}
             aria-selected={active === i} onClick={() => choose(hit)}>
@@ -997,6 +1032,7 @@ function SettingsSearch({ tabs, lan, windows, choose, close }: {
           </div>
         ))}
       </div>
+      <OverlayScrollbar viewport={resultsViewport} controls="settings-results" label="Прокрутка результатов" focusable={false} />
       {!results.length && <p role="status">Ничего не найдено</p>}
     </div>
   );

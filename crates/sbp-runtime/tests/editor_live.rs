@@ -17,6 +17,50 @@ use tokio::{
 };
 const ID: &str = "00000000-0000-4000-8000-000000000001";
 #[tokio::test]
+#[ignore = "requires packaged Xray and HTTPS internet access"]
+async fn automatic_https_sweep_preserves_active_session() {
+    let root = root();
+    let reserved = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let server_port = reserved.local_addr().unwrap().port();
+    let spare_port = port().await;
+    drop(reserved);
+    let _server = server(
+        &root,
+        "xray",
+        json!({
+            "log": {"loglevel":"none"},
+            "inbounds": [
+                {"listen":"127.0.0.1","port":server_port,"protocol":"vless","settings":{"clients":[{"id":ID}],"decryption":"none"}},
+                {"listen":"127.0.0.1","port":spare_port,"protocol":"socks","settings":{"auth":"password","accounts":[{"user":"test-user","pass":"test-pass"}]}}
+            ],
+            "outbounds":[{"protocol":"freedom"}]
+        }),
+    )
+    .await;
+    let p = draft("vless", server_port).build().unwrap();
+    let settings = test_settings().await;
+    let runtime = Runtime::new(root);
+    runtime
+        .connect(vec![p.clone()], settings.clone())
+        .await
+        .unwrap();
+    connected(&runtime).await;
+    // The automatic queue probes other protocols even during a live session.
+    let spare = draft("socks", spare_port).build().unwrap();
+    assert_ne!(spare.id, p.id);
+    for candidate in [&p, &spare, &p] {
+        let result = runtime.test_profile(candidate, &settings, "delay").await;
+        assert!(result.ok, "HTTPS probe: {:?}", result.error);
+        assert!(result.latency_ms.is_some());
+        let current = runtime.status().await;
+        assert_eq!(current.state, "connected");
+        assert_eq!(current.profile_id.as_deref(), Some(p.id.as_str()));
+        assert_eq!(current.port, Some(settings.proxy_port));
+        assert!(fetch_204(settings.proxy_port, "http", "https://cp.cloudflare.com/generate_204").await);
+    }
+    runtime.disconnect().await;
+}
+#[tokio::test]
 #[ignore = "starts packaged engines and transfers up to 10 MB"]
 async fn isolated_profile_tests_preserve_active_session() {
     let root = root();
@@ -183,13 +227,16 @@ async fn connected(runtime: &Runtime) {
     }
 }
 async fn fetch(port: u16, scheme: &str) -> bool {
+    fetch_204(port, scheme, "https://www.gstatic.com/generate_204").await
+}
+async fn fetch_204(port: u16, scheme: &str, url: &str) -> bool {
     reqwest::Client::builder()
         .no_proxy()
         .proxy(reqwest::Proxy::all(format!("{scheme}://127.0.0.1:{port}")).unwrap())
         .timeout(Duration::from_secs(12))
         .build()
         .unwrap()
-        .get("https://www.gstatic.com/generate_204")
+        .get(url)
         .send()
         .await
         .is_ok_and(|r| r.status() == 204)

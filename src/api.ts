@@ -70,6 +70,7 @@ export const defaultNetwork = {
   dns_hosts: "",
   dns_disable_cache: false,
   dns_block_https: false,
+  auto_check_minutes: 0,
   test_timeout_secs: 20,
   speed_test_mib: 10,
 };
@@ -255,6 +256,9 @@ const errors: Record<string, string> = {
   zapret_update_failed: "Не удалось проверить обновления Zapret. Проверьте доступ к GitHub и повторите попытку.",
   zapret_incompatible: "Эта версия Zapret несовместима с SBP App. Проверьте обновления приложения.",
   zapret_stop_first: "Сначала остановите Zapret, затем повторите действие.",
+  zapret_stop_required: "Zapret всё ещё работает. Остановите его в программе, которая его запустила, и повторите удаление.",
+  zapret_remove_failed: "Не удалось удалить Zapret. Закройте открытые файлы Zapret и проверьте права на запись в его папку.",
+  zapret_busy: "Zapret занят или его состояние изменилось. Повторите попытку.",
   zapret_strategy_missing: "В установленной версии Zapret нет этой стратегии. Выберите другую на вкладке «Zapret».",
   zapret_control_failed: "Не удалось переключить маршрут Zapret. Проверьте подключение.",
   zapret_download_failed: "Не удалось загрузить Zapret. Проверьте доступ к GitHub и повторите попытку.",
@@ -507,6 +511,7 @@ const errors: Record<string, string> = {
   lan_port_unavailable: "Порт LAN-прокси занят или недоступен.",
   invalid_tun_settings: "Проверьте MTU (от 1280 до 9000) и сетевой стек TUN.",
   invalid_engine_settings: "Недопустимый уровень журнала или TLS fingerprint.",
+  invalid_auto_check_interval: "Выберите интервал автопроверки профилей в основных настройках.",
   invalid_test_limits: "Таймаут: от 3 до 120 секунд. Объём проверки: от 1 до 100 МиБ.",
   invalid_proxy_bypass:
     "Исключения прокси: адреса через точку с запятой, без переносов строк.",
@@ -609,6 +614,7 @@ export const newDraft = (
 
 export type TestKind = "tcp" | "delay" | "speed";
 export type TestResult = {
+  automatic?: boolean;
   kind: TestKind;
   ok: boolean;
   latency_ms: number | null;

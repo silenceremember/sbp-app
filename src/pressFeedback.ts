@@ -22,18 +22,27 @@ export function installPressFeedback() {
 
   function show(target: EventTarget | null, point?: PointerEvent) {
     if (!(target instanceof Element)) return;
-    const labelControl = target.closest("label")?.control;
-    const control = target.closest<HTMLElement>(controls) ??
-      (labelControl?.matches(".ui-switch") && !target.closest(".setting-description") ? labelControl : null);
+    const control = target.closest<HTMLElement>(controls);
     if (!control || control.closest(':disabled, [aria-disabled="true"], [inert], [data-drag-handle]') ||
         control.matches(".ui-segmented-option:has(input:disabled)") ||
-        (control.matches(".server-entry") && point && (point.shiftKey || point.ctrlKey))) return;
+        (control.matches(".server-entry") && (target.closest(".actions-cell") ||
+          (point && (point.shiftKey || point.ctrlKey || point.metaKey))))) return;
     const box = control.getBoundingClientRect();
+    const row = control.matches(".server-entry");
+    if (row) {
+      const actions = control.querySelector(".actions-cell")?.getBoundingClientRect();
+      if (actions?.width) box.width = actions.left - box.left;
+      const view = control.closest(".table-wrap");
+      if (view) {
+        const top = view.querySelector("thead")?.getBoundingClientRect().bottom ?? view.getBoundingClientRect().top;
+        const bottom = Math.min(view.getBoundingClientRect().bottom, box.bottom);
+        box.y = Math.max(box.top, top);
+        box.height = Math.max(0, bottom - box.top);
+      }
+    }
     if (!box.width || !box.height) return;
-    // Keyboard activation and clicks on a switch's external label have no point inside it.
-    const origin = point && control.contains(target) ? point : undefined;
-    const x = origin ? origin.clientX - box.left : box.width / 2;
-    const y = origin ? origin.clientY - box.top : box.height / 2;
+    const x = point ? point.clientX - box.left : box.width / 2;
+    const y = point ? point.clientY - box.top : box.height / 2;
     const radius = Math.hypot(Math.max(x, box.width - x), Math.max(y, box.height - y));
     const surface = document.createElement("span");
     surface.className = "press-feedback";
@@ -58,8 +67,9 @@ export function installPressFeedback() {
       [{ transform: "scale(" + Math.min(1, wave.startRadius / radius) + ")" }, { transform: "scale(1)" }],
       { duration, easing: "cubic-bezier(.32,.23,.3,1)" },
     );
+    const opacity = row ? wave.opacity * 0.48 : wave.opacity;
     const fade = ink.animate(
-      [{ opacity: wave.opacity }, { opacity: wave.opacity, offset: 0.4 }, { opacity: 0 }],
+      [{ opacity }, { opacity, offset: 0.4 }, { opacity: 0 }],
       { duration, fill: "forwards" },
     );
     function dispose() {
@@ -82,6 +92,12 @@ export function installPressFeedback() {
         e.target instanceof Element && !e.target.matches("input:not([type=checkbox],[type=radio]), textarea, [contenteditable]")) show(e.target);
   }, options);
   document.addEventListener("pointercancel", clear, options);
+  document.addEventListener("pointermove", e => {
+    if (!(e.buttons & 1) || !live.size) return;
+    for (const [control, remove] of live) {
+      if (control.matches(".server-entry") && control.closest(".table-wrap")?.querySelector(".selection-marquee")) remove();
+    }
+  }, options);
   document.addEventListener("scroll", e => {
     if (e.target instanceof Element)
       for (const [target, remove] of live) if (e.target.contains(target)) remove();

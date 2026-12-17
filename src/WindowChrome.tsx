@@ -226,8 +226,8 @@ export function ConnectionLog({
   const journal = useJournal();
   const entries = useSyncExternalStore(journal.subscribe, journal.snapshot);
   const append = journal.append;
-  const [follow, setFollow] = useState(true);
-  const pauseFollow = useCallback(() => setFollow(false), []);
+  const [follow, setFollow] = useState<"live" | "reading" | "off">("live");
+  const lastScroll = useRef(0);
   const [height, setHeight] = useState(155);
   const docked = mobileOpen === undefined;
   const collapsed = docked && height === logStripHeight;
@@ -327,6 +327,10 @@ export function ConnectionLog({
   }, [docked]);
   const list = useRef<HTMLDivElement>(null),
     last = useRef("");
+  const pauseFollow = useCallback(() => {
+    lastScroll.current = list.current?.scrollTop ?? 0;
+    setFollow(mode => mode === "off" ? mode : "reading");
+  }, []);
   // The engine queue and the status poll are independent. Drain the queue
   // before reporting a final state, even for a sub-second connection.
   const readEngine = useCallback(async () => {
@@ -393,6 +397,7 @@ export function ConnectionLog({
     clearing.current = true;
     reset.current++;
     journal.clear();
+    setFollow(mode => mode === "reading" ? "live" : mode);
     try {
       if (!demoEnabled) await call("clear_traffic_events");
     } catch (e) {
@@ -503,10 +508,21 @@ export function ConnectionLog({
   useEffect(() => {
     if (showing && latestError > seen) setSeen(latestError);
   }, [showing, latestError, seen]);
-  useEffect(() => {
-    if (showing && follow && list.current)
-      list.current.scrollTop = list.current.scrollHeight;
+  useLayoutEffect(() => {
+    if (!showing || follow !== "live" || !list.current) return;
+    list.current.scrollTop = list.current.scrollHeight;
+    lastScroll.current = list.current.scrollTop;
   }, [showing, height, follow, entries, query, level]);
+  // Reading history pauses following. Only a deliberate return to the
+  // latest row resumes it, and an explicit "off" always wins.
+  function trackLogScroll(box: HTMLDivElement) {
+    if (!showing) return;
+    const previous = lastScroll.current;
+    lastScroll.current = box.scrollTop;
+    const atEnd = box.scrollHeight - box.clientHeight - box.scrollTop <= 1;
+    if (follow === "live" && !atEnd && box.scrollTop < previous) pauseFollow();
+    if (follow === "reading" && atEnd && box.scrollTop > previous) setFollow("live");
+  }
   const needle = query.trim().toLocaleLowerCase();
   const visible = entries.filter(
     (entry) =>
@@ -614,15 +630,15 @@ export function ConnectionLog({
               <option value="error">Ошибки</option>
             </ServerSelect>
           </div>
-          <label className="follow-log">
+          <div className="follow-log">
             <ToggleSwitch
               aria-label="Автопрокрутка логов"
-              checked={follow}
-              onChange={(e) => setFollow(e.target.checked)}
+              checked={follow === "live"}
+              onChange={(e) => setFollow(e.target.checked ? "live" : "off")}
             />
             <ListEnd className="follow-log-icon" size={14} aria-hidden="true" />
             <span>Автопрокрутка</span>
-          </label>
+          </div>
           <button
             className="icon-button"
             aria-description="Проверить DNS, HTTPS и доступ к YouTube через локальный прокси. Проверка не запускает видео. Для анализа потоков откройте Shorts перед проверкой."
@@ -682,7 +698,8 @@ export function ConnectionLog({
           </div>
           <div className="log-content" hidden={pane !== "logs"}>
             <TrafficBackdrop points={traffic} />
-            <div className="log-lines" id="log-viewport" ref={list} role="log" aria-live="polite">
+            <div className="log-lines" id="log-viewport" ref={list} role="log" aria-live="polite"
+              onScroll={event => trackLogScroll(event.currentTarget)}>
               <JournalRows entries={visible} onInspect={pauseFollow}>
                 <span className="muted log-empty">
                   {entries.length ? "Нет событий по фильтру" : "Событий пока нет"}

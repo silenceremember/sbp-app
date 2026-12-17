@@ -1,14 +1,17 @@
 import {
+  useId,
   useLayoutEffect,
   useRef,
   useState,
   type KeyboardEvent,
   type PointerEvent,
+  type ReactNode,
   type RefObject,
 } from "react";
 
 type Geometry = {
   top: number;
+  right: number;
   height: number;
   maximum: number;
   position: number;
@@ -16,15 +19,35 @@ type Geometry = {
   thumbTop: number;
 };
 
+/** The positioned parent keeps the overlay outside the scrolling content. */
+export function ScrollPane({ label, className, children, inert, menu = false }: {
+  label: string;
+  className: string;
+  children: ReactNode;
+  inert?: boolean;
+  menu?: boolean;
+}) {
+  const viewport = useRef<HTMLDivElement>(null);
+  const id = useId();
+  return <>
+    <div ref={viewport} id={id} className={className} inert={inert} tabIndex={menu ? -1 : undefined}>
+      {children}
+    </div>
+    <OverlayScrollbar viewport={viewport} controls={id} label={label} focusable={!menu && !inert} />
+  </>;
+}
+
 /** Only the scrollbar is overlaid; the viewport retains native scrolling. */
 export function OverlayScrollbar({
   viewport,
   label,
   controls,
+  focusable = true,
 }: {
-  viewport: RefObject<HTMLDivElement | null>;
+  viewport: RefObject<HTMLElement | null>;
   label: string;
   controls: string;
+  focusable?: boolean;
 }) {
   const track = useRef<HTMLDivElement>(null);
   const [geometry, setGeometry] = useState<Geometry | null>(null);
@@ -42,17 +65,22 @@ export function OverlayScrollbar({
     const parent = element?.parentElement;
     if (!element || !parent) return;
     let frame = 0;
+    let header: Element | null = null;
     const measure = () => {
-      const height = element.clientHeight;
-      const maximum = Math.max(0, element.scrollHeight - height);
+      // Sticky labels stay put. Only the rows below them are scrollable.
+      const fixed = header?.getBoundingClientRect().height ?? 0;
+      const height = element.clientHeight - fixed;
+      const maximum = Math.max(0, element.scrollHeight - element.clientHeight);
       let next: Geometry | null = null;
       if (height > 0 && maximum > 1) {
         const bounds = element.getBoundingClientRect();
         const outer = parent.getBoundingClientRect();
-        const thumbHeight = Math.min(height, Math.max(24, height * height / element.scrollHeight));
+        const thumbHeight = Math.min(Math.max(height - 4, height / 2),
+          Math.max(24, height * height / (height + maximum)));
         const position = Math.max(0, Math.min(element.scrollTop, maximum));
         next = {
-          top: bounds.top - outer.top - parent.clientTop + parent.scrollTop,
+          top: bounds.top + element.clientTop - outer.top - parent.clientTop + parent.scrollTop + fixed,
+          right: parent.clientWidth - (bounds.left + element.clientLeft + element.clientWidth - outer.left - parent.clientLeft) - parent.scrollLeft,
           height,
           maximum,
           position,
@@ -79,6 +107,12 @@ export function OverlayScrollbar({
     resize.observe(parent);
     const observed = new Set<Element>();
     const observeContent = () => {
+      const current = element.querySelector(":scope > table > thead, :scope > .journal-rows > header");
+      if (current !== header) {
+        if (header) resize.unobserve(header);
+        header = current;
+        if (header) resize.observe(header);
+      }
       for (const child of observed) {
         if (child.parentElement !== element) {
           resize.unobserve(child);
@@ -94,7 +128,14 @@ export function OverlayScrollbar({
       schedule();
     };
     const mutations = new MutationObserver(observeContent);
-    mutations.observe(element, { childList: true });
+    // Row and log updates are covered by ResizeObserver. Watch the list of
+    // children, and the hidden state of filtered options in open popovers.
+    mutations.observe(element, element.closest("[popover]")
+      ? { childList: true, attributeFilter: ["hidden"], subtree: true }
+      : { childList: true });
+    // Importing the first server adds the sticky header to an existing table.
+    const table = element.querySelector(":scope > table");
+    if (table) mutations.observe(table, { childList: true });
     observeContent();
     element.addEventListener("scroll", schedule, { passive: true });
     window.addEventListener("resize", schedule);
@@ -123,7 +164,7 @@ export function OverlayScrollbar({
     const wheel = (event: WheelEvent) => {
       const box = viewport.current;
       if (!box || !event.deltaY) return;
-      const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? box.clientHeight : 1;
+      const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? measured.current?.height ?? box.clientHeight : 1;
       event.preventDefault();
       event.stopPropagation();
       box.scrollTop += event.deltaY * unit;
@@ -140,7 +181,7 @@ export function OverlayScrollbar({
     const box = viewport.current;
     const current = measured.current;
     if (!box || !current) return;
-    event.currentTarget.focus({ preventScroll: true });
+    if (focusable) event.currentTarget.focus({ preventScroll: true });
     const thumb = event.currentTarget.querySelector(".overlay-scrollbar-thumb")!;
     if (thumb.contains(event.target as Node)) {
       drag.current = { pointer: event.pointerId, y: event.clientY, scroll: box.scrollTop };
@@ -148,7 +189,7 @@ export function OverlayScrollbar({
       event.currentTarget.setPointerCapture(event.pointerId);
     } else {
       const direction = event.clientY < thumb.getBoundingClientRect().top ? -1 : 1;
-      box.scrollTop += direction * box.clientHeight * 0.9;
+      box.scrollTop += direction * current.height * 0.9;
       requestMeasure.current();
     }
   }
@@ -183,8 +224,8 @@ export function OverlayScrollbar({
     const targets: Record<string, number> = {
       ArrowUp: box.scrollTop - 40,
       ArrowDown: box.scrollTop + 40,
-      PageUp: box.scrollTop - box.clientHeight * 0.9,
-      PageDown: box.scrollTop + box.clientHeight * 0.9,
+      PageUp: box.scrollTop - (measured.current?.height ?? box.clientHeight) * 0.9,
+      PageDown: box.scrollTop + (measured.current?.height ?? box.clientHeight) * 0.9,
       Home: 0,
       End: box.scrollHeight - box.clientHeight,
     };
@@ -201,7 +242,7 @@ export function OverlayScrollbar({
       ref={track}
       className="overlay-scrollbar"
       role="scrollbar"
-      tabIndex={0}
+      tabIndex={focusable ? 0 : -1}
       aria-label={label}
       aria-controls={controls}
       aria-orientation="vertical"
@@ -209,7 +250,7 @@ export function OverlayScrollbar({
       aria-valuemax={geometry.maximum}
       aria-valuenow={Math.round(geometry.position)}
       data-dragging={dragging || undefined}
-      style={{ top: geometry.top, height: geometry.height }}
+      style={{ top: geometry.top, height: geometry.height, right: geometry.right }}
       onPointerDown={begin}
       onPointerMove={move}
       onPointerUp={end}

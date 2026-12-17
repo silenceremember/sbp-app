@@ -118,6 +118,12 @@ test.beforeEach(async ({ page }) => {
           if (command === "settings_defaults") return structuredClone(defaults);
           if (command === "zapret_status" || command === "check_zapret_update")
             return structuredClone(zapret);
+          if (command === "uninstall_zapret") {
+            if (zapret.running || zapret.owned) throw "zapret_stop_required";
+            zapret = {...zapret, available: false, version: "", latest: null, strategies: [],
+              rules_changed: [], rules_restart: false, rules_error: null, update_error: null};
+            return structuredClone(zapret);
+          }
           if (command === "repair_zapret_rules" || command === "download_zapret") {
             if (zapret.running) throw "zapret_stop_first";
             const version = command === "repair_zapret_rules" ? zapret.version : zapret.latest || "2.0.0";
@@ -734,6 +740,7 @@ test("the compact profile handle matches the sheet and accepts a click, a swipe 
   const sheet = page.locator("#profile-drawer");
   const check = async (open: boolean) => {
     await expect(strip).toHaveAttribute("aria-expanded", String(open));
+    await expect(page.locator(".profile-sheet")).not.toHaveAttribute("data-sliding", "true");
     await expect(sheet).toBeVisible({ visible: open });
     await expect(strip.locator(":scope > svg")).toHaveCount(1);
     await expect(strip).toHaveCSS("background-color", await sheet.evaluate(el => getComputedStyle(el).backgroundColor));
@@ -752,18 +759,26 @@ test("the compact profile handle matches the sheet and accepts a click, a swipe 
     await page.mouse.move(x, rect.y + 6);
     await page.mouse.down();
     await page.mouse.move(x, rect.y - 80, {steps: 4});
+    expect((await strip.boundingBox())!.y).toBeCloseTo(rect.y - 86, 0);
+    expect((await sheet.boundingBox())!.y).toBeCloseTo(rect.y - 86 + rect.height, 0);
+    await expect(sheet).toHaveAttribute("inert", "");
     await page.mouse.up();
     await check(true);
-    expect((await strip.boundingBox())!.y).toBeCloseTo(rect.y, 0);
+    const top = (await page.locator("main").boundingBox())!.y;
+    expect((await strip.boundingBox())!.y).toBeCloseTo(top, 0);
+    expect((await sheet.boundingBox())!.y).toBeCloseTo(top + rect.height, 0);
+    await expect(page.locator(".profile-sheet")).toHaveCSS("transform", "none");
     await strip.press("Enter");
     await check(false);
     await strip.click();
     await check(true);
-    await page.mouse.move(x, rect.y + 6);
+    await page.mouse.move(x, top + 6);
     await page.mouse.down();
-    await page.mouse.move(x, rect.y + 40, {steps: 4});
+    await page.mouse.move(x, top + 110, {steps: 4});
+    expect((await strip.boundingBox())!.y).toBeCloseTo(top + 104, 0);
     await page.mouse.up();
     await check(false);
+    expect((await strip.boundingBox())!.y).toBeCloseTo(rect.y, 0);
   }
 });
 
@@ -771,9 +786,9 @@ test("touch swipes move the compact profile sheet only in the intended direction
   await page.setViewportSize({width: 360, height: 610});
   const strip = page.locator(".profile-strip");
   await expect(strip).toBeVisible();
-  const { y } = (await strip.boundingBox())!;
   const cdp = await page.context().newCDPSession(page);
   const swipe = async (dx: number, dy: number, open: boolean) => {
+    const { y } = (await strip.boundingBox())!;
     const point = {x: 180, y: y + 6};
     await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [point] });
     await cdp.send("Input.dispatchTouchEvent", {
@@ -781,12 +796,57 @@ test("touch swipes move the compact profile sheet only in the intended direction
     });
     await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
     await expect(strip).toHaveAttribute("aria-expanded", String(open));
+    await expect(page.locator(".profile-sheet")).not.toHaveAttribute("data-sliding", "true");
   };
   await swipe(80, 2, false);
   await swipe(0, 30, false);
   await swipe(0, -100, true);
-  await swipe(0, -100, true);
-  await swipe(0, 30, false);
+  await swipe(0, -36, true);
+  await swipe(0, 100, false);
+});
+
+test("the compact profile sheet cancels a drag and respects dialog focus and reduced motion", async ({page}) => {
+  await page.setViewportSize({width: 420, height: 720});
+  const strip = page.locator(".profile-strip");
+  const sheet = page.locator(".profile-sheet");
+  const drawer = page.locator("#profile-drawer");
+  const settled = async (open: boolean) => {
+    await expect(strip).toHaveAttribute("aria-expanded", String(open));
+    await expect(sheet).not.toHaveAttribute("data-sliding", "true");
+    await expect(drawer).toBeVisible({ visible: open });
+    await expect(page.locator(".compact-home")).toBeVisible({ visible: !open });
+  };
+  await settled(false);
+  for (const reason of ["Escape", "resize"]) {
+    const handle = (await strip.boundingBox())!;
+    await page.mouse.move(210, handle.y + 8);
+    await page.mouse.down();
+    await page.mouse.move(210, 235, {steps: 4});
+    await expect(drawer).toBeVisible();
+    if (reason === "Escape") await page.keyboard.press("Escape");
+    else await page.setViewportSize({width: 419, height: 721});
+    await expect(sheet).not.toHaveAttribute("data-sliding", "true");
+    await page.mouse.up();
+    await settled(false);
+  }
+  await page.keyboard.press("Control+f");
+  await settled(true);
+  await expect(page.locator("#profile-search")).toBeFocused();
+  await page.locator("details.configuration-menu summary").click();
+  await page.locator(".configuration-options").getByRole("button", {name: "Добавить подписку"}).click();
+  await expect(page.getByRole("dialog")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).toBeHidden();
+  await settled(true);
+  await page.keyboard.press("Escape");
+  await settled(false);
+  await expect(strip).toBeFocused();
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await strip.press("Space");
+  expect(await sheet.evaluate(el => el.getAnimations().length)).toBe(0);
+  await settled(true);
+  await page.keyboard.press("Escape");
+  await settled(false);
 });
 
 test("an open add menu does not survive when the table is hidden by a narrower window", async ({page}) => {
@@ -880,6 +940,40 @@ test("the add menu suggests editable groups only for composite profiles", async 
     await dialog.getByRole("button", {name: "Закрыть редактор"}).click();
   }
   await expect(page.locator(".subscription-row .tree-toggle")).toHaveCount(3);
+});
+
+test("short windows keep menu entries and editor fields aligned as scrollbars appear", async ({page}) => {
+  const resize = (height: number) => page.setViewportSize({ width: 900, height });
+  const rect = async (selector: string) => {
+    const { x, width } = (await page.locator(selector).first().boundingBox())!;
+    return { x, width };
+  };
+  await resize(900);
+  const add = page.locator(".configuration-menu summary");
+  await add.click();
+  const menu = page.locator(".configuration-options");
+  const menuScroll = menu.getByRole("scrollbar");
+  await expect(menuScroll).toHaveCount(0);
+  const first = await rect(".configuration-options button");
+  await resize(340);
+  await expect(menuScroll).toBeVisible();
+  expect(await rect(".configuration-options button")).toEqual(first);
+  await page.keyboard.press("End");
+  const last = menu.getByRole("button").last();
+  await expect(last).toBeFocused();
+  await expect(last).toBeInViewport({ ratio: .99 });
+  await last.click({ trial: true, timeout: 2500 });
+  await menu.getByRole("button", { name: "VLESS", exact: true }).click();
+  const editor = page.locator(".connection-editor");
+  const editorScroll = editor.getByRole("scrollbar", { name: "Прокрутка параметров профиля" });
+  await expect(editorScroll).toBeVisible();
+  const field = await rect(".connection-editor .editor-scroll input");
+  await editorScroll.press("End");
+  await expect(editor.getByRole("button", { name: /Редактировать JSON/ })).toBeInViewport({ ratio: .99 });
+  await expect(editor.locator(".modal-actions")).toBeInViewport({ratio: .99});
+  await resize(1100);
+  await expect(editorScroll).toHaveCount(0);
+  expect(await rect(".connection-editor .editor-scroll input")).toEqual(field);
 });
 
 test("creation menu remains reachable after the toolbar wraps", async ({ page }) => {
@@ -1781,7 +1875,14 @@ test("subscription usage, routing presets and diagnostics are exposed without ou
   await page
     .getByRole("button", { name: "Параметры Quota", exact: true })
     .click();
-  await expect(page.getByLabel("Правила подписки (1)")).toBeChecked();
+  const routing = page.getByLabel("Правила подписки (1)");
+  await expect(routing).toBeChecked();
+  await page.getByText("Правила подписки (1)", { exact: true }).click();
+  await expect(routing).toBeChecked();
+  await routing.click();
+  await expect(routing).not.toBeChecked();
+  await routing.click();
+  await expect(routing).toBeChecked();
   await page.getByRole("button", { name: "Настройки", exact: true }).click();
   await page
     .getByRole("button", { name: "Маршрутизация", exact: true })
@@ -2185,6 +2286,55 @@ test("wheel scrolling reaches the final server above expanded logs on desktop an
   await scrollToLastServer();
 });
 
+test("sorting keeps header labels anchored to the corresponding cell padding", async ({ page }) => {
+  const table = page.locator(".table-wrap table");
+  await expect(table.locator(".server-entry").first()).toBeVisible();
+  for (const width of [1220, 950, 701]) {
+    await page.setViewportSize({ width, height: 680 });
+    const port = table.locator("th.port-column");
+    const positions = () => table.evaluate(element => {
+      const cells = element.querySelector(".server-entry")!.children;
+      return [...element.querySelectorAll("th")].flatMap((header, i) => {
+        const label = header.querySelector("button > span");
+        if (!label || !header.clientWidth) return [];
+        const bounds = cells[i].getBoundingClientRect();
+        const css = getComputedStyle(cells[i]);
+        const end = css.textAlign === "right";
+        const paddingEdge = end ? bounds.right - parseFloat(css.paddingRight) - parseFloat(css.borderRightWidth)
+          : bounds.left + parseFloat(css.paddingLeft) + parseFloat(css.borderLeftWidth);
+        const text = label.getBoundingClientRect();
+        const anchor = end ? text.right : text.left;
+        const button = header.querySelector("button")!;
+        return [{ name: label.textContent, anchor, offset: Math.abs(paddingEdge - anchor),
+          overflow: button.scrollWidth - button.clientWidth }];
+      });
+    });
+    const original = await positions();
+    expect(original.length).toBe(7);
+    for (const column of original) {
+      expect(column.offset, width + " " + column.name).toBeLessThanOrEqual(1);
+      expect(column.overflow, width + " " + column.name).toBeLessThanOrEqual(1);
+    }
+    for (const direction of ["ascending", "descending", "none"]) {
+      await port.locator("button").click();
+      await expect(port).toHaveAttribute("aria-sort", direction);
+      expect(await positions()).toEqual(original);
+    }
+  }
+});
+
+test("connection ring resumes at full scale after a canvas context restore", async ({ page }) => {
+  const ring = page.locator("canvas.traffic-spectrum:visible").first();
+  await expect(ring).toBeVisible();
+  const scale = () => ring.evaluate((canvas: HTMLCanvasElement) => canvas.getContext("2d")!.getTransform().a);
+  await expect.poll(scale).toBeCloseTo(2, 1);
+  await ring.evaluate((canvas: HTMLCanvasElement) => {
+    canvas.getContext("2d")!.resetTransform();
+    canvas.dispatchEvent(new Event("contextrestored"));
+  });
+  await expect.poll(scale).toBeCloseTo(2, 1);
+});
+
 test("overlay scrollbar preserves full-width server rows and columns when logs introduce overflow", async ({ page }) => {
   await page.setViewportSize({ width: 1220, height: 780 });
   await page.evaluate(() => {
@@ -2239,6 +2389,12 @@ test("overlay scrollbar preserves full-width server rows and columns when logs i
   await expect.poll(() => list.evaluate(e => e.scrollHeight - e.clientHeight)).toBeGreaterThan(1);
   await expect(scrollbar).toBeVisible();
   await expect(scrollbar.locator(".overlay-scrollbar-thumb")).toBeVisible();
+  const track = (await scrollbar.boundingBox())!;
+  const header = (await list.locator("thead").boundingBox())!;
+  const viewport = (await list.boundingBox())!;
+  expect(track.y).toBeCloseTo(header.y + header.height, 0);
+  expect(track.y + track.height).toBeCloseTo(viewport.y + viewport.height, 0);
+  expect(track.x + track.width).toBeCloseTo(viewport.x + viewport.width, 0);
   expect(await columns()).toEqual(initialColumns);
   expect((await list.locator("table").boundingBox())!.width).toBe(initialWidth);
   await expectFullWidthRow();
@@ -3248,8 +3404,12 @@ test("static setting descriptions replace hover hints without changing the contr
     ),
   ).toHaveCount(0);
   await row.getByText("Локальные имена напрямую", { exact: true }).click();
+  await expect(toggle).toBeChecked();
+  await toggle.click();
   await expect(toggle).not.toBeChecked();
   await row.getByText("Локальные имена напрямую", { exact: true }).click();
+  await expect(toggle).not.toBeChecked();
+  await toggle.click();
   await expect(toggle).toBeChecked();
   await toggle.focus();
   await toggle.press("Space");
@@ -3337,6 +3497,74 @@ test("draft follows both pages, previews without saving and cancels the real con
       () => (window as any).__sbpTest.view().settings.proxy_port,
     ),
   ).toBe(12080);
+});
+
+test("the journal holds its reading position, follows the end and respects explicit off", async ({page}) => {
+  await page.setViewportSize({width:980,height:590});
+  await page.evaluate(() => {
+    const tauri = (window as any).__TAURI_INTERNALS__;
+    const invoke = tauri.invoke;
+    let sent = 0;
+    (window as any).feedRows = 35;
+    tauri.invoke = async (command: string, args: any) => {
+      if (command !== "traffic_events") return invoke(command, args);
+      const traffic = [];
+      while (sent < (window as any).feedRows) {
+        const seq = ++sent;
+        traffic.push({ seq, at_ms: Date.now(), port: 443, protocol: "CONNECT", state: "connected",
+          reason: "", target: "", rule: "", route: "direct", host: "row-" + seq + ".example" });
+      }
+      return traffic;
+    };
+  });
+  await page.getByRole("button", {name:"Подключить",exact:true}).click();
+  const log = page.getByRole("log");
+  const follow = page.getByLabel("Автопрокрутка логов");
+  const bar = page.getByRole("scrollbar",{name:"Прокрутка логов"});
+  const atBottom = () => log.evaluate(el => el.scrollHeight - el.scrollTop - el.clientHeight);
+  await expect(log).toContainText("row-35.example");
+  await expect.poll(atBottom).toBeLessThanOrEqual(1);
+  await bar.press("PageUp");
+  await expect(follow).not.toBeChecked();
+  const y = await log.evaluate(el => el.scrollTop);
+  await page.evaluate(() => { (window as any).feedRows = 40; });
+  await expect(log).toContainText("row-40.example");
+  expect(await log.evaluate(el => el.scrollTop)).toBeCloseTo(y, 0);
+  await bar.press("End");
+  await expect(follow).toBeChecked();
+  await page.evaluate(() => { (window as any).feedRows = 48; });
+  await expect(log).toContainText("row-48.example");
+  await expect.poll(atBottom).toBeLessThanOrEqual(1);
+  await follow.click();
+  await bar.press("Home");
+  await bar.press("End");
+  await expect(follow).not.toBeChecked();
+});
+
+test("expanded traffic shows a long endpoint once and retains hidden fields in compact layouts", async ({page}) => {
+  await page.evaluate(() => {
+    const tauri = (window as any).__TAURI_INTERNALS__;
+    const invoke = tauri.invoke;
+    const traffic = {seq:1, at_ms: Date.now(), port:443, host:"example".repeat(18)+".test",
+      protocol:"CONNECT", state:"failed", reason:"timeout", route:"profile", rule:"Рабочие приложения",target:"one"};
+    tauri.invoke = async (command: string, args: any) => command === "traffic_events"
+      ? [traffic, {...traffic,seq:2}] : invoke(command,args);
+  });
+  await page.getByRole("button", {name:"Подключить", exact:true}).click();
+  const log = page.getByRole("log");
+  const row = log.locator("details").last();
+  await row.locator("summary").click();
+  await expect(row).toHaveAttribute("open","");
+  await expect(page.getByLabel("Автопрокрутка логов")).not.toBeChecked();
+  for (const width of [1220,701,520,390]) {
+    await setRegularViewport(page, width, 640);
+    await expect(row.locator(".flow-address")).toHaveCount(1);
+    await expect(row.getByLabel("Соединений: 2", {exact:true})).toBeVisible();
+    for (const part of ["CONNECT","Рабочие приложения","Истекло время ожидания"])
+      expect((await row.innerText()).split(part)).toHaveLength(2);
+    expect(await row.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+    expect(await row.locator(".flow-address").evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+  }
 });
 
 test("route filters fit at the minimum window width and show only matching connections", async ({ page }) => {
@@ -3806,6 +4034,35 @@ test("selection deletion follows the context and Escape closes one layer at a ti
   await expect(page.locator(".server-entry")).toHaveCount(3);
 });
 
+test("cancelling a column drag restores widths without losing selection or breaking layout on resize", async ({page}) => {
+  await page.setViewportSize({width:1080,height:670});
+  const row = page.locator(".server-entry").first();
+  const grip = page.locator(".table-wrap th .column-grip").first();
+  const width = async () => (await row.locator("td").first().boundingBox())!.width;
+  await row.locator(".server-cell").click();
+  const initial = await width();
+  for(const action of ["cancel","return","resize"]) {
+    const bounds = (await grip.boundingBox())!;
+    const x = bounds.x + bounds.width/2, y = bounds.y + 8;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x+72, y, {steps:4});
+    expect(await width()).toBeCloseTo(initial+72, 0);
+    if(action === "cancel") await page.keyboard.press("Escape");
+    else if(action === "return") {
+      await page.mouse.move(x, y, {steps: 3});
+      await page.mouse.up();
+      await expect.poll(() => grip.evaluate(node => (node.closest("th") as HTMLElement).style.width)).toBe("");
+    } else await page.setViewportSize({width:740,height:610});
+    await expect(grip).not.toHaveAttribute("data-drag","true");
+    if (action !== "return") await page.mouse.up();
+    await expect(row).toHaveAttribute("aria-selected","true");
+    expect(await page.locator(".table-wrap").evaluate(el => el.scrollWidth - el.clientWidth)).toBe(0);
+    await page.setViewportSize({width:1080,height:670});
+    await expect.poll(width).toBeCloseTo(initial,0);
+  }
+});
+
 test("column resizing stays aligned, survives reload and resets independently", async ({ page }) => {
   await page.setViewportSize({ width: 1220, height: 740 });
   const button = (name: string) => page.getByRole("button", { name, exact: true });
@@ -3919,7 +4176,7 @@ test("automatic compact mode preserves a draft, services tab, search and selecti
   }
 });
 
-test("narrow launch, temporary full table and pinned compact mode are independent", async ({ page }) => {
+test("manual compact layout releases on widening and next resize follows the viewport", async ({ page }) => {
   const button = (name: string) => page.getByRole("button", { name, exact: true });
   const resize = (width: number) => page.setViewportSize({ width, height: 690 });
   const home = page.locator(".compact-home");
@@ -3943,7 +4200,560 @@ test("narrow launch, temporary full table and pinned compact mode are independen
   await button("Компактный вид").click();
   await expect(button("Обычный вид")).toBeEnabled();
   await resize(420);
-  await resize(960);
   await expect(home).toBeVisible();
   expect(await page.evaluate(() => localStorage.getItem("sbp.desktop.layout"))).toBe("compact");
+  await resize(960);
+  await expect(home).toHaveCount(0);
+  await expect(button("Компактный вид")).toBeVisible();
+  expect(await page.evaluate(() => localStorage.getItem("sbp.desktop.layout"))).toBe("regular");
+  for (const width of [700, 701, 420, 1200, 660, 760]) {
+    await resize(width);
+    await expect(button(width <= 700 ? "Обычный вид" : "Компактный вид")).toBeVisible();
+  }
+  expect(await page.evaluate(() => (window as any).__sbpTest.frames)).toHaveLength(2);
+  await page.reload();
+  await expect(home).toHaveCount(0);
+  await expect(button("Компактный вид")).toBeVisible();
+});
+
+test("editing a server preserves its selection, and modified double clicks only select rows", async ({ page }) => {
+  const first = page.locator('[data-profile-id="one"]');
+  const second = page.locator('[data-profile-id="two"]');
+  await page.locator('[data-protocol-id="two"]').dblclick();
+  await expect(page.locator("#connection-protocol")).toHaveValue("two");
+  await first.locator(".server-title").dblclick();
+  const editor = page.getByRole("dialog", { name: "Изменить VLESS", exact: true });
+  await editor.getByRole("button", { name: "Закрыть редактор" }).click();
+  await expect(first).toHaveAttribute("aria-selected", "true");
+  await expect(second).toHaveAttribute("aria-selected", "false");
+  await second.locator(".server-cell").dblclick({ modifiers: ["Shift"] });
+  await expect(second).toHaveAttribute("aria-selected", "true");
+  await expect(first).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(page.locator("#connection-protocol")).toHaveValue("two");
+  expect(await page.evaluate(() => (window as any).__sbpTest.connections)).toEqual([]);
+});
+
+test("clearing a protocol filter keeps the original Shift selection target on a multi-protocol server", async ({ page }) => {
+  await page.evaluate(() => {
+    const fixture = (window as any).__sbpTest;
+    const base = fixture.view().profiles[1];
+    fixture.add({ ...base, id: "x", name: "Alternate", protocol: "vless", transport: "xhttp", port: 446 });
+  });
+  const search = page.getByRole("searchbox", { name: "Поиск профилей" });
+  await expect(page.locator('[data-profile-id="x"]')).toBeVisible({ timeout: 10000 });
+  await search.fill("amneziawg");
+  await page.locator('[data-profile-id="two"] .server-cell').click();
+  await search.fill("");
+  await expect(page.locator('[data-profile-id="x"]')).toHaveAttribute("aria-selected", "true");
+  await page.locator('[data-profile-id="three"] .server-cell').click({ modifiers: ["Shift"] });
+  await page.keyboard.press("Delete");
+  const dialog = page.getByRole("dialog", { name: "Удалить 2 профиля?" });
+  await expect(dialog.locator(".deletion-list li")).toHaveText(["Amsterdam · резерв", "Telemost"]);
+  await page.keyboard.press("Escape");
+  await expect(page.locator("#connection-protocol")).toHaveValue("one");
+});
+
+test("choosing a server in Settings preserves the hidden profile search and row selection", async ({ page }) => {
+  const search = page.getByRole("searchbox", { name: "Поиск профилей" });
+  await search.fill("Sofia");
+  await page.locator('[data-profile-id="one"] .server-cell').click();
+  await page.getByRole("button", { name: "Настройки", exact: true }).click();
+  await page.getByRole("combobox", { name: "Сервер", exact: true }).click();
+  await page.getByRole("option", { name: "nl.example.test", exact: true }).click();
+  await expect(page.locator("#connection-protocol")).toHaveValue("two");
+  await page.getByRole("button", { name: "Профили", exact: true }).click();
+  await expect(search).toHaveValue("Sofia");
+  await expect(page.locator('[data-profile-id="one"]')).toHaveAttribute("aria-selected", "true");
+  await expect(page.locator("#connection-protocol")).toHaveValue("two");
+  expect(await page.evaluate(() => (window as any).__sbpTest.connections)).toEqual([]);
+});
+
+test("profile selection respects the sticky header, editor gutter and controls", async ({ page }) => {
+  const list = page.locator("#server-list-scroll");
+  const rows = list.locator(".server-entry");
+  const selected = rows.and(page.locator('[aria-selected="true"]'));
+  const box = page.locator(".selection-marquee");
+  const first = rows.first().locator(".server-cell");
+  const last = (await rows.last().locator(".server-cell").boundingBox())!;
+  const end = { x: last.x + 12, y: last.y + last.height / 2 };
+  for (const selector of ["th.protocols-column", ".subscription-row", ".protocol-block", "td.actions-cell"]) {
+    const b = (await list.locator(selector).first().boundingBox())!;
+    await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(end.x, end.y, { steps: 4 });
+    await expect(box).toHaveCount(0);
+    await page.mouse.up();
+    await expect(selected).toHaveCount(0);
+  }
+  for (const selector of [".protocol-block", ".actions-cell button"]) {
+    const b = (await rows.last().locator(selector).first().boundingBox())!;
+    await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(end.x, end.y, { steps: 4 });
+    await page.mouse.up();
+    await expect(selected).toHaveCount(0);
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+  }
+  await first.click();
+  const gutter = (await rows.last().locator(".actions-cell").boundingBox())!;
+  await page.mouse.click(gutter.x + 1, gutter.y + 1);
+  await expect(rows.first()).toHaveAttribute("aria-selected", "true");
+  await expect(selected).toHaveCount(1);
+
+  const header = (await list.locator("thead").boundingBox())!;
+  const actions = (await list.locator("th.actions-cell").boundingBox())!;
+  await page.mouse.move(end.x, end.y);
+  await page.mouse.down();
+  await page.mouse.move(header.x + header.width - 1, header.y - 20, { steps: 5 });
+  await expect(selected).toHaveCount(3);
+  const rect = (await box.boundingBox())!;
+  expect(rect.y).toBeGreaterThanOrEqual(header.y + header.height - 1);
+  expect(rect.x + rect.width).toBeLessThanOrEqual(actions.x + 1);
+  await page.keyboard.press("Escape");
+  await page.mouse.up();
+  await expect(box).toHaveCount(0);
+  await expect(selected).toHaveCount(0);
+  await first.click();
+  await expect(selected).toHaveCount(1);
+});
+
+test("profile selection keeps its original rows when dragged beyond the scrolling list", async ({ page }) => {
+  await page.setViewportSize({ width: 1080, height: 620 });
+  await page.evaluate(() => {
+    const library = (window as any).__sbpTest;
+    const template = library.view().profiles[0];
+    for (let i = 0; i < 24; i++) library.add({
+      ...template, id: `drag-${i}`, server: `drag-${i}.example.test`,
+    });
+  });
+  const list = page.locator("#server-list-scroll");
+  const rows = list.locator(".server-entry");
+  await expect(rows).toHaveCount(27, { timeout: 10000 });
+  const viewport = (await list.boundingBox())!;
+  const first = (await rows.first().boundingBox())!;
+  await page.mouse.move(first.x + 40, first.y + first.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(first.x + 110, viewport.y + viewport.height + 16, { steps: 6 });
+  await expect.poll(() => list.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight), { timeout: 10000 })
+    .toBeLessThanOrEqual(1);
+  const rect = (await page.locator(".selection-marquee").boundingBox())!;
+  expect(rect.y + rect.height).toBeLessThanOrEqual(viewport.y + viewport.height + 1);
+  await page.mouse.up();
+  await expect(rows.first()).toHaveAttribute("aria-selected", "true");
+  await expect(list.locator('.server-entry[aria-selected="true"]')).toHaveCount(27);
+  await expect(page.locator(".selection-marquee")).toHaveCount(0);
+  await expect(page.locator("#connection-protocol")).toHaveValue("one");
+});
+
+test("profile keyboard navigation extends and shrinks a range across groups without activating a profile", async ({ page }) => {
+  const rows = page.locator(".server-entry");
+  const selected = page.locator('.server-entry[aria-selected="true"]');
+  await rows.first().focus();
+  await page.keyboard.press("Shift+ArrowDown");
+  await expect(selected).toHaveCount(2);
+  await page.keyboard.press("Shift+End");
+  await expect(selected).toHaveCount(3);
+  await page.keyboard.press("Shift+ArrowUp");
+  await expect(selected).toHaveCount(2);
+  await page.keyboard.press("Control+ArrowDown");
+  await expect(rows.last()).toBeFocused();
+  await expect(selected).toHaveCount(2);
+  await page.keyboard.press("Control+Space");
+  await expect(selected).toHaveCount(3);
+  await page.keyboard.press("ArrowUp");
+  await expect(selected).toHaveCount(1);
+  await expect(rows.nth(1)).toHaveAttribute("aria-selected", "true");
+  await expect(page.locator("#connection-protocol")).toHaveValue("one");
+  await page.keyboard.press("Escape");
+  await expect(selected).toHaveCount(0);
+  expect(await page.evaluate(() => (window as any).__sbpTest.connections)).toEqual([]);
+});
+
+test("compact sheet follows a change of direction, including at the end of its travel", async ({ page }) => {
+  await page.setViewportSize({ width: 420, height: 720 });
+  const strip = page.locator(".profile-strip");
+  const sheet = page.locator(".profile-sheet");
+  const settled = async (open: boolean) => {
+    await expect(strip).toHaveAttribute("aria-expanded", String(open));
+    await expect(sheet).not.toHaveAttribute("data-sliding", "true");
+    await expect(page.locator("#profile-drawer")).toBeVisible({ visible: open });
+  };
+  const grab = async () => {
+    await page.mouse.move(210, (await strip.boundingBox())!.y + 8);
+    await page.mouse.down();
+  };
+  await settled(false);
+  await grab();
+  await page.mouse.move(210, 200);
+  await page.mouse.move(210, 370);
+  await page.mouse.up();
+  await settled(false);
+  await strip.press("Space");
+  await settled(true);
+  await grab();
+  await page.mouse.move(210, 560);
+  await page.mouse.move(210, 390);
+  await page.mouse.up();
+  await settled(true);
+
+  await grab();
+  await page.mouse.move(210, 10);
+  const top = (await strip.boundingBox())!.y;
+  await page.mouse.move(210, 110);
+  expect((await strip.boundingBox())!.y).toBeCloseTo(top + 100, 0);
+  await page.mouse.up();
+  await settled(false);
+
+  await strip.focus();
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Enter");
+  await settled(false);
+  await expect(strip).toBeFocused();
+});
+
+test("compact journal uses the room between tabs and actions for the follow label", async ({ page }) => {
+  await mockLayoutWindow(page);
+  const resize = (width: number) => page.setViewportSize({ width, height: 640 });
+  await resize(390);
+  await page.getByRole("button", { name: "Журнал", exact: true }).click();
+  const heading = page.locator(".connection-log .log-heading");
+  const label = heading.getByText("Автопрокрутка", { exact: true });
+  for (const width of [390, 360, 500, 700]) {
+    await resize(width);
+    if (width >= 390) await expect(label).toBeVisible();
+    const layout = await heading.evaluate(node => {
+      const bounds = node.getBoundingClientRect();
+      const items = Array.from(node.querySelectorAll(".dock-tab, .follow-log, :scope > .icon-button"));
+      const rects = items.map(el => el.getBoundingClientRect());
+      return {
+        fits: rects.every(r => r.left >= bounds.left && r.right <= bounds.right),
+        sameRow: rects.every(r => Math.abs(r.y + r.height / 2 - rects[0].y - rects[0].height / 2) <= 1),
+        nonOverlapping: rects.every((r, i) => !i || r.left >= rects[i-1].right),
+      };
+    });
+    expect(layout).toEqual({ fits: true, sameRow: true, nonOverlapping: true });
+  }
+  const follow = page.getByLabel("Автопрокрутка логов");
+  await expect(follow).toBeChecked();
+  await label.click();
+  await expect(follow).toBeChecked();
+  await follow.click();
+  await expect(follow).not.toBeChecked();
+  await follow.press("Space");
+  await expect(follow).toBeChecked();
+});
+
+test("subscription preview aligns compound conditions and translates process exclusions", async ({ page }) => {
+  await page.evaluate(() => (window as any).__sbpTest.subscription({
+    id: "rules", name: "Работа", active: true, kind: "external", refreshed_at: 1700000000,
+    routing: [
+      { kind: "geoip", value: "us", action: "direct" },
+      { kind: "", value: "", action: "proxy", conditions: [
+        { kind: "domain_suffix", values: ["extremelylong".repeat(7) + ".example.org"] },
+        { kind: "process_name", values: ["Browser.exe"], negate: true },
+        { kind: "port", values: ["443"] },
+      ] },
+    ],
+  }));
+  await page.getByRole("button", { name: "Параметры Работа", exact: true }).click();
+  await page.getByText("Просмотреть правила", { exact: true }).click();
+  const preview = page.locator(".subscription-routing");
+  await expect(preview).toContainText("Приложение по имени");
+  await expect(preview).toContainText("кроме Browser.exe");
+  await expect(preview).not.toContainText("process_name");
+  for (const width of [1030, 701, 510, 360]) {
+    await setRegularViewport(page, width, 640);
+    await expect(preview).toBeVisible();
+    const cells = preview.locator(".subscription-value");
+    const left = await cells.evaluateAll(nodes => nodes.map(n => n.getBoundingClientRect().left));
+    expect(left).toHaveLength(4);
+    expect(Math.max(...left) - Math.min(...left)).toBeLessThan(1);
+    expect(await preview.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+  }
+});
+
+test("settings switches and dropdowns only activate inside the control", async ({ page }) => {
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  await button("Настройки").click();
+  const toggle = page.getByRole("switch", { name: "Локальный прокси вручную" });
+  const row = page.locator(".setting-row").filter({ has: toggle });
+  const initial = await toggle.isChecked();
+  const clickBlank = async () => {
+    const box = (await row.boundingBox())!;
+    const knob = (await toggle.boundingBox())!;
+    await page.mouse.click(knob.x + knob.width + 12, box.y + box.height / 2);
+  };
+  await row.locator(".setting-label > span").first().click();
+  await expect(toggle).toBeChecked({ checked: initial });
+  await clickBlank();
+  await expect(toggle).toBeChecked({ checked: initial });
+  await expect(button("Сохранить настройки")).toBeDisabled();
+  await toggle.click();
+  await expect(toggle).toBeChecked({ checked: !initial });
+  await row.locator(".setting-label > span").first().click();
+  await expect(toggle).toBeChecked({ checked: !initial });
+  await toggle.press("Space");
+  await expect(toggle).toBeChecked({ checked: initial });
+  const theme = page.getByRole("combobox", { name: "Тема", exact: true });
+  await page.locator(".setting-row").filter({ has: theme }).locator(".setting-label > span").first().click();
+  await expect(theme).toHaveAttribute("aria-expanded", "false");
+  await theme.click();
+  await expect(theme).toHaveAttribute("aria-expanded", "true");
+  await page.keyboard.press("Escape");
+  for (const section of ["Основные", "Прокси", "TUN", "Движки", "Маршрутизация", "Zapret", "DNS", "Обновления"]) {
+    await button(section).click();
+    await expect(page.locator("label .ui-switch, label .ui-select-trigger")).toHaveCount(0);
+    for (const input of await page.locator(".settings-page .ui-switch").all())
+      await expect(input).toHaveAccessibleName(/\S/);
+  }
+});
+
+test("passive captions and gaps do not activate profiles, lists or chain members", async ({ page }) => {
+  const server = page.getByRole("combobox", { name: "Сервер", exact: true });
+  await page.locator(".connection-picker .picker-caption").first().click();
+  await expect(server).toHaveAttribute("aria-expanded", "false");
+  const heading = page.locator(".subscription-band .section-heading").first();
+  const group = heading.locator(".tree-toggle");
+  const bounds = (await heading.boundingBox())!;
+  const toggle = (await group.boundingBox())!;
+  expect(toggle.x + toggle.width).toBeLessThan(bounds.x + bounds.width - 10);
+  await page.mouse.click(bounds.x + bounds.width - 5, bounds.y + bounds.height / 2);
+  await expect(group).toHaveAttribute("aria-expanded", "true");
+  await page.locator(".configuration-menu summary").click();
+  await page.locator(".configuration-options").getByRole("button", {name: "Цепочка прокси"}).click();
+  const item = page.locator(".member-option").first();
+  const checkbox = item.getByRole("checkbox");
+  await expect(checkbox).toHaveAccessibleName(/\S/);
+  await item.locator("span").first().click();
+  await expect(checkbox).not.toBeChecked();
+  await checkbox.click();
+  await expect(checkbox).toBeChecked();
+  await checkbox.press("Space");
+  await expect(checkbox).not.toBeChecked();
+});
+
+test("search field icons keep focus and do not close settings search", async ({page}) => {
+  await page.locator(".toolbar .search svg").first().click();
+  await expect(page.locator("#profile-search")).toBeFocused();
+  await page.getByRole("button", { name: "Настройки", exact: true }).click();
+  await page.getByRole("button", { name: "Найти настройку", exact: true }).click();
+  const search = page.getByRole("combobox", { name: "Поиск по настройкам" });
+  await search.fill("порт");
+  await page.locator(".settings-find-bar > svg").click();
+  await expect(search).toBeFocused();
+  await expect(search).toHaveValue("порт");
+  await page.getByRole("button", {name: "Закрыть поиск"}).click();
+  await expect(search).toBeHidden();
+});
+
+test("Zapret removal is confirmed, can be cancelled and permits a fresh install", async ({page}) => {
+  const button = (name:string) => page.getByRole("button", {name, exact:true});
+  await button("Настройки").click();
+  await button("Zapret").click();
+  const remove = button("Удалить Zapret");
+  await expect(remove).toHaveCount(0);
+  await button("Загрузить").click();
+  await remove.click();
+  const confirmation = page.getByRole("group", {name: "Удаление Zapret"});
+  await expect(confirmation).toContainText("резервной копии");
+  await expect(button("Отмена")).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(confirmation).toBeHidden();
+  await expect(remove).toBeFocused();
+  await remove.click();
+  await button("Удалить").click();
+  await expect(button("Загрузить")).toBeEnabled();
+  await expect(remove).toHaveCount(0);
+  await expect(page.getByRole("log")).toContainText("Zapret удалён");
+  await expect(page.locator(".zapret-indicator")).toHaveCount(0);
+  await button("Загрузить").click();
+  await expect(remove).toBeEnabled();
+});
+
+test("Zapret removal in compact mode stops only an owned session", async ({page}) => {
+  const button = (name:string) => page.getByRole("button", {name, exact:true});
+  await button("Настройки").click();
+  await button("Zapret").click();
+  await button("Загрузить").click();
+  await page.getByRole("switch", { name: "Discord", exact: true }).click();
+  await button("Запустить Zapret").click();
+  await expect(button("Остановить Zapret")).toBeEnabled();
+  await page.setViewportSize({width:700,height:620});
+  await expect(button("Сервисы")).toHaveAttribute("aria-current", "page");
+  const rail = page.locator(".zapret-settings .zapret-options").first();
+  await expect.poll(async () => (await rail.boundingBox())!.x).toBeLessThan(245);
+  await page.setViewportSize({width:360,height:620});
+  await button("Удалить Zapret").click();
+  const stop = button("Остановить и удалить");
+  await expect(stop).toBeEnabled();
+  const box = (await stop.boundingBox())!;
+  expect(box.x + box.width).toBeLessThanOrEqual(360);
+  await stop.click();
+  await expect(button("Загрузить")).toBeEnabled();
+  await button("Загрузить").click();
+  await button("Удалить Zapret").click();
+  await page.evaluate(() => (window as any).__sbpTest.zapretFiles({running:true,owned:false}));
+  await button("Удалить").click();
+  await expect(button("Удалить Zapret")).toBeDisabled();
+  await expect(page.locator(".zapret-settings")).toContainText("которая его запустила");
+  await expect(button("Загрузить")).toHaveCount(0);
+});
+
+async function observeChecks(page: Page) {
+  await page.evaluate(() => {
+    const api = (window as any).__TAURI_INTERNALS__;
+    const invoke = api.invoke;
+    const model = (window as any).__sbpTest;
+    model.checks = [];
+    api.invoke = async (command: string, args: any) => {
+      if (command === "cancel_profile_tests") {
+        model.resume?.();
+        return;
+      }
+      if (command !== "test_profile") return invoke(command, args);
+      model.checks.push(args);
+      if (model.hold && args.background) {
+        await new Promise(resolve => { model.resume = resolve; });
+        model.hold = false;
+      }
+      if (args.id === "two" && model.expired) throw "subscription_expired";
+      const result = await invoke(command, args);
+      if (args.id === "bitrix") return { ...result, ok: false, latency_ms: null, error: "bitrix_call_inactive" };
+      return args.id === "three" ? { ...result, latency_ms: 2298 } : result;
+    };
+  });
+  return () => page.evaluate(() => (window as any).__sbpTest.checks as {id: string; kind: string; background?: boolean}[]);
+}
+
+test("check all ignores search and selection, keeps the session and survives an expired item", async ({ page }) => {
+  const checks = await observeChecks(page);
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  await button("Подключить").click();
+  await expect(button("Отключить")).toBeVisible();
+  await page.evaluate(() => { (window as any).__sbpTest.expired = true; });
+  await page.getByRole("searchbox", {name: "Поиск профилей"}).fill("Sofia");
+  await page.locator('[data-profile-id="one"] .server-cell').click();
+  await button("Действия").click();
+  await page.getByRole("menuitem", {name: "Проверить все подключения"}).click();
+  await expect.poll(checks).toEqual(["one","two","three"].map(id => ({id,kind:"delay"})));
+  await expect(page.getByRole("log")).toContainText("пропущено 1");
+  await expect(page.locator('[data-profile-id="one"]')).toHaveAttribute("aria-selected","true");
+  await expect(page.locator('[data-profile-id="one"]')).toContainText("20 мс");
+  await page.getByRole("searchbox", {name:"Поиск профилей"}).clear();
+  await expect(page.locator('[data-profile-id="three"]')).toContainText("2298 мс");
+  await expect(button("Отключить")).toBeVisible();
+  expect(await page.evaluate(() => (window as any).__sbpTest.connections)).toEqual(["one"]);
+});
+
+test("automatic HTTPS uses only the saved interval, stops on disable and cannot overlap itself", async ({page}) => {
+  await page.clock.install();
+  const checks = await observeChecks(page);
+  const button = (name:string) => page.getByRole("button", { name, exact:true });
+  const interval = page.getByRole("combobox",{name:"Автопроверка профилей",exact:true});
+  await button("Настройки").click();
+  await expect(interval).toContainText("Выключена");
+  await interval.click();
+  await page.getByRole("option",{name:"Каждые 5 минут",exact:true}).click();
+  await page.clock.fastForward(2500);
+  expect(await checks()).toHaveLength(0);
+  await button("Сохранить настройки").click();
+  await expect(button("Сохранить настройки")).toBeDisabled();
+  await page.clock.fastForward(2500);
+  const batch = ["one","two","three"].map(id => ({id,kind:"delay",background:true}));
+  await expect.poll(checks).toEqual(batch);
+  await page.clock.fastForward(280000);
+  expect(await checks()).toHaveLength(3);
+  await page.evaluate(() => { (window as any).__sbpTest.hold = true; });
+  await page.clock.fastForward(25000);
+  await expect.poll(checks).toHaveLength(4);
+  await page.clock.fastForward(600000);
+  expect(await checks()).toHaveLength(4);
+  await interval.click();
+  await page.getByRole("option",{name:"Выключена",exact:true}).click();
+  await button("Сохранить настройки").click();
+  await page.waitForFunction(() => (window as any).__sbpTest.hold === false);
+  await page.clock.fastForward(600000);
+  expect(await checks()).toHaveLength(4);
+  expect(await page.evaluate(() => (window as any).__sbpTest.connections)).toEqual([]);
+});
+
+test("protocol HTTPS readings show the failing call and slow protocol without changing the selection", async ({page}) => {
+  await page.setViewportSize({width:1220,height:740});
+  await observeChecks(page);
+  const button = (name:string) => page.getByRole("button",{name,exact:true});
+  await page.evaluate(() => {
+    const model = (window as any).__sbpTest;
+    const telemost = model.view().profiles[2];
+    model.add({...telemost, id:"bitrix", name:"Bitrix", protocol:"bypass-bitrix"});
+  });
+  await expect(page.locator('[data-protocol-id="bitrix"]')).toBeVisible({timeout:8000});
+  await button("Действия").click();
+  await page.getByRole("menuitem",{name:"Проверить все подключения"}).click();
+  await expect(page.locator('[data-protocol-id="bitrix"]')).toHaveAttribute("data-https","failed");
+  await expect(page.locator('[data-protocol-id="three"]')).toHaveAttribute("data-https","slow");
+  const results = "Результаты HTTPS для telemost.example.test";
+  const summary = page.getByRole("dialog",{name:results});
+  const inspect = async () => {
+    await button(results).click();
+    await expect(summary).toContainText("2298 мс");
+    await expect(summary).toContainText("Битрикс не видит активного звонка");
+    const bounds = (await summary.boundingBox())!;
+    expect(bounds.x).toBeGreaterThanOrEqual(0);
+    expect(bounds.x + bounds.width).toBeLessThanOrEqual(page.viewportSize()!.width);
+    await page.keyboard.press("Escape");
+    await expect(summary).toHaveCount(0);
+    await expect(page.locator('.server-entry[aria-selected="true"]')).toHaveCount(0);
+  };
+  await inspect();
+  await page.setViewportSize({width:360,height:640});
+  await button("Профили").click();
+  await inspect();
+  expect(await page.evaluate(() => (window as any).__sbpTest.connections)).toEqual([]);
+});
+
+test("manual checks preempt a background sweep and the stop button skips remaining profiles", async ({page}) => {
+  await page.clock.install();
+  const checks = await observeChecks(page);
+  const button = (name:string) => page.getByRole("button", {name,exact:true});
+  await button("Настройки").click();
+  await page.getByRole("combobox",{name:"Автопроверка профилей"}).click();
+  await page.getByRole("option",{name:"Каждые 15 минут"}).click();
+  await page.evaluate(() => { (window as any).__sbpTest.hold = true; });
+  await button("Сохранить настройки").click();
+  await button("Профили").click();
+  await page.clock.fastForward(2500);
+  const stop = button("Остановить проверки");
+  await expect(stop).toBeVisible();
+  await page.locator('[data-protocol-id="two"]').click({button:"right"});
+  await page.getByRole("menuitem",{name:"Реальная задержка"}).click();
+  await expect.poll(checks).toEqual([{id:"one",kind:"delay",background:true},{id:"two",kind:"delay"}]);
+  await expect(page.locator('[data-profile-id="two"]')).toContainText("42 мс");
+  await page.evaluate(() => { (window as any).__sbpTest.hold = true; });
+  await page.clock.fastForward(905000);
+  await expect(stop).toBeVisible();
+  await stop.click();
+  await expect(stop).toHaveCount(0);
+  expect(await checks()).toHaveLength(3);
+  await expect(page.locator('[data-profile-id="one"]')).not.toContainText("42 мс");
+});
+
+test("protocol HTTPS readings cannot follow an id when its endpoint changes", async ({ page }) => {
+  const button = (name:string) => page.getByRole("button",{name,exact:true});
+  await button("Действия").click();
+  await page.getByRole("menuitem", {name:"Проверить все подключения"}).click();
+  const row = page.locator('[data-profile-id="one"]');
+  await expect(row).toContainText("42 мс");
+  await page.evaluate(() => {
+    const api = (window as any).__TAURI_INTERNALS__;
+    const invoke = api.invoke;
+    api.invoke = async (command: string, args: any) => {
+      const result = await invoke(command, args);
+      if (command === "library") result.profiles[0].server = "replaced.example.test";
+      return result;
+    };
+  });
+  await expect(row).toContainText("replaced.example.test",{timeout:8000});
+  await expect(row).not.toContainText("42 мс");
+  await expect(page.locator('[data-profile-id="two"]')).toContainText("42 мс");
 });

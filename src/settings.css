@@ -102,23 +102,16 @@
   min-height: 0;
   max-width: none;
   overflow: auto;
-  scrollbar-gutter: stable;
-  margin: 0;
-  padding: var(--ui-gap) var(--ui-gap) calc(var(--dock-overlap, 0px) + var(--ui-space));
-  scroll-padding-bottom: calc(var(--dock-overlap, 0px) + 10px);
+  scrollbar-gutter: auto;
+  scrollbar-width: none;
+  overscroll-behavior: contain;
+  margin: 0 0 var(--dock-overlap, 0px);
+  padding: var(--ui-gap) var(--scroll-clearance) var(--ui-space) var(--ui-gap);
+  scroll-padding-block: var(--ui-space);
   background: var(--bg);
   border: 0;
 }
-.app
-  .advanced-settings
-  > :is(form, .embedded-updates)::-webkit-scrollbar-thumb {
-  background: var(--dim);
-}
-.app
-  .advanced-settings
-  > :is(form, .embedded-updates)::-webkit-scrollbar-thumb:hover {
-  background: var(--muted);
-}
+.app .advanced-settings > :is(form, .embedded-updates)::-webkit-scrollbar { display: none; }
 .app .advanced-settings .settings-section {
   min-width: 0;
   max-width: none;
@@ -462,7 +455,7 @@
   padding-inline: 5px;
   background: var(--sidebar);
 }
-.app .advanced-settings .zapret-options label {
+.app .advanced-settings .zapret-options .zapret-service {
   display: inline-flex;
   flex-direction: row;
   align-items: center;
@@ -470,7 +463,6 @@
   margin: 0;
   font: inherit;
   color: inherit;
-  cursor: pointer;
 }
 .app .advanced-settings .zapret-options .button {
   max-width: 100%;
@@ -847,7 +839,8 @@
     overflow-y: auto;
     border-left: 1px solid var(--border);
     background-color: var(--sidebar);
-    padding: var(--ui-space) var(--ui-panel-padding) calc(var(--ui-panel-padding) + var(--dock-overlap, 0px));
+    margin-bottom: var(--dock-overlap, 0px);
+    padding: var(--ui-space) var(--ui-panel-padding);
     user-select: text;
   }
   .app:not(.android) .settings-help-panel h2 {

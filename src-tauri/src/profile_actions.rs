@@ -1,25 +1,47 @@
 use super::AppState;
-use sbp_core::{profile_actions as actions, storage::LibraryView};
+use sbp_core::{
+    profile_actions as actions,
+    profiles::Profile,
+    storage::{LibraryView, Settings},
+};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use tauri::State;
 
+// Only failed manual HTTPS checks can nominate a profile for cleanup.
 pub struct RecordedTest {
     fingerprint: Vec<u8>,
-    result: sbp_runtime::TestResult,
 }
-fn fingerprint(lib: &sbp_core::storage::Library, id: &str) -> Result<Vec<u8>, String> {
-    let p = lib
-        .profiles
-        .iter()
-        .find(|p| p.id == id)
-        .ok_or("profile_not_found")?;
-    let p = sbp_core::editor::resolve(lib, p)?;
+
+fn fingerprint(profile: &Profile, settings: &Settings) -> Result<Vec<u8>, String> {
     Ok(
-        Sha256::digest(serde_json::to_vec(&(p, &lib.settings)).map_err(|_| "state_unavailable")?)
+        Sha256::digest(serde_json::to_vec(&(profile, settings)).map_err(|_| "state_unavailable")?)
             .to_vec(),
     )
 }
+
+fn update_cleanup(
+    results: &mut BTreeMap<String, RecordedTest>,
+    id: String,
+    result: &sbp_runtime::TestResult,
+    manual_fingerprint: Option<Vec<u8>>,
+) {
+    if result.kind != "delay" {
+        return;
+    }
+    if result.ok
+        || matches!(
+            result.error.as_deref(),
+            Some("profile_test_in_use" | "profile_test_no_response")
+        )
+    {
+        results.remove(&id);
+    } else if let Some(fingerprint) = manual_fingerprint {
+        results.insert(id, RecordedTest { fingerprint });
+    }
+}
+
 #[tauri::command]
 pub fn profile_action(
     ids: Vec<String>,
@@ -65,10 +87,10 @@ pub async fn profile_cleanup_candidates(
         .into_iter()
         .filter(|id| !in_use.contains(id))
         .filter(|id| {
-            results.get(&format!("{id}:delay")).is_some_and(|r| {
-                !r.result.ok
-                    && r.result.kind == "delay"
-                    && fingerprint(lib, id).is_ok_and(|f| f == r.fingerprint)
+            results.get(id).is_some_and(|r| {
+                lib.connection_profile(id).is_ok_and(|p| {
+                    fingerprint(&p, &lib.settings).is_ok_and(|f| f == r.fingerprint)
+                })
             })
         })
         .collect())
@@ -77,6 +99,7 @@ pub async fn profile_cleanup_candidates(
 pub async fn test_profile(
     id: String,
     kind: String,
+    background: Option<bool>,
     state: State<'_, AppState>,
 ) -> Result<sbp_runtime::TestResult, String> {
     let starting = state
@@ -100,34 +123,17 @@ pub async fn test_profile(
         if !lib.profile_available(p, sbp_core::subscription::now()) {
             return Err("subscription_expired".into());
         }
-        (
-            sbp_core::editor::resolve(lib, p)?,
-            lib.settings.clone(),
-            fingerprint(lib, &id)?,
-        )
+        let profile = sbp_core::editor::resolve(lib, p)?;
+        let hash = (kind == "delay" && !background.unwrap_or(false))
+            .then(|| fingerprint(&profile, &lib.settings))
+            .transpose()?;
+        (profile, lib.settings.clone(), hash)
     };
     let result = tokio::select! {
         result=state.runtime.test_profile(&p,&settings,&kind)=>result,
         _=cancelled=>return Err("test_cancelled".into()),
     };
-    if matches!(
-        result.error.as_deref(),
-        Some("profile_test_in_use" | "profile_test_no_response")
-    ) {
-        state
-            .profile_results
-            .lock()
-            .await
-            .remove(&format!("{id}:{kind}"));
-        return Ok(result);
-    }
-    state.profile_results.lock().await.insert(
-        format!("{id}:{kind}"),
-        RecordedTest {
-            fingerprint: hash,
-            result: result.clone(),
-        },
-    );
+    update_cleanup(&mut *state.profile_results.lock().await, id, &result, hash);
     Ok(result)
 }
 #[tauri::command]
@@ -200,5 +206,48 @@ pub async fn export_profiles(
     {
         let _ = (data, extension, app);
         Err("desktop_only".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn background_checks_can_clear_but_never_create_cleanup_candidates() {
+        let mut results = BTreeMap::new();
+        let mut probe = sbp_runtime::TestResult {
+            kind: "delay".into(),
+            ok: false,
+            latency_ms: None,
+            mbps: None,
+            bytes: 0,
+            error: Some("connection_probe_failed".into()),
+            tested_at: 0,
+        };
+        update_cleanup(&mut results, "a".into(), &probe, None);
+        assert!(results.is_empty());
+
+        update_cleanup(&mut results, "a".into(), &probe, Some(vec![1]));
+        update_cleanup(&mut results, "b".into(), &probe, Some(vec![2]));
+        update_cleanup(&mut results, "a".into(), &probe, None);
+        assert_eq!(results["a"].fingerprint, vec![1]);
+
+        probe.ok = true;
+        probe.error = None;
+        probe.kind = "tcp".into();
+        update_cleanup(&mut results, "a".into(), &probe, None);
+        assert!(results.contains_key("a"));
+        probe.kind = "delay".into();
+        update_cleanup(&mut results, "a".into(), &probe, None);
+        assert!(!results.contains_key("a"));
+        assert_eq!(results["b"].fingerprint, vec![2]);
+
+        probe.ok = false;
+        for error in ["profile_test_in_use", "profile_test_no_response"] {
+            probe.error = Some(error.into());
+            update_cleanup(&mut results, "b".into(), &probe, Some(vec![2]));
+            assert!(results.is_empty());
+        }
     }
 }

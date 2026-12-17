@@ -4,6 +4,7 @@ import {
   defaultAdvanced,
   defaultNetwork,
   defaultZapret,
+  errorText,
   type Settings,
   type ZapretStatus,
 } from "./api";
@@ -27,6 +28,16 @@ const installed: ZapretStatus = {
   active_strategy: null,
 };
 const selected = { ...defaultZapret, discord: true };
+
+test("Zapret removal logs one state transition and translates failures", () => {
+  const removed = { ...installed, available: false, version: "", strategies: [] };
+  expect(zapretEvents(installed, removed)).toEqual(["Zapret удалён"]);
+  expect(zapretEvents(removed, { ...removed })).toEqual([]);
+  expect(zapretEvents(undefined, removed)).toEqual([]);
+  expect(errorText("zapret_stop_required")).toContain("Остановите");
+  expect(errorText("zapret_remove_failed")).toContain("Не удалось удалить Zapret");
+  expect(errorText("zapret_busy")).toContain("Повторите попытку");
+});
 
 test("the footer describes only the running process, never draft or installed settings", () => {
   const active = {

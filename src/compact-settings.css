@@ -89,5 +89,5 @@
   padding-inline: var(--ui-gap);
 }
 .app.android.compact-desktop .advanced-settings form .zapret-settings .setting-row:has(> .zapret-options, > .server-select) {
-  grid-template-columns: minmax(0, 47%) minmax(0, 1fr);
+  grid-template-columns: minmax(0, min(47%, var(--setting-label-width))) minmax(0, 1fr);
 }

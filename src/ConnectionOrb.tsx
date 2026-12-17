@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, type ReactNode } from "react";
 import { Activity, ArrowDown, ArrowLeftRight, ArrowUp, ListPlus, Power, Server } from "lucide-react";
 import type { TrafficPoint } from "./TrafficBackdrop";
+import type { useProfileSheet } from "./useProfileSheet";
 import { formatBytes } from "./trafficSize";
 
 import { createRingMotion, type Phase } from "./ringMotion";
@@ -41,6 +42,9 @@ function Spectrum({ phase, points, large }: SpectrumProps) {
       const inner = radius * (large ? .63 : .79);
       const base = radius * (large ? .052 : .067);
       const room = radius - inner - base - (large ? 2 : 1);
+      // The WebView can restore a canvas with an identity transform and no resize.
+      const scale = canvas.width / size;
+      ctx.setTransform(scale, 0, 0, scale, 0, 0);
       ctx.clearRect(0, 0, size, size);
       ctx.lineWidth = large ? Math.max(1.5, radius * .018) : 1.45;
       ctx.lineCap = "round";
@@ -78,11 +82,11 @@ function Spectrum({ phase, points, large }: SpectrumProps) {
       const pixels = Math.round(size * 2);
       if (size && pixels !== canvas.width) {
         canvas.width = canvas.height = pixels;
-        ctx.setTransform(pixels / size, 0, 0, pixels / size, 0, 0);
       }
       refresh();
     });
     observer.observe(canvas);
+    canvas.addEventListener("contextrestored", recolor);
     document.addEventListener("visibilitychange", refresh);
     reduced.addEventListener("change", refresh);
     const theme = new MutationObserver(recolor);
@@ -93,6 +97,7 @@ function Spectrum({ phase, points, large }: SpectrumProps) {
       cancel();
       redraw.current = () => {};
       observer.disconnect();
+      canvas.removeEventListener("contextrestored", recolor);
       theme.disconnect();
       themeMode.removeEventListener("change", recolor);
       document.removeEventListener("visibilitychange", refresh);
@@ -134,39 +139,16 @@ export function TransferRates({ down, up, totals }: Pick<TrafficPoint, "up" | "d
   </div>;
 }
 
-export function ProfileStrip({ open, onToggle, name, detail, latency, protocol }: {
-  open: boolean; onToggle: () => void; name: string; detail?: string;
+export function ProfileStrip({ open, handle, name, detail, latency, protocol }: {
+  open: boolean; handle: ReturnType<typeof useProfileSheet>["handle"]; name: string; detail?: string;
   latency?: number | null; protocol?: ReactNode;
 }) {
-  const start = useRef<{ x: number; y: number } | null>(null);
-  const swiped = useRef(false);
   return (
     <button type="button" className="profile-strip" aria-label="Профили"
-      aria-expanded={open} aria-controls="profile-drawer"
-      onPointerDown={e => {
-        if (!e.isPrimary || e.button !== 0) return;
-        swiped.current = false;
-        start.current = { x: e.clientX, y: e.clientY };
-        e.currentTarget.setPointerCapture(e.pointerId);
-      }}
-      onPointerCancel={() => { start.current = null; }}
-      onPointerUp={e => {
-        if (!e.isPrimary || e.button !== 0) return;
-        const from = start.current;
-        start.current = null;
-        if (!from) return;
-        const dx = Math.abs(e.clientX - from.x);
-        const dy = e.clientY - from.y;
-        swiped.current = Math.max(dx, Math.abs(dy)) >= 12;
-        if (swiped.current && Math.abs(dy) > dx && (dy > 0) === open) onToggle();
-      }}
-      onClick={e => {
-        // A mouse drag emits an extra click, a touchscreen swipe may not.
-        if (!swiped.current || e.detail === 0) onToggle();
-      }}>
+      aria-expanded={open} aria-controls="profile-drawer" data-drag-handle="" {...handle}>
       <Server size={20} aria-hidden="true" />
       <span className="strip-server">
-        <small>{open ? "Вернуться к подключению" : detail || "Профили"}</small>
+        <small>{detail || "Профили"}</small>
         <strong>{name}</strong>
       </span>
       {protocol && <span className="strip-protocol">{protocol}</span>}

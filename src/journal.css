@@ -26,7 +26,7 @@
 }
 .journal-request > summary > span,
 .journal-rows header > span + span,
-.journal-request dl > div {
+.journal-request .journal-meta {
   border-inline-start: var(--table-edge);
 }
 .journal-rows header {
@@ -41,7 +41,10 @@
   user-select: none;
 }
 .journal-rows header > span { position: relative; white-space: nowrap; display: flex; align-items: center; }
-.journal-rows header > span + span { padding-inline-start: calc(var(--log-indent) - 1px); }
+.journal-rows header > span:nth-child(2) {
+  padding-inline-start: calc(2 * var(--log-indent) + var(--ui-icon-size));
+}
+.journal-grid > :last-child { padding-inline-end: var(--scroll-clearance); }
 .journal-short-label { display: none; }
 .journal-rows time {
   color: var(--muted);
@@ -59,7 +62,6 @@
   overflow-wrap: anywhere;
   grid-column: 2 / -1;
   border-inline-start: var(--table-edge);
-  padding-inline-start: calc(var(--log-indent) - 1px);
 }
 .app .journal-category svg {
   width: var(--ui-icon-size);
@@ -80,9 +82,9 @@
 }
 .journal-request > summary { cursor: pointer; list-style: none; user-select: text; }
 .journal-request > summary::-webkit-details-marker { display: none; }
-.journal-request[open], .journal-request > summary:hover, .journal-service:hover {
-  background: var(--hover);
-}
+.journal-request[open] { background: var(--table-hover); }
+.journal-request:not([open]) > summary:hover { background: var(--ui-hover); }
+.journal-service:hover { background: transparent; }
 .app .journal-request > summary:hover { box-shadow: none; }
 .journal-address { display: flex; align-items: center; gap: var(--log-indent); }
 .journal-address svg { flex: none; color: var(--muted); }
@@ -100,14 +102,37 @@
 .journal-request[data-route="block"] .journal-path,
 .journal-request[data-route="unknown"] .journal-path,
 .journal-request[data-state="closed"] .journal-outcome { color: var(--accent-ink); }
-.journal-request dl {
+/* On expansion the values stay in their columns. The second line contains
+   only new information or fields that were hidden in the narrow layout. */
+.journal-request:not([open]) .journal-complete,
+.journal-request[open] .journal-brief { display: none; }
+.journal-request[open] > summary > span,
+.app .journal-request[open] .flow-address {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.journal-request[open] .journal-address { align-items: flex-start; }
+.journal-request[open] .journal-address > svg { align-self: flex-start; margin-top: 2px; }
+.app .journal-request[open] .flow-address { display: block; }
+.app .journal-request[open] .flow-address > span { overflow: visible; }
+.journal-meta {
+  grid-column: 2 / -1;
   margin: 0;
-  border-block-start: 1px solid var(--subtle-border);
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: var(--ui-panel-padding);
+  padding: 0 var(--scroll-clearance) 0 calc(2 * var(--log-indent) + var(--ui-icon-size));
   overflow-wrap: anywhere;
   user-select: text;
 }
-.journal-request dl > div { padding-block: var(--ui-gap-tiny) var(--ui-gap); }
-.journal-request dl > div:first-child { grid-column: 2; }
+.journal-meta > div {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: var(--ui-gap);
+  padding-bottom: var(--ui-gap-small);
+  min-width: 0;
+}
+.journal-meta :is(.journal-extra-target,.journal-extra-outcome) { display: none; }
 .journal-request dt { color: var(--muted); }
 .journal-request dd { margin: 0; }
 
@@ -127,20 +152,16 @@
   .journal-rows header > span:nth-child(4), .journal-rows header .column-grip,
   .journal-request .journal-target, .journal-full-label { display: none; }
   .journal-short-label { display: inline; }
+  .journal-grid > :nth-child(5) { padding-inline-end: var(--scroll-clearance); }
   /* Padding belongs to the cells so that rules extend to both row edges. */
   .journal-service > *, .journal-request > summary > * {
     padding-block: calc(var(--log-padding) + var(--ui-gap-tiny));
   }
-  .journal-request dl {
-    margin-inline-start: var(--log-time);
-    padding: var(--ui-gap-tiny) var(--log-indent) var(--ui-gap);
-    border-inline-start: var(--table-edge);
-    grid-template-columns: 68px minmax(0,1fr);
-    gap: var(--ui-gap-tiny) var(--ui-gap);
-  }
-  .journal-request dl > div { display: contents; }
+  .journal-meta .journal-extra-target { display: grid; }
 }
 @container (max-width: 500px) {
+  .journal-grid > :nth-child(3) { padding-inline-end: var(--scroll-clearance); }
   .journal-grid { --log-columns: var(--log-time) minmax(0,1fr) var(--log-route); }
   .journal-rows header > span:nth-child(5), .journal-request .journal-outcome { display: none; }
+  .journal-meta .journal-extra-outcome { display: grid; }
 }

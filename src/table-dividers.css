@@ -4,6 +4,9 @@
   --cell-pad: var(--ui-space);
   --row-action: 20px;
   --protocol-height: 18px;
+  --table-hover: color-mix(in srgb, var(--hover) 55%, var(--bg));
+  --row-selection: color-mix(in srgb, var(--accent) 8%, var(--bg));
+  --sort-size: 11px;
 }
 .app .profiles-page .table-wrap > table,
 .app:not(.android) .connection-table {
@@ -42,22 +45,66 @@
   height: var(--ui-compact-row);
   font-size: var(--ui-font-size);
 }
-.app:not(.android) .profiles-page .table-wrap > table th button { font: inherit; }
+.app .profiles-page .table-wrap > table th button {
+  width: 100%;
+  min-width: 0;
+  height: calc(var(--ui-compact-row) - 2px);
+  justify-content: flex-start;
+  gap: var(--ui-gap-small);
+  font: inherit;
+  line-height: var(--ui-line-height);
+  white-space: nowrap;
+}
+.app .profiles-page .table-wrap > table th button svg {
+  flex: none;
+  width: var(--sort-size);
+  height: var(--sort-size);
+}
+.app .profiles-page th[aria-sort]:not([aria-sort="none"]) button,
+.app .profiles-page th button:is(:hover, :focus-visible) { color: var(--text); }
+.app .profiles-page th[aria-sort]:not([aria-sort="none"]) button svg { color: var(--accent-ink); }
 .app:not(.android) .profiles-page .server-entry > td {
   height: var(--ui-row-height);
   padding: var(--ui-gap-tiny) var(--cell-pad);
   font-size: var(--ui-font-size);
 }
-.app .profiles-page .server-entry.selected > td {
-  background: color-mix(in srgb, var(--accent) 12%, var(--bg));
+/* The editor is a separate target. Keep the table seams visible when
+   several neighbouring rows are selected. */
+.app .profiles-page tbody tr.server-entry,
+.app .profiles-page tbody tr.subscription-row,
+.app .profiles-page tbody tr.server-empty,
+.app .profiles-page .table-blank { background: transparent; }
+.app .profiles-page .server-entry > td.server-cell {
+  position: relative;
+  padding-inline-start: var(--ui-space);
 }
-.app .profiles-page .server-entry.selected:hover > td {
-  background: color-mix(in srgb, var(--accent) 16%, var(--bg));
+.app .profiles-page .table-wrap > table th:first-child { padding-inline-start: var(--ui-space); }
+.app .profiles-page tr.server-entry.selected > td:not(.actions-cell) { background: var(--row-selection); }
+.app .profiles-page tr.server-entry.selected > td.actions-cell { background: transparent; }
+.app .profiles-page tr.server-entry.selected > td.server-cell { box-shadow: none; }
+.app .profiles-page .server-entry.selected .server-cell::before {
+  content: "";
+  position: absolute;
+  inset: var(--ui-gap-small) auto var(--ui-gap-small) 0;
+  width: var(--ui-gap-tiny);
+  background: var(--accent);
 }
-.app .profiles-page .server-entry.selected > .server-cell {
-  box-shadow: inset 4px 0 var(--accent);
+.app .profiles-page .selection-marquee {
+  border-color: color-mix(in srgb, var(--accent) 50%, transparent);
+  background: color-mix(in srgb, var(--accent) 3%, transparent);
 }
-.app .profiles-page .server-entry > td.server-cell { padding-inline-start: var(--ui-space); }
+@media (hover: hover) {
+  .app .table-wrap:not(:has(.selection-marquee))
+    .server-entry:not(.selected):hover:not(:has(:is(button,.actions-cell,.protocol-chooser):hover)) > td:not(.actions-cell),
+  .app .connection-table tbody tr:hover:not(:has(.rule-actions:hover)) > td:not(.rule-actions) {
+    background-color: var(--table-hover);
+  }
+}
+.app .profiles-page .server-entry:not(.selected):focus-visible > td:not(.actions-cell) {
+  background-color: var(--table-hover);
+}
+.app .connection-table tbody tr:hover,
+.app .connection-table tfoot tr:hover { background-color: transparent; }
 .app .profiles-page .subscription-usage .quota-remaining {
   width: 44px;
   height: 4px;
@@ -96,7 +143,9 @@
   padding: 0 var(--cell-pad);
   height: var(--ui-compact-row) !important;
 }
-.app:not(.android) .profiles-page .subscription-row td:first-child { padding-left: var(--ui-gap-small); }
+.app:not(.android) .profiles-page .subscription-row td:first-child {
+  padding-inline: var(--ui-gap-small) var(--scroll-hit);
+}
 .app:not(.android) .profiles-page .server-empty td:first-child { padding-left: var(--ui-row-height); }
 .app .profiles-page :is(.subscription-band, .group-details, .group-actions) {
   display: flex;
@@ -111,6 +160,7 @@
   flex-wrap: nowrap;
 }
 .app .profiles-page .subscription-band .tree-toggle {
+  flex: 0 1 auto;
   min-width: 0;
   flex-wrap: nowrap;
 }
@@ -146,12 +196,17 @@
   .app .profiles-page .subscription-row .tree-toggle { min-width: 0; padding: 0; gap: var(--ui-gap-small); }
   .app .profiles-page .subscription-band, .app .profiles-page .subscription-band .group-details { gap: var(--ui-gap-small); }
   .app .profiles-page .group-details .quota-remaining { display: none; }
-  .app.android .profiles-page .subscription-row td { padding-inline: var(--ui-gap-small); }
+  .app.android .profiles-page .subscription-row td { padding-inline: var(--ui-gap-small) var(--scroll-hit); }
   .app .profiles-page .subscription-row .section-kind { display: none; }
   .app .profiles-page .protocols-column .column-grip { display: none; }
   .app .profiles-page .subscription-band .group-details .subscription-error { order: 0; }
 }
 @media (max-width: 480px) {
+  /* Keep the expiry with the subscription and the refresh issue beside its retry button. */
+  .app .profiles-page .subscription-band .group-details .subscription-error {
+    order: 2;
+    margin-inline-start: var(--ui-gap-small);
+  }
   .app .profiles-page .subscription-band .subscription-error > span {
     position: absolute;
     clip-path: inset(50%);
@@ -174,12 +229,12 @@
   /* Only the label column takes the remainder. Grow metadata gradually
      so a breakpoint never steals space from a name that already fitted. */
   .app .profiles-page th:first-child { width: auto; }
-  .app .profiles-page th.protocols-column { width: 25%; }
-  .app .profiles-page th.port-column { width: max(46px, 6vw); }
-  .app .profiles-page th.transport-column { width: max(76px, 9vw); }
-  .app .profiles-page th.tls-column { width: max(44px, 7vw); }
+  .app .profiles-page th.protocols-column { width: clamp(154px, 23vw, 354px); }
+  .app .profiles-page th.port-column { width: max(58px, 6vw); }
+  .app .profiles-page th.transport-column { width: max(86px, 9vw); }
+  .app .profiles-page th.tls-column { width: max(50px, 7vw); }
   .app .profiles-page th.latency-column { width: max(46px, 8vw); }
-  .app .profiles-page th:nth-child(7) { width: max(58px, 8vw); }
+  .app .profiles-page th:nth-child(7) { width: max(66px, 8vw); }
   .app .profiles-page th:nth-child(8) { width: max(80px, 10vw); }
   .app .profiles-page th.actions-cell { width: calc(2 * var(--row-action) + var(--ui-space) + var(--ui-gap-small)); }
   .app .profiles-page .server-entry .server-identity { height: var(--row-action); container-type: inline-size; }
@@ -202,7 +257,10 @@
     font-variant-numeric: tabular-nums;
     text-align: right;
   }
-  .app .profiles-page :is(.port-column, .latency-column) button { justify-content: flex-end; width: 100%; }
+  .app .profiles-page .table-wrap > table th:is(.port-column, .latency-column) button {
+    flex-direction: row-reverse;
+    justify-content: flex-start;
+  }
   /* The first two routing columns form a single drag and toggle control. */
   .app .routing-table tr > :is(th,td):is(:nth-child(3),:nth-child(4)) {
     background-image: linear-gradient(to right, var(--table-divider) 1px, transparent 1px);
@@ -217,10 +275,10 @@
   font-weight: 400;
   font-size: var(--ui-font-small);
 }
-.app:not(.android) .connection-table th:first-child { width: 18%; }
+.app:not(.android) .connection-table th:first-child { width: 17%; }
 .app:not(.android) .connection-table th:nth-child(3) { width: 7%; }
-.app:not(.android) .connection-table th:nth-child(4) { width: 22%; }
-.app:not(.android) .connection-table th:nth-child(5) { width: 19%; }
+.app:not(.android) .connection-table th:nth-child(4) { width: max(192px, 24%); }
+.app:not(.android) .connection-table th:nth-child(5) { width: clamp(152px, 17%, 256px); }
 .app:not(.android) .connection-table th:last-child { width: 70px; }
 .app:not(.android) .connection-table td {
   height: var(--ui-row-height);
@@ -230,7 +288,7 @@
 }
 .app:not(.android) .connection-table td.rule-actions {
   text-align: right;
-  padding: 1px 9px 1px 0;
+  padding: 1px var(--scroll-clearance) 1px 0;
 }
 .app:not(.android) .connection-table td.rule-actions .icon-button {
   width: var(--ui-compact-height);
@@ -245,7 +303,7 @@
   gap: var(--ui-gap-small);
 }
 .app .connection-table .flow-route:has(.flow-rule) {
-  grid-template-columns: auto minmax(0, max-content) minmax(3ch, 1fr);
+  grid-template-columns: auto minmax(0, max-content) minmax(5ch, 1fr);
 }
 .app .flow-address { display: flex; white-space: nowrap; }
 .app .flow-address > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
@@ -291,7 +349,8 @@
   text-overflow: ellipsis;
   overflow: hidden;
 }
-.app.android .profiles-page .server-entry .protocols-cell { padding-inline: 7px 3px; }
+.app.android .profiles-page .server-entry .protocols-cell { padding-inline: var(--cell-pad) 3px; }
+.app.android .profiles-page .table-wrap > table th:first-child { padding-left: 10px; }
 .app.android .profiles-page .server-entry td.actions-cell { padding-right: 8px; }
 .app.android .profiles-page .server-entry .actions-cell .icon-button { width: 30px; }
 .app.android.compact-desktop .profiles-page .server-entry td { height: var(--ui-setting-height); padding-block: var(--ui-gap-tiny); }
@@ -321,7 +380,13 @@
 }
 .app.android.compact-desktop .connection-table td { font-size: var(--ui-font-size); }
 @media (min-width: 590px) and (max-width: 950px) {
-  .app:not(.android) .profiles-page { --cell-pad: var(--ui-gap-small); }
+  .app:not(.android) .profiles-page { --cell-pad: var(--ui-gap); }
+  .app:not(.android) .profiles-page th.port-column { --resize-min: 54px; width: max(var(--resize-min), 6vw); }
+  .app:not(.android) .profiles-page th.transport-column { --resize-min: 82px; width: max(var(--resize-min), 9vw); }
+  .app:not(.android) .profiles-page th.tls-column { --resize-min: 46px; width: max(var(--resize-min), 7vw); }
+  .app:not(.android) .profiles-page th:nth-child(7) { --resize-min: 62px; width: max(var(--resize-min), 8vw); }
+  .app:not(.android) .profiles-page th:nth-child(8) { --resize-min: 80px; }
+  .app .profiles-page th.metadata-column[aria-sort="none"] button:not(:hover, :focus-visible) svg { opacity: 0; }
   .app:not(.android) .profiles-page .table-wrap > table th button { gap: var(--ui-gap-tiny); }
   .app:not(.android) .profiles-page .subscription-row .section-heading { gap: var(--ui-gap-tiny); }
   .app:not(.android) .profiles-page .subscription-row .section-heading .tree-toggle:not(:has(.section-kind)) strong {
@@ -332,15 +397,16 @@
   .app:not(.android) .profiles-page .server-identity { gap: var(--ui-gap-small); }
   .app:not(.android) .profiles-page .server-entry .protocol-blocks { gap: var(--ui-gap-tiny); }
   .app:not(.android) .profiles-page .server-entry .protocol-block { padding-inline: 3px; }
-  .app:not(.android) .connection-table { --cell-pad: var(--ui-gap-small); }
-  .app:not(.android) .connection-table th:nth-child(5) { width: 160px; }
+  .app:not(.android) .connection-table { --cell-pad: var(--ui-gap); }
+  .app:not(.android) .connection-table th:nth-child(5) { width: 146px; }
+  .app:not(.android) .connection-table th:last-child { width: 62px; }
 }
 @media (min-width: 590px) and (max-width: 700px) {
   .app:not(.android) .connection-table { min-width: 0; }
   .app:not(.android) .connection-table th:first-child { width: 16%; }
   .app:not(.android) .connection-table th:nth-child(3) { width: 46px; }
+  .app:not(.android) .connection-table th:nth-child(4) { width: max(112px, calc(84% - 372px)); }
   .app:not(.android) .connection-table th:nth-child(5) { width: 146px; }
-  .app:not(.android) .connection-table th:last-child { width: 62px; }
 }
 /* The window may be narrow even when compact mode is off. Keep every
    connection action visible instead of hiding a horizontal scrollbar. */

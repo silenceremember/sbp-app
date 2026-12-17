@@ -45,14 +45,14 @@ export function NetworkControls({
     }
   }
   const toggle = (key: keyof NetworkSettings, label: string, hint?: string) => (
-    <label className="setting-row">
+    <div className="setting-row">
       <SettingLabel hint={hint}>{label}</SettingLabel>
       <ToggleSwitch
         aria-label={label}
         checked={Boolean(value[key])}
         onChange={(e) => change({ [key]: e.target.checked })}
       />
-    </label>
+    </div>
   );
   const number = (
     key: keyof NetworkSettings,
@@ -98,7 +98,7 @@ export function NetworkControls({
     options: string[][],
     hint?: string,
   ) => (
-    <label className="setting-row">
+    <div className="setting-row">
       <SettingLabel hint={hint}>{label}</SettingLabel>
       <ServerSelect
         aria-label={label}
@@ -111,7 +111,7 @@ export function NetworkControls({
           </option>
         ))}
       </ServerSelect>
-    </label>
+    </div>
   );
   return (
     <div

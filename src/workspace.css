@@ -133,7 +133,7 @@
 .app .journal-request .journal-address svg { color: var(--muted); }
 @media (min-width: 701px) {
   .app:not(.android) .bottom-connection .connection-name > span,
-  .app:not(.android) .bottom-connection .connection-picker label { font-size: var(--ui-font-size); color: var(--muted); }
+  .app:not(.android) .bottom-connection .connection-picker .picker-caption { font-size: var(--ui-font-size); color: var(--muted); }
   .app:not(.android) .bottom-connection .connection-endpoints { font-size: var(--ui-font-small); }
 }
 .app.android .bottom-connection .connection-caption b { font-size: var(--ui-font-size); }
@@ -144,9 +144,21 @@
 }
 .app.android .server-title { max-width: 100%; }
 .app.android .log-heading .connections-search { order: 2; flex: 1 0 100%; height: 34px; font-size: 13px; }
-.app.android .log-heading .follow-log { margin-left: auto; gap: var(--ui-gap-small); }
-.app.android .log-heading .follow-log span { display: none; }
-.app.android .log-heading .follow-log .follow-log-icon { display: block; color: var(--muted); }
+.app.android .log-heading .follow-log {
+  container: log-follow / inline-size;
+  flex: 1 0 48px;
+  max-inline-size: 11em;
+  margin-left: auto;
+  justify-content: flex-end;
+  gap: var(--ui-gap-small);
+  font-size: var(--ui-font-small);
+  white-space: nowrap;
+}
+/* The actual space left by the tabs and actions varies with the input device. */
+@container log-follow (width < 10.6em) {
+  .app.android .log-heading .follow-log span { display: none; }
+  .app.android .log-heading .follow-log .follow-log-icon { display: block; color: var(--muted); }
+}
 .app.android .connection-table tr { grid-template-columns: minmax(0,1fr) max-content; gap: 4px 8px; }
 .app.android .connection-table tr td { max-width: none; min-width: 0; }
 .app.android .connection-table td:first-child { font-weight: 600; }
@@ -162,9 +174,9 @@
 @media (max-width: 700px) {
   .app .start-actions { display: grid; width: min(250px, 100%); }
   .app .start-actions .button { justify-content: center; }
-  .app .connection-log .log-heading .follow-log { gap: var(--ui-gap-small); }
-  .app .log-heading .follow-log .follow-log-icon { display: block; color: var(--muted); }
-  .app .log-heading .follow-log span { display: none; }
+  .app:not(.android) .log-heading .follow-log { gap: var(--ui-gap-small); }
+  .app:not(.android) .log-heading .follow-log .follow-log-icon { display: block; color: var(--muted); }
+  .app:not(.android) .log-heading .follow-log span { display: none; }
 }
 @media (max-width: 440px) {
   .app.android.compact-desktop .window-bar nav .title-update { right: 130px; }

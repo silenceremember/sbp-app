@@ -25,7 +25,7 @@ const draft: Settings = {
     zapret: { strategy: "other", youtube: true, discord: true },
     services: { apps: ["app.one"], app_mode: "include", rules: [], remember_wifi: true },
     network: {
-      ...defaultNetwork, speed_test_mib: 8, test_timeout_secs: 5, tun_stack: "system", tun_mtu: 1400,
+      ...defaultNetwork, auto_check_minutes: 15, speed_test_mib: 8, test_timeout_secs: 5, tun_stack: "system", tun_mtu: 1400,
       lan_enabled: true, lan_port: 18764, lan_username: "example", lan_password: "example",
       dns_direct: "192.0.2.3", dns_hosts: "news.example 192.0.2.4", sniff: false, log_level: "debug",
     },
@@ -46,6 +46,7 @@ describe("factory settings by category", () => {
     expect(result.advanced?.network?.lan_enabled).toBe(section !== "proxy");
     expect(result.advanced?.network?.log_level).toBe(section === "engine" ? "warn" : "debug");
     expect(result.advanced?.network?.speed_test_mib).toBe(section === "general" ? 10 : 8);
+    expect(result.advanced?.network?.auto_check_minutes).toBe(section === "general" ? 0 : 15);
     expect(result.dns).toEqual(section === "dns" ? factory.dns : draft.dns);
     expect(result.updates).toEqual(section === "updates" ? factory.updates : draft.updates);
     expect(result.advanced?.zapret).toEqual(section === "zapret" ? factory.advanced?.zapret : draft.advanced?.zapret);

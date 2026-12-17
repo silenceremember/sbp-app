@@ -1,0 +1,103 @@
+/* Status changes never add width to the measured protocol strip. */
+.app [data-https="ok"] { --reading-ink: var(--good); }
+.app [data-https="slow"] { --reading-ink: var(--accent-ink); }
+.app [data-https="failed"] { --reading-ink: var(--danger); }
+.app .profiles-page .server-entry .protocols-cell .protocol-block[data-https] {
+  border-bottom-color: var(--reading-ink);
+}
+.app .protocol-readings-trigger {
+  display: inline-flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: var(--ui-gap-tiny);
+  min-width: 0;
+  max-width: 100%;
+  padding: 0;
+  color: var(--muted);
+  border-radius: var(--ui-item-radius);
+  line-height: var(--ui-line-height);
+  font-variant-numeric: tabular-nums;
+  vertical-align: middle;
+}
+.app .latency-column .protocol-readings-trigger {
+  container-type: inline-size;
+  width: 100%;
+  height: var(--row-action);
+  white-space: nowrap;
+}
+.app .protocol-readings-trigger:is(:hover, :focus-visible, [aria-expanded=true]) {
+  background: var(--hover);
+  color: var(--text);
+}
+.app .protocol-readings-trigger .server-chevron,
+.app .protocol-readings-trigger .server-chevron > svg {
+  width: 10px;
+  height: 10px;
+}
+.app .protocol-readings-trigger[aria-expanded=true] .server-chevron > svg {
+  transform: rotate(-90deg);
+}
+.app .server-measurements .protocol-readings-trigger {
+  justify-self: start;
+  flex-direction: row-reverse;
+}
+@container (max-width: 58px) {
+  .app .latency-column .protocol-readings-trigger:has(.latency, .test-failed) .server-chevron {
+    display: none;
+  }
+}
+.protocol-readings {
+  position: fixed;
+  outline: 0;
+  inset: auto;
+  margin: 0;
+  padding: 0;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--ui-radius);
+  box-shadow: 0 6px 20px #0005;
+  font-size: var(--ui-font-size);
+  line-height: var(--ui-line-height);
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+}
+.protocol-readings:popover-open { display: flex; flex-direction: column; }
+.protocol-readings > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ui-space);
+  padding: var(--ui-gap) var(--ui-panel-padding);
+  background: var(--sidebar);
+  border-bottom: 1px solid var(--border);
+  color: var(--muted);
+}
+.protocol-readings > header strong {
+  font-weight: 600;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.protocol-readings-list {
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+}
+.protocol-reading {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) max-content minmax(74px, max-content);
+  align-items: baseline;
+  gap: var(--ui-gap-tiny) var(--ui-space);
+  padding: var(--ui-gap) var(--ui-panel-padding);
+  overflow-wrap: anywhere;
+}
+.protocol-reading + .protocol-reading { border-top: 1px solid var(--subtle-border); }
+.protocol-reading time { color: var(--muted); font-size: var(--ui-font-small); }
+.protocol-measurement {
+  grid-column: 3;
+  text-align: right;
+  color: var(--reading-ink, var(--muted));
+}
+.protocol-reading > div { grid-column: 1 / -1; color: var(--muted); }
