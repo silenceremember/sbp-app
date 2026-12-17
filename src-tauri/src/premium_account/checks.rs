@@ -33,9 +33,34 @@ fn plan(
     Ok(countries)
 }
 
-fn failed(code: &'static str) -> TestResult {
+fn test_kind(kind: Option<&str>) -> Result<&'static str> {
+    match kind {
+        None | Some("delay") => Ok("delay"),
+        Some("speed") => Ok("speed"),
+        _ => Err("invalid_test_kind"),
+    }
+}
+
+// A cloned AWG profile may hold the same device under a different id.
+// Check before requesting a new country, which rotates the grant.
+fn device_aliases(lib: &Library, installed: Option<&Profile>) -> Vec<String> {
+    let Some(device) = installed else {
+        return Vec::new();
+    };
+    lib.profiles
+        .iter()
+        .filter(|peer| {
+            peer.id != device.id
+                && matches!(peer.protocol.as_str(), "amneziawg" | "awg" | "wireguard")
+                && sbp_runtime::has_awg_device(std::slice::from_ref(device), peer)
+        })
+        .map(|peer| peer.id.clone())
+        .collect()
+}
+
+fn failed(kind: &str, code: &'static str) -> TestResult {
     TestResult {
-        kind: "delay".into(),
+        kind: kind.into(),
         ok: false,
         latency_ms: None,
         mbps: None,
@@ -52,7 +77,9 @@ pub async fn premium_test_countries(
     session: State<'_, Session>,
     codes: Vec<String>,
     events: Channel<Progress>,
+    kind: Option<String>,
 ) -> Result<()> {
+    let kind = test_kind(kind.as_deref())?;
     let starting = state
         .connection
         .try_lock()
@@ -66,7 +93,11 @@ pub async fn premium_test_countries(
     cancel.as_mut().enable();
     drop(starting);
 
-    let mut account = session.0.lock().await;
+    let (_gateway, mut account) = tokio::select! {
+        biased;
+        _=&mut cancel => return Err("test_cancelled"),
+        locks=async { (session.1.lock().await, session.0.lock().await) } => locks,
+    };
     let path = Record::location(&app)?;
     let mut record = Record::read(&path)?;
     let key = record.credentials()?;
@@ -74,16 +105,25 @@ pub async fn premium_test_countries(
         return Err(CHANGED);
     }
     let active = is_active(&state, &record).await;
-    let (settings, installed) = {
+    let (settings, installed, aliases) = {
         let guard = state.store.lock().map_err(|_| "state_unavailable")?;
         let lib = &guard.as_ref().ok_or("settings_loading")?.library;
-        (
-            lib.settings.clone(),
-            managed_index(lib, &record).map(|i| lib.profiles[i].clone()),
-        )
+        let installed = managed_index(lib, &record)
+            .map(|i| lib.profiles[i].clone())
+            .filter(|p| remote_peer(&p.server));
+        let aliases = device_aliases(lib, installed.as_ref());
+        (lib.settings.clone(), installed, aliases)
     };
+    for alias in aliases {
+        if state.runtime.uses_profile(&alias).await {
+            return Err("premium_test_active");
+        }
+    }
     if active && installed.is_none() {
         return Err("premium_test_active");
+    }
+    if !active && installed.is_some() && !record.country.is_empty() {
+        account.check_saved(&key, &record)?;
     }
     let countries = plan(&account, &codes, active, &record.country)?;
     let needs_grant = countries.iter().any(|c| {
@@ -94,16 +134,26 @@ pub async fn premium_test_countries(
     if !active && needs_grant {
         // Only a deliberate foreground action may provision a location.
         // Confirm the same subscription and the local slot once for the batch.
-        let live = fetch(&app, &record, &key).await?;
-        let current = live.view.devices.iter().any(|d| d.current);
-        if !current && full(&live.view) {
+        if let Some(error) = account.recent_network_error() {
+            return Err(error);
+        }
+        let update = tokio::select! {
+            biased;
+            _=&mut cancel => return Err("test_cancelled"),
+            update=lookup(&app, &record, &key) => update,
+        };
+        account.remember(update);
+        if let Some(error) = account.view.issue {
+            return Err(error);
+        }
+        let current = account.view.devices.iter().any(|d| d.current);
+        if !current && full(&account.view) {
             return Err("premium_limit");
         }
         if !current && installed.is_some() && !record.country.is_empty() {
             return Err("premium_inactive");
         }
-        plan(&live, &codes, false, &record.country)?;
-        *account = live;
+        plan(&account, &codes, false, &record.country)?;
     }
     let restore = if !active && installed.is_some() && !record.country.is_empty() && needs_grant {
         Some(account.country(&record.country)?.clone())
@@ -136,17 +186,19 @@ pub async fn premium_test_countries(
                 }
                 account.checked_at = None;
                 rotated = true;
-                match request_profile(&app, &record, &key, country).await {
+                let result = request_profile(&app, &record, &key, country).await;
+                match account.grant_result(&key, result) {
                     Ok((profile, _)) => profile,
                     Err(
                         error @ ("premium_not_found"
                         | "premium_location"
-                        | "invalid_premium_profile"),
+                        | "invalid_premium_profile"
+                        | "premium_local_endpoint"),
                     ) => {
                         events
                             .send(Progress {
                                 code,
-                                result: Some(failed(error)),
+                                result: Some(failed(kind, error)),
                             })
                             .map_err(|_| "test_cancelled")?;
                         continue;
@@ -155,10 +207,7 @@ pub async fn premium_test_countries(
                     Err(error) => return Err(error),
                 }
             };
-            let result = state
-                .runtime
-                .test_profile(&profile, &settings, "delay")
-                .await;
+            let result = state.runtime.test_profile(&profile, &settings, kind).await;
             events
                 .send(Progress {
                     code,
@@ -180,14 +229,16 @@ pub async fn premium_test_countries(
                 | "premium_auth"
                 | "premium_expired"
                 | "premium_verification"
+                | "premium_rejected"
                 | "premium_update"
                 | "premium_limit")
         ) {
             return outcome;
         }
         // Keep the user's selected server and all other profiles untouched.
-        provision(&app, &state, &mut record, &key, &original, false)
-            .await
+        let result = provision(&app, &state, &mut record, &key, &original, false).await;
+        account
+            .grant_result(&key, result)
             .map_err(|_| "premium_test_restore")?;
     }
     outcome
@@ -207,6 +258,36 @@ mod tests {
         }
         a
     }
+    #[test]
+    fn active_device_may_have_a_second_profile_id() {
+        let private = STANDARD.encode([1u8; 32]);
+        let public = STANDARD.encode([2u8; 32]);
+        let profile = premium_device_config(&format!(
+            "[Interface]\nPrivateKey = {private}\nAddress = 10.1.1.2/32\nJc = 5\n[Peer]\nPublicKey = {public}\nAllowedIPs = 0.0.0.0/0\nEndpoint = example.org:443\n"
+        )).unwrap();
+        let mut lib = Library::default();
+        lib.profiles.push(profile.clone());
+        let mut copy = profile.clone();
+        copy.id = "clone".into();
+        lib.profiles.push(copy);
+        assert_eq!(device_aliases(&lib, Some(&profile)), ["clone"]);
+        assert!(device_aliases(&lib, None).is_empty());
+    }
+
+    #[test]
+    fn default_uses_https_and_speed_failures_stay_in_their_column() {
+        assert_eq!(test_kind(None), Ok("delay"));
+        assert_eq!(test_kind(Some("delay")), Ok("delay"));
+        let kind = test_kind(Some("speed")).unwrap();
+        let error = failed(kind, "premium_not_found");
+        assert_eq!(error.kind, "speed");
+        assert_eq!(error.error.as_deref(), Some("premium_not_found"));
+        assert!(!error.ok);
+        for invalid in ["tcp", "ping", ""] {
+            assert_eq!(test_kind(Some(invalid)), Err("invalid_test_kind"));
+        }
+    }
+
     #[test]
     fn only_known_locations_once_and_no_switch_during_active_use() {
         let account = account();

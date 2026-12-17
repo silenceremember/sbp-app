@@ -2,6 +2,7 @@
 //! lifecycles. The key stays out of account views, portable JSON, backups and logs.
 //! Sharing requires an explicit confirmation in a native Windows dialog.
 pub(super) mod checks;
+mod gateway_cache;
 pub(super) mod share;
 use crate::{AppState, premium, protection::windows};
 #[cfg(test)]
@@ -37,6 +38,7 @@ const INVALID: &str = "premium_response";
 const MISSING: &str = "premium_no_account";
 const CHANGED: &str = "premium_changed";
 const CACHE_TTL: Duration = Duration::from_secs(60);
+const NETWORK_RETRY: Duration = Duration::from_secs(20);
 const MAX_KEY: usize = 512 * 1024;
 type Result<T> = std::result::Result<T, &'static str>;
 
@@ -235,9 +237,13 @@ struct Account {
     targets: BTreeMap<String, Target>,
     fingerprint: [u8; 32],
     checked_at: Option<Instant>,
+    // A transient failure must never undo a confirmed rejection or revocation.
+    blocked: Option<&'static str>,
 }
 #[derive(Default)]
-pub struct Session(Mutex<Account>);
+// Serialize gateway operations separately so a status lookup can release the
+// snapshot lock while an offline reconnect checks the existing device grant.
+pub struct Session(Mutex<Account>, Mutex<()>);
 
 #[derive(Deserialize, Default)]
 #[serde(default)]
@@ -270,6 +276,14 @@ impl Account {
                 ..Status::default()
             },
             fingerprint: Sha256::digest(key.api_key.as_bytes()).into(),
+            checked_at: Some(Instant::now()),
+            blocked: match issue {
+                "premium_auth"
+                | "premium_expired"
+                | "premium_verification"
+                | "premium_rejected" => Some(issue),
+                _ => None,
+            },
             ..Self::default()
         }
     }
@@ -299,6 +313,7 @@ impl Account {
             secret,
         );
         let mut files = HashSet::new();
+        let issued = reply.issued_configs.len();
         for item in reply.issued_configs {
             let code = item.server_country_code;
             if !code_ok(&code) || code.contains(secret) {
@@ -372,6 +387,15 @@ impl Account {
                 },
             );
         }
+        // A missing or partially parsed device list cannot prove revocation.
+        // account_data sets the count to zero for an explicitly empty list.
+        let complete = reply.active_device_count == Some(0)
+            || (issued > 0
+                && issued == devices.len()
+                && reply
+                    .active_device_count
+                    .is_none_or(|n| n as usize == issued));
+        let inactive = complete && !devices.iter().any(|d| d.current);
         Ok(Self {
             view: Status {
                 saved: true,
@@ -386,6 +410,7 @@ impl Account {
             targets,
             fingerprint: Sha256::digest(key.api_key.as_bytes()).into(),
             checked_at: Some(Instant::now()),
+            blocked: inactive.then_some("premium_inactive"),
         })
     }
 
@@ -402,6 +427,78 @@ impl Account {
 
     fn fresh(&self) -> bool {
         self.view.native && self.checked_at.is_some_and(|t| t.elapsed() < CACHE_TTL)
+    }
+
+    fn recent_network_error(&self) -> Option<&'static str> {
+        self.view.issue.filter(|error| {
+            matches!(*error, "premium_timeout" | "premium_network")
+                && self.checked_at.is_some_and(|t| t.elapsed() < NETWORK_RETRY)
+        })
+    }
+
+    fn remember(&mut self, mut update: Account) {
+        if self.fingerprint == update.fingerprint {
+            if !update.view.native {
+                update.blocked = update.blocked.or(self.blocked);
+                if !self.view.countries.is_empty() {
+                    update.view.countries = std::mem::take(&mut self.view.countries);
+                }
+            } else if self.blocked == Some("premium_inactive")
+                && !update.view.devices.iter().any(|d| d.current)
+            {
+                update.blocked = self.blocked;
+            }
+        }
+        *self = update;
+    }
+
+    fn check_saved(&self, key: &PremiumKey, record: &Record) -> Result<bool> {
+        if record.country.is_empty() {
+            return Err("premium_inactive");
+        }
+        if self.view.saved {
+            if !self.same_account(key) {
+                return Err(CHANGED);
+            }
+            if let Some(error) = self.blocked {
+                return Err(error);
+            }
+        }
+        // Legacy device keys may not advertise an expiry.
+        Ok(record.expires.is_none_or(|end| end > now()))
+    }
+
+    async fn ensure_current(
+        &mut self,
+        app: &AppHandle,
+        record: &Record,
+        key: &PremiumKey,
+    ) -> Result<()> {
+        if !self.same_account(key) || (!self.fresh() && self.recent_network_error().is_none()) {
+            self.remember(lookup(app, record, key).await);
+        }
+        self.view.issue.map_or(Ok(()), Err)
+    }
+
+    fn grant_result<T>(&mut self, key: &PremiumKey, result: Result<T>) -> Result<T> {
+        match result {
+            Ok(_) => {
+                self.checked_at = None;
+                self.blocked = None;
+            }
+            Err(
+                error @ ("premium_auth"
+                | "premium_expired"
+                | "premium_verification"
+                | "premium_rejected"
+                | "premium_timeout"
+                | "premium_network"),
+            ) => {
+                self.remember(Self::offline(key, error));
+            }
+            Err(_) => self.checked_at = None,
+        }
+        result
     }
 
     fn status(&self, app: &AppHandle, record: &Record) -> Result<Status> {
@@ -437,6 +534,8 @@ impl Account {
 
 #[derive(Deserialize)]
 struct Reply {
+    #[serde(default)]
+    gateway_state: String,
     data: Option<serde_json::Value>,
     #[serde(default)]
     private_key: String,
@@ -491,6 +590,8 @@ struct Request<'a> {
     version: &'static str,
     gateway_key: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
+    gateway_state: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     local_proxy_port: Option<u16>,
 }
 
@@ -508,6 +609,16 @@ async fn send(
             None => ("revoke_native_config", dev.code.as_str(), None),
         },
     };
+    let local_proxy_port = sbp_runtime::local_http_proxy_port("gw.amnezia.org");
+    // Never use another path when the user explicitly configured a proxy.
+    let route_file = if local_proxy_port.is_none() {
+        Record::location(app)
+            .ok()
+            .map(|p| p.with_extension("routes"))
+    } else {
+        None
+    };
+    let route = route_file.as_deref().and_then(gateway_cache::read);
     let request = Request {
         action,
         api_key: &key.api_key,
@@ -517,7 +628,8 @@ async fn send(
         target_uuid: target,
         version: env!("CARGO_PKG_VERSION"),
         gateway_key: GATEWAY_PUBLIC_KEY,
-        local_proxy_port: sbp_runtime::local_http_proxy_port("gw.amnezia.org"),
+        gateway_state: route.as_deref(),
+        local_proxy_port,
     };
     let body = Zeroizing::new(serde_json::to_vec(&request).map_err(|_| INVALID)?);
     let path = app
@@ -525,9 +637,18 @@ async fn send(
         .resource_dir()
         .map_err(|_| "premium_unavailable")?
         .join("engines/sbp-transport.exe");
-    tokio::time::timeout(Duration::from_secs(30), exchange(&path, &body))
+    // Allow time for SDK discovery (26 s), one authenticated request (6 s)
+    // and process startup. A cache write must not veto an issued device.
+    let mut reply = tokio::time::timeout(Duration::from_secs(36), exchange(&path, &body))
         .await
-        .map_err(|_| "premium_timeout")?
+        .map_err(|_| "premium_timeout")??;
+    let state = Zeroizing::new(std::mem::take(&mut reply.gateway_state));
+    if let Some(file) = route_file {
+        if !state.is_empty() && route.as_deref() != Some(state.as_str()) {
+            let _ = gateway_cache::write(&file, &state);
+        }
+    }
+    Ok(reply)
 }
 
 async fn exchange(path: &Path, body: &[u8]) -> Result<Reply> {
@@ -619,17 +740,30 @@ pub fn premium_is_key(text: String) -> bool {
 
 #[tauri::command]
 pub async fn premium_status(app: AppHandle, session: State<'_, Session>) -> Result<Status> {
+    load_status(&app, &session, false).await
+}
+
+async fn load_status(app: &AppHandle, session: &Session, force: bool) -> Result<Status> {
+    let requested = Instant::now();
+    let _gateway = session.1.lock().await;
     let mut cached = session.0.lock().await;
-    let record = Record::read(&Record::location(&app)?)?;
+    let record = Record::read(&Record::location(app)?)?;
     if record.key.is_empty() {
         *cached = Account::default();
         return Ok(Status::default());
     }
     let key = record.credentials()?;
-    if !cached.same_account(&key) || !cached.fresh() {
-        *cached = lookup(&app, &record, &key).await;
+    let completed_while_waiting = cached.checked_at.is_some_and(|t| t >= requested);
+    if !cached.same_account(&key)
+        || (!completed_while_waiting
+            && (force || (!cached.fresh() && cached.recent_network_error().is_none())))
+    {
+        drop(cached);
+        let update = lookup(app, &record, &key).await;
+        cached = session.0.lock().await;
+        cached.remember(update);
     }
-    cached.status(&app, &record)
+    cached.status(app, &record)
 }
 
 #[tauri::command]
@@ -638,6 +772,7 @@ pub async fn premium_add(
     session: State<'_, Session>,
     key: String,
 ) -> Result<Status> {
+    let _gateway = session.1.try_lock().map_err(|_| "premium_busy")?;
     let mut cached = session.0.try_lock().map_err(|_| "premium_busy")?;
     let key = Zeroizing::new(key);
     let text = key.trim().trim_start_matches('\u{feff}').trim();
@@ -672,20 +807,20 @@ pub async fn premium_add(
     }
     let candidate = lookup(&app, &record, &parsed).await;
     if candidate.view.issue == Some("premium_auth") {
+        if same {
+            cached.remember(candidate);
+        }
         return Err("premium_auth");
     }
     premium::reset(&app)?;
     record.write(&path)?;
-    *cached = candidate;
+    cached.remember(candidate);
     cached.status(&app, &record)
 }
 
 #[tauri::command]
 pub async fn premium_refresh(app: AppHandle, session: State<'_, Session>) -> Result<Status> {
-    let mut cached = session.0.try_lock().map_err(|_| "premium_busy")?;
-    let record = Record::read(&Record::location(&app)?)?;
-    *cached = lookup(&app, &record, &record.credentials()?).await;
-    cached.status(&app, &record)
+    load_status(&app, &session, true).await
 }
 
 #[tauri::command]
@@ -694,6 +829,7 @@ pub async fn premium_forget(
     session: State<'_, Session>,
     state: State<'_, AppState>,
 ) -> Result<Status> {
+    let _gateway = session.1.try_lock().map_err(|_| "premium_busy")?;
     let mut cached = session.0.try_lock().map_err(|_| "premium_busy")?;
     let _operation = state.connection.try_lock().map_err(|_| "premium_busy")?;
     let path = Record::location(&app)?;
@@ -721,6 +857,7 @@ pub async fn premium_revoke(
     state: State<'_, AppState>,
     id: String,
 ) -> Result<Status> {
+    let _gateway = session.1.try_lock().map_err(|_| "premium_busy")?;
     let mut cached = session.0.try_lock().map_err(|_| "premium_busy")?;
     let record = Record::read(&Record::location(&app)?)?;
     let key = record.credentials()?;
@@ -733,12 +870,21 @@ pub async fn premium_revoke(
     }
     // A user could have replaced the file on another PC while this dialog
     // was open. Do not send a country-only revoke for that replacement.
-    let live = fetch(&app, &record, &key).await?;
+    let live = lookup(&app, &record, &key).await;
+    if let Some(error) = live.view.issue {
+        cached.remember(live);
+        return Err(error);
+    }
     if !live.targets.values().any(|entry| entry == target) {
-        *cached = live;
+        cached.remember(live);
         return Err(CHANGED);
     }
-    send(&app, &key, &record.installation, Action::Revoke(target)).await?;
+    if let Err(error) = send(&app, &key, &record.installation, Action::Revoke(target)).await {
+        cached.remember(live);
+        cached.remember(Account::offline(&key, error));
+        return Err(error);
+    }
+    cached.remember(live);
     cached.targets.clear();
     cached.checked_at = None;
     let mut record = record;
@@ -748,7 +894,7 @@ pub async fn premium_revoke(
         record.country.clear();
         record.write(&Record::location(&app)?)?;
     }
-    *cached = lookup(&app, &record, &key).await;
+    cached.remember(lookup(&app, &record, &key).await);
     cached.status(&app, &record)
 }
 
@@ -818,6 +964,19 @@ fn full(view: &Status) -> bool {
         .is_some_and(|limit| view.active.unwrap_or(view.devices.len() as u32) >= limit)
 }
 
+// Premium profiles have a remote AWG peer. A local address can appear in
+// the response even when the account request succeeded. Never install it,
+// or retry it as a cached peer. Manually configured tunnels are unaffected.
+fn remote_peer(server: &str) -> bool {
+    let host = server.trim_matches(['[', ']']).trim_end_matches('.');
+    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        let ip = ip.to_canonical();
+        return !ip.is_loopback() && !ip.is_unspecified() && !ip.is_multicast();
+    }
+    let host = host.to_ascii_lowercase();
+    !host.is_empty() && host != "localhost" && !host.ends_with(".localhost")
+}
+
 async fn request_profile(
     app: &AppHandle,
     record: &Record,
@@ -838,7 +997,11 @@ async fn request_profile(
     if ini.contains(&key.api_key) {
         return Err(INVALID);
     }
-    Ok((premium_device_config(&ini)?, premium_key_expiry(encoded)))
+    let profile = premium_device_config(&ini)?;
+    if !remote_peer(&profile.server) {
+        return Err("premium_local_endpoint");
+    }
+    Ok((profile, premium_key_expiry(encoded)))
 }
 
 async fn provision(
@@ -881,8 +1044,8 @@ pub async fn premium_connect(
     state.cancel_test.notify_waiters();
     let view = {
         let _slot = state.profile_testing.lock().await;
-        let mut cached = session.0.lock().await;
-        let mut record = Record::read(&Record::location(&app)?)?;
+        let path = Record::location(&app)?;
+        let record = Record::read(&path)?;
         let key = record.credentials()?;
         if let Some(settings) = &preview {
             settings.validate()?;
@@ -893,13 +1056,50 @@ pub async fn premium_connect(
         {
             return Err("premium_active".into());
         }
-        prepare_country(&app, &state, &mut cached, &mut record, &key, &code).await?
+        let saved = if code == record.country && !code.is_empty() {
+            let cached = session.0.lock().await;
+            select_saved(&state, &cached, &record, &key)?
+        } else {
+            None
+        };
+        if let Some(view) = saved {
+            view
+        } else {
+            let _gateway = session.1.lock().await;
+            let mut cached = session.0.lock().await;
+            let mut record = Record::read(&path)?;
+            let key = record.credentials()?;
+            prepare_country(&app, &state, &mut cached, &mut record, &key, &code).await?
+        }
     };
     // Hand the new profile to the same switch path as an ordinary server.
     // No disconnect is sent while waiting for the gateway.
     let id = view.selected.clone().ok_or("premium_profile_expired")?;
     crate::connect_locked(id, preview, &state, app, true).await?;
     Ok(view)
+}
+
+fn select_saved(
+    state: &AppState,
+    cached: &Account,
+    record: &Record,
+    key: &PremiumKey,
+) -> Result<Option<LibraryView>> {
+    let mut guard = state.store.lock().map_err(|_| "state_unavailable")?;
+    let store = guard.as_mut().ok_or("settings_loading")?;
+    if !managed_index(&store.library, record)
+        .is_some_and(|i| remote_peer(&store.library.profiles[i].server))
+        || !cached.check_saved(key, record)?
+    {
+        return Ok(None);
+    }
+    if store.library.selected.as_ref() != Some(&record.profile_id) {
+        store.transaction(|lib| {
+            lib.selected = Some(record.profile_id.clone());
+            Ok(())
+        })?;
+    }
+    Ok(Some(store.library.view()))
 }
 
 async fn prepare_country(
@@ -915,15 +1115,15 @@ async fn prepare_country(
     if !cached.same_account(key) {
         return Err(CHANGED);
     }
-    if !cached.fresh() {
-        match fetch(app, record, key).await {
-            Ok(fresh) => *cached = fresh,
-            Err("premium_network" | "premium_timeout") if !cached.view.countries.is_empty() => {
-                // config is authoritative, a stale device count must not veto an explicit connection.
-                cached.checked_at = None;
+    match cached.ensure_current(app, record, key).await {
+        Ok(()) => {}
+        Err("premium_network" | "premium_timeout") if !cached.view.countries.is_empty() => {
+            // Only an explicit country change may request a new device configuration offline.
+            if let Some(error) = cached.blocked.filter(|e| *e != "premium_inactive") {
+                return Err(error);
             }
-            Err(other) => return Err(other),
         }
+        Err(other) => return Err(other),
     }
     let country = cached.country(code)?.clone();
     let current = cached.view.devices.iter().any(|d| d.current);
@@ -931,27 +1131,20 @@ async fn prepare_country(
         return Err("premium_limit");
     }
     {
-        let mut guard = state.store.lock().map_err(|_| "state_unavailable")?;
-        let store = guard.as_mut().ok_or("settings_loading")?;
-        // An unchanged profile for the same location can be reused until
-        // the gateway's device-key expiry without consuming another grant.
-        if current
-            && record.country == code
-            && record.expires.is_some_and(|end| end > now())
-            && managed_index(&store.library, record).is_some()
-        {
-            store.transaction(|lib| {
-                lib.selected = Some(record.profile_id.clone());
-                Ok(())
-            })?;
-            return Ok(store.library.view());
+        let guard = state.store.lock().map_err(|_| "state_unavailable")?;
+        let store = guard.as_ref().ok_or("settings_loading")?;
+        let managed = managed_index(&store.library, record).is_some();
+        if managed && record.country == code && !current {
+            return Err(cached.view.issue.unwrap_or("premium_inactive"));
         }
-        if store.library.profiles.len() >= 4096 && managed_index(&store.library, record).is_none() {
+        if store.library.profiles.len() >= 4096 && !managed {
             return Err("too_many_profiles");
         }
     }
-    cached.checked_at = None;
-    provision(app, state, record, key, &country, true).await
+    cached.grant_result(
+        key,
+        provision(app, state, record, key, &country, true).await,
+    )
 }
 
 // The main Connect button also handles expiry. Never refresh unrelated,
@@ -972,45 +1165,52 @@ pub(super) async fn renew_if_due(app: &AppHandle, state: &AppState, id: &str) ->
     if !path.exists() {
         return Ok(());
     }
-    let Ok(mut record) = Record::read(&path) else {
+    let Ok(record) = Record::read(&path) else {
         return Ok(());
     };
     if record.profile_id != id || record.key.is_empty() {
         return Ok(());
     }
-    {
+    let usable = {
         let guard = state.store.lock().map_err(|_| "state_unavailable")?;
-        if !guard
-            .as_ref()
-            .is_some_and(|s| managed_index(&s.library, &record).is_some())
-        {
+        let Some(lib) = guard.as_ref().map(|s| &s.library) else {
             return Ok(());
-        }
-    }
-    if record.country.is_empty() {
-        return Err("premium_inactive");
-    }
-    if record.expires.is_none_or(|end| end > now()) {
+        };
+        let Some(i) = managed_index(lib, &record) else {
+            return Ok(());
+        };
+        remote_peer(&lib.profiles[i].server)
+    };
+    let key = record.credentials()?;
+    let session = app.state::<Session>();
+    if session.0.lock().await.check_saved(&key, &record)? && usable {
         return Ok(());
     }
-    let session = app.state::<Session>();
-    let mut cached = session.0.try_lock().map_err(|_| "premium_busy")?;
+    let _gateway = session.1.lock().await;
+    let mut cached = session.0.lock().await;
     // The account could have changed since we looked up the profile.
     let live = Record::read(&path)?;
     if live.profile_id != record.profile_id
         || live.key != record.key
         || live.country != record.country
+        || live.installation != record.installation
+        || live.profile_digest != record.profile_digest
     {
         return Err(CHANGED);
     }
-    let key = record.credentials()?;
-    let account = fetch(app, &record, &key).await?;
-    if !account.view.devices.iter().any(|d| d.current) {
+    let mut record = live;
+    if cached.check_saved(&key, &record)? && usable {
+        return Ok(());
+    }
+    cached.ensure_current(app, &record, &key).await?;
+    if !cached.view.devices.iter().any(|d| d.current) {
         return Err("premium_inactive");
     }
-    let country = account.country(&record.country)?;
-    cached.checked_at = None;
-    provision(app, state, &mut record, &key, country, false).await?;
+    let country = cached.country(&record.country)?.clone();
+    cached.grant_result(
+        &key,
+        provision(app, state, &mut record, &key, &country, false).await,
+    )?;
     Ok(())
 }
 
@@ -1060,6 +1260,7 @@ mod tests {
             target_uuid: None,
             version: env!("CARGO_PKG_VERSION"),
             gateway_key: GATEWAY_PUBLIC_KEY,
+            gateway_state: None,
             local_proxy_port: sbp_runtime::local_http_proxy_port("gw.amnezia.org"),
         })
         .unwrap();
@@ -1186,6 +1387,86 @@ mod tests {
     }
 
     #[test]
+    fn saved_device_works_on_cold_start_and_during_network_backoff() {
+        let key = premium_key(&example()).unwrap();
+        let mut record = Record::new();
+        record.country = "NL".into();
+        let mut cold = Account::default();
+        assert_eq!(cold.check_saved(&key, &record), Ok(true));
+        record.expires = Some(now() + 120);
+        for error in ["premium_network", "premium_timeout"] {
+            cold.remember(Account::offline(&key, error));
+            assert_eq!(cold.recent_network_error(), Some(error));
+            assert!(!cold.fresh());
+            assert_eq!(cold.check_saved(&key, &record), Ok(true));
+            cold.checked_at = Instant::now().checked_sub(NETWORK_RETRY);
+            assert_eq!(cold.recent_network_error(), None);
+        }
+        record.expires = Some(now());
+        assert_eq!(cold.check_saved(&key, &record), Ok(false));
+        record.expires = None;
+        record.country.clear();
+        assert_eq!(cold.check_saved(&key, &record), Err("premium_inactive"));
+    }
+
+    #[test]
+    fn offline_reconnect_preserves_rejections_and_confirmed_revocations() {
+        let mut key = premium_key(&example()).unwrap();
+        let mut record = Record::new();
+        record.country = "NL".into();
+        let mut cached = account(&key, &record.installation);
+        for error in ["premium_auth", "premium_expired", "premium_verification"] {
+            cached.remember(Account::offline(&key, error));
+            assert_eq!(cached.recent_network_error(), None);
+            cached.remember(Account::offline(&key, "premium_timeout"));
+            assert_eq!(cached.check_saved(&key, &record), Err(error));
+        }
+        cached.remember(account(&key, &record.installation));
+        assert_eq!(cached.check_saved(&key, &record), Ok(true));
+        let revoked = account_data(json!({"issued_configs":[]})).unwrap();
+        cached.remember(Account::checked(&key, &record.installation, revoked).unwrap());
+        cached.remember(Account::offline(&key, "premium_network"));
+        assert_eq!(cached.check_saved(&key, &record), Err("premium_inactive"));
+        cached.grant_result(&key, Ok(())).unwrap();
+        assert_eq!(cached.check_saved(&key, &record), Ok(true));
+        assert_eq!(cached.recent_network_error(), None);
+        key.api_key.push('2');
+        assert_eq!(cached.check_saved(&key, &record), Err(CHANGED));
+    }
+
+    #[test]
+    fn missing_device_list_is_not_a_revocation() {
+        let key = premium_key(&example()).unwrap();
+        let mut record = Record::new();
+        record.country = "NL".into();
+        let reply = account_data(json!({"active_device_count":2})).unwrap();
+        let mut cached = Account::checked(&key, &record.installation, reply).unwrap();
+        assert_eq!(cached.check_saved(&key, &record), Ok(true));
+        let result: Result<()> = Err("premium_auth");
+        assert_eq!(cached.grant_result(&key, result), Err("premium_auth"));
+        assert_eq!(cached.check_saved(&key, &record), Err("premium_auth"));
+    }
+
+    #[test]
+    fn incomplete_snapshot_cannot_undo_a_known_revocation() {
+        let key = premium_key(&example()).unwrap();
+        let mut record = Record::new();
+        record.country = "NL".into();
+        let reply = account_data(json!({"issued_configs": [{
+            "source_type":"gateway_account", "installation_uuid":Uuid::new_v4().to_string(),
+            "server_country_code":"NL"
+        }]}))
+        .unwrap();
+        let mut cached = Account::checked(&key, &record.installation, reply).unwrap();
+        assert_eq!(cached.check_saved(&key, &record), Err("premium_inactive"));
+        let partial = account_data(json!({"active_device_count":1})).unwrap();
+        cached.remember(Account::checked(&key, &record.installation, partial).unwrap());
+        assert_eq!(cached.check_saved(&key, &record), Err("premium_inactive"));
+        cached.remember(account(&key, &record.installation));
+        assert_eq!(cached.check_saved(&key, &record), Ok(true));
+    }
+
+    #[test]
     fn protected_record_stays_local_and_reuses_uuid() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("premium.bin");
@@ -1246,6 +1527,26 @@ mod tests {
         assert_eq!(account.verify(&key), Err(CHANGED));
         let reply: Reply = serde_json::from_value(json!({"error":SYNTHETIC})).unwrap();
         assert_eq!(reply.check(), Err(INVALID));
+    }
+
+    #[test]
+    fn reject_local_premium_grants() {
+        for host in [
+            "",
+            "127.0.0.1",
+            "127.12.0.1",
+            "localhost.",
+            "a.localhost",
+            "[::1]",
+            "[::ffff:127.0.0.1]",
+            "0.0.0.0",
+            "::",
+        ] {
+            assert!(!remote_peer(host));
+        }
+        for host in ["example.org", "192.0.2.1", "2001:db8::1"] {
+            assert!(remote_peer(host));
+        }
     }
 
     #[test]

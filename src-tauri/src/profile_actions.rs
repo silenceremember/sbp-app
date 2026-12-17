@@ -1,4 +1,8 @@
 use super::AppState;
+#[cfg(windows)]
+mod https_batch;
+#[cfg(windows)]
+pub use https_batch::*;
 use sbp_core::{
     profile_actions as actions,
     profiles::Profile,
@@ -33,7 +37,7 @@ fn update_cleanup(
     if result.ok
         || matches!(
             result.error.as_deref(),
-            Some("profile_test_in_use" | "profile_test_no_response")
+            Some("profile_test_in_use" | "profile_test_no_response" | "test_route_unverified")
         )
     {
         results.remove(&id);
@@ -88,9 +92,8 @@ pub async fn profile_cleanup_candidates(
         .filter(|id| !in_use.contains(id))
         .filter(|id| {
             results.get(id).is_some_and(|r| {
-                lib.connection_profile(id).is_ok_and(|p| {
-                    fingerprint(&p, &lib.settings).is_ok_and(|f| f == r.fingerprint)
-                })
+                lib.connection_profile(id)
+                    .is_ok_and(|p| fingerprint(&p, &lib.settings).is_ok_and(|f| f == r.fingerprint))
             })
         })
         .collect())
@@ -107,6 +110,8 @@ pub async fn test_profile(
         .try_lock()
         .map_err(|_| "profile_test_busy")?;
     let cancelled = state.cancel_test.notified();
+    tokio::pin!(cancelled);
+    cancelled.as_mut().enable();
     let _slot = state
         .profile_testing
         .try_lock()
@@ -244,7 +249,11 @@ mod tests {
         assert_eq!(results["b"].fingerprint, vec![2]);
 
         probe.ok = false;
-        for error in ["profile_test_in_use", "profile_test_no_response"] {
+        for error in [
+            "profile_test_in_use",
+            "profile_test_no_response",
+            "test_route_unverified",
+        ] {
             probe.error = Some(error.into());
             update_cleanup(&mut results, "b".into(), &probe, Some(vec![2]));
             assert!(results.is_empty());

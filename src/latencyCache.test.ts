@@ -12,18 +12,20 @@ const delay: TestResult = {
 const failed: TestResult = {
   ...delay, ok: false, latency_ms: null, error: "test_timeout",
 };
-let stored: string | null;
+const speed: TestResult = { ...delay, kind: "speed", latency_ms: null, mbps: 52.75, bytes: 1234567 };
+const httpsKey = "sbp.https-latency.v1";
+const storage = new Map<string, string>();
 beforeEach(() => {
-  stored = null;
+  storage.clear();
   vi.stubGlobal("localStorage", {
-    getItem: () => stored,
-    setItem: vi.fn((_key: string, value: string) => { stored = value; }),
-    removeItem: () => { stored = null; },
+    getItem: (key: string) => storage.get(key) ?? null,
+    setItem: vi.fn((key: string, value: string) => { storage.set(key, value); }),
+    removeItem: (key: string) => { storage.delete(key); },
   });
 });
 afterEach(() => { vi.unstubAllGlobals(); });
 
-describe("HTTPS latency persistence", () => {
+describe("measurement persistence", () => {
   it("uses the current profile ID for a matching fingerprint, never another endpoint or account", () => {
     writeLatencyCache(keys, { "local-profile": { delay }, "premium-country": { delay: failed } });
     const switched = new Map([
@@ -32,7 +34,7 @@ describe("HTTPS latency persistence", () => {
       ["installed-id", keys.get("premium-country")!],
     ]);
     expect(readLatencyCache(switched)).toEqual({ "installed-id": { delay: failed } });
-    expect(stored).not.toMatch(/local-profile|premium-country|example|account-scope|country-code|1234/);
+    expect([...storage.values()].join("")).not.toMatch(/local-profile|premium-country|example|account-scope|country-code|1234/);
   });
 
   it("merges partial updates until the catalogue arrives and only clears an explicit empty patch", () => {
@@ -48,7 +50,7 @@ describe("HTTPS latency persistence", () => {
     expect(readLatencyCache(keys)).toEqual({});
   });
 
-  it("only keeps HTTPS readings, filters untrusted error messages and ignores stale updates", () => {
+  it("ignores TCP, filters untrusted error messages and ignores stale updates", () => {
     writeLatencyCache(keys, {
       "local-profile": {
         delay: { ...failed, error: "vpn://synthetic-private-url", bytes: 55555, mbps: 19, automatic: true },
@@ -59,7 +61,7 @@ describe("HTTPS latency persistence", () => {
       "local-profile": { tcp: { ...delay, kind: "tcp" } },
       "premium-country": { speed: { ...delay, kind: "speed" }, delay: { ...delay, tested_at: 5 } },
     });
-    expect(stored).not.toMatch(/55555|private-url|secret_key|vpn|automatic/);
+    expect([...storage.values()].join("")).not.toMatch(/55555|private-url|secret_key|vpn|automatic/);
     for (const id of keys.keys()) {
       expect(readLatencyCache(keys)[id].delay).toEqual({ ...failed, error: null });
     }
@@ -78,18 +80,58 @@ describe("HTTPS latency persistence", () => {
   });
 
   it("discards damaged data and still accepts a clean measurement", () => {
-    for (stored of ["malformed", "null", "{}", "x".repeat(1 << 20)]) {
+    for (const stored of ["malformed", "null", "{}", "x".repeat(1 << 20)]) {
+      storage.set(httpsKey, stored);
       expect(readLatencyCache(keys)).toEqual({});
     }
     writeLatencyCache(keys, { "local-profile": { delay } });
-    const key = JSON.parse(stored!)[0][0];
-    stored = JSON.stringify([
+    const key = JSON.parse(storage.get(httpsKey)!)[0][0];
+    storage.set(httpsKey, JSON.stringify([
       [key, "true", 50, 100, null], [key, true, -1, 200, null],
       [key, false, null, 0, "test_timeout"], [key, true, 10, 1e15, null],
-    ]);
+    ]));
     expect(readLatencyCache(keys)).toEqual({});
-    stored = JSON.stringify([[key, false, null, 101, "raw exception"]]);
+    storage.set(httpsKey, JSON.stringify([[key, false, null, 101, "raw exception"]]));
     expect(readLatencyCache(keys)["local-profile"].delay).toEqual({ ...failed, tested_at: 101, error: null });
+  });
+
+  it("restores beta.36 HTTPS tuples together with new speed samples", () => {
+    const id = "premium-country";
+    const hash = "b8f151902bc31a78"; // beta.36 fingerprint of the original account and country
+    const legacy = JSON.stringify([[hash, true, delay.latency_ms, delay.tested_at, null]]);
+    storage.set(httpsKey, legacy);
+    writeLatencyCache(keys, { [id]: { speed } });
+    const installed = new Map([["active", keys.get(id)!]]);
+    expect(storage.get(httpsKey)).toBe(legacy);
+    expect(readLatencyCache(installed)).toEqual({ active: { delay, speed } });
+    writeLatencyCache(keys, { [id]: { delay: undefined } });
+    expect(readLatencyCache(installed)).toEqual({ active: { speed } });
+    writeLatencyCache(keys, { [id]: {} });
+    expect(readLatencyCache(installed)).toEqual({});
+    removeLatencyCache();
+    expect(storage.size).toBe(0);
+  });
+
+  it("keeps test URL scopes independent and validates speeds", () => {
+    const base = { delay: "https://device@domain.test/probe", speed: "https://speed.test" };
+    const scoped = (changes = {}) => new Map([["server", { ...base, ...changes }]]);
+    writeLatencyCache(scoped(), { server: { speed, delay } });
+    for (const mbps of [-1, Infinity, NaN, null]) {
+      writeLatencyCache(scoped(), { server: { speed: { ...speed, mbps } } });
+    }
+    expect(readLatencyCache(scoped({ delay: "other" }))).toEqual({ server: { speed } });
+    expect(readLatencyCache(scoped({ speed: "other" }))).toEqual({ server: { delay } });
+    expect([...storage.values()].join("")).not.toMatch(/device|@|domain|probe|https|speed|server/);
+    storage.set("sbp.download-speed.v1", "invalid");
+    expect(readLatencyCache(scoped())).toEqual({ server: { delay } });
+  });
+
+  it("writes a sweep in one operation without touching other measurements", () => {
+    const countries = new Map(Array.from({ length: 63 }, (_, i) => [String(i), "country-" + i]));
+    const patch = Object.fromEntries([...countries.keys()].map(id => [id, { delay }]));
+    writeLatencyCache(countries, patch);
+    expect(localStorage.setItem).toHaveBeenCalledTimes(1);
+    expect(readLatencyCache(countries)).toEqual(patch);
   });
 
   it("continues without persistence when storage is denied or full", () => {

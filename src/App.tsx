@@ -257,7 +257,7 @@ function AppWindow() {
       if (page === "settings") setPage("services");
     }
   }, [compact, layout.automatic, page, windows, settingsTab, query, checked, subscriptionOptions]);
-  const testGroupRef = useRef<{ start: (ids: string[]) => void; stop: () => void } | null>(null);
+  const testGroupRef = useRef<{ start: (ids: string[], kind: TestKind) => void; stop: () => void } | null>(null);
   const [groupProgress, setGroupProgress] = useState<{ ids: string[]; done: number; total: number } | null>(null);
   const [deleteTargets, setDeleteTargets] = useState<Set<string>>(new Set());
   const [modal, setModal] = useState<"import" | "delete" | "premium" | null>(null);
@@ -1290,10 +1290,11 @@ function AppWindow() {
                       ) : <ConnectionRows
                         sections={sections}
                         groupCheck={{
+                          allSections,
                           running: !!groupProgress,
                           key: progressSection,
                           percent: groupProgress?.total ? Math.floor(groupProgress.done * 100 / groupProgress.total) : 0,
-                          start: key => testGroupRef.current?.start(groupIds.get(key) ?? []),
+                          start: (key, kind) => testGroupRef.current?.start(groupIds.get(key) ?? [], kind),
                           stop: () => testGroupRef.current?.stop(),
                           connecting,
                         }}

@@ -18,6 +18,7 @@ import {
 import { customProfiles } from "./ConfigurationMenu";
 import {
   call,
+  defaultNetwork,
   isAndroid,
   newDraft,
   protocols,
@@ -49,11 +50,37 @@ export function toolbarTargets(visible: Profile[], checked: Set<string>) {
 }
 const actionIcons: Record<string, LucideIcon> = {
   select: CircleCheck, edit: Pencil, clone: Copy, remove: Trash2,
-  tcp: Network, speed: Gauge, delay: Timer, group: FolderInput, share: ScanQrCode,
+  delay: Timer, group: FolderInput, share: ScanQrCode,
 };
+
+function tcpServer(profile: Profile) {
+  return !!profile.server && profile.port > 0 && profile.engine !== "bypass" && profile.engine !== "awg" &&
+    !profile.protocol.startsWith("bypass-") &&
+    !["chain", "policy", "custom", "amneziawg", "wireguard", "hysteria2", "tuic"].includes(profile.protocol);
+}
+
+// Keep the same methods and labels in the group menu and the row actions.
+export function CheckOptions({ profiles, run, disabled, shortcuts = false }: {
+  profiles: Profile[];
+  run: (kind: TestKind) => void;
+  disabled: boolean;
+  shortcuts?: boolean;
+}) {
+  return <>
+    {!shortcuts && <button type="button" role="menuitem" disabled={disabled} onClick={() => run("delay")}>
+      <Timer size={14} aria-hidden="true" />HTTPS через профиль
+    </button>}
+    <button type="button" role="menuitem" disabled={disabled} onClick={() => run("speed")}>
+      <Gauge size={14} aria-hidden="true" />Скорость загрузки{shortcuts && <kbd>Ctrl T</kbd>}
+    </button>
+    {profiles.some(tcpServer) && <button type="button" role="menuitem" disabled={disabled} onClick={() => run("tcp")}>
+      <Network size={14} aria-hidden="true" />Проверить TCP{shortcuts && <kbd>Ctrl O</kbd>}
+    </button>}
+  </>;
+}
 type Props = {
   library: Library;
-  testGroupRef?: React.MutableRefObject<{ start: (ids: string[]) => void; stop: () => void } | null>;
+  testGroupRef?: React.MutableRefObject<{ start: (ids: string[], kind: TestKind) => void; stop: () => void } | null>;
   onGroupProgress?: (progress: { ids: string[]; done: number; total: number } | null) => void;
   premium?: PremiumActions;
   labels: Map<string, string>;
@@ -108,7 +135,7 @@ export function httpsTargets(
 export function ProfileActions(p: Props) {
   const checks = useProfileChecks(p);
   const { progress } = checks;
-  const [dialog, setDialog] = useState<"group" | "share" | "countries" | null>(null),
+  const [dialog, setDialog] = useState<"group" | "share" | "countries" | "speed" | null>(null),
     [group, setGroup] = useState(""),
     [target, setTarget] = useState<string[]>([]),
     [shared, setShared] = useState<{ text: string; svg: string | null } | null>(
@@ -147,15 +174,16 @@ export function ProfileActions(p: Props) {
     if (p.busy || p.connecting || checks.manual || !ids.length) return;
     close();
     setNotice("");
-    if (kind !== "delay") {
-      ids = ids.filter(id => !pendingLocation(id) && !p.premium?.locations.has(id));
-      if (!ids.length) {
-        setNotice("Для Amnezia Premium доступна проверка HTTPS.");
+    if (kind === "tcp") {
+      const selected = new Set(ids);
+      if (!p.library.profiles.some(profile => selected.has(profile.id) && tcpServer(profile))) {
+        setNotice("Для этих профилей проверка TCP недоступна.");
         return;
       }
-    } else if (ids.some(pendingLocation)) {
+    }
+    if (kind === "speed" || (kind === "delay" && ids.some(pendingLocation))) {
       setTarget(ids);
-      setDialog("countries");
+      setDialog(kind === "speed" ? "speed" : "countries");
       return;
     }
     void checks.start(ids, kind);
@@ -164,7 +192,7 @@ export function ProfileActions(p: Props) {
     const ref = p.testGroupRef;
     if (!ref) return;
     ref.current = {
-      start: ids => { if (!dialog && p.enabled) tests(ids, "delay"); },
+      start: (ids, kind) => { if (!dialog && p.enabled) tests(ids, kind); },
       stop: checks.stop,
     };
     return () => { ref.current = null; };
@@ -320,7 +348,8 @@ export function ProfileActions(p: Props) {
         // Never fall back to the connection picker for destructive shortcuts.
         if (p.context && name === "remove" && !isSelection) return;
         if (p.context?.sectionKey && name !== "speed" && name !== "tcp") return;
-        const targets = p.context ? ids : name === "remove" ? [...p.checked] : selectedIds();
+        const targets = p.context ? (name === "speed" && section?.key === premiumSection ? premiumIds : ids)
+          : name === "remove" ? [...p.checked] : selectedIds();
         if ((name === "edit" || name === "share") && targets.length !== 1) return;
         if (!e.repeat) action(name, targets);
       }
@@ -407,6 +436,17 @@ export function ProfileActions(p: Props) {
     : isList ? "В списке" : "Выбрано");
   const toolbar = p.context?.origin === "toolbar";
   const premiumIds = p.premium ? [...p.premium.locations.keys()] : [];
+  const checkIds = section?.key === premiumSection ? premiumIds : ids;
+  const requested = new Set(checkIds);
+  const checkProfiles = checkIds.length ? p.library.profiles.filter(profile => requested.has(profile.id)) : [];
+  const choices = <CheckOptions profiles={checkProfiles} shortcuts
+    run={kind => tests(checkIds, kind)} disabled={disabled || p.connecting} />;
+  const extraChecks = checkIds.length > 0 && (checkProfiles.some(tcpServer) ? (
+    <details>
+      <ServerDisclosure><Gauge size={14} />Другие проверки</ServerDisclosure>
+      <div>{choices}</div>
+    </details>
+  ) : choices);
   const allCountries = premiumIds.length > 0 && (
     <button role="menuitem" disabled={disabled || p.connecting}
       onClick={() => tests(premiumIds, "delay")}>
@@ -414,8 +454,11 @@ export function ProfileActions(p: Props) {
     </button>
   );
   const testingCountries = target.filter(id => p.premium?.locations.has(id));
-  const blocked = p.premium?.active && target.some(pendingLocation);
+  const pending = target.some(pendingLocation);
+  const blocked = p.premium?.active && pending;
+  const speedLimit = p.library.settings.advanced?.network?.speed_test_mib ?? defaultNetwork.speed_test_mib;
   const dialogTitle = dialog === "countries" ? "Проверка HTTPS Amnezia Premium"
+    : dialog === "speed" ? "Скорость загрузки"
     : dialog === "group" ? "Перенести в группу" : "Поделиться профилем";
   const allProfiles = toolbar && ids.length === p.library.profiles.length;
   const checkAll = toolbar && p.library.profiles.length > 0 && (
@@ -507,6 +550,7 @@ export function ProfileActions(p: Props) {
                 </button>
               )}
               {section && allCountries}
+              {extraChecks}
               <hr />
               {mixed ? (
                 <button role="menuitem" onClick={() => selectProfiles([])}>
@@ -648,13 +692,7 @@ export function ProfileActions(p: Props) {
               {checkAll}
               {toolbar && allCountries}
               {!allProfiles && item("Реальная задержка", "delay", "Ctrl R")}
-              <details>
-                <ServerDisclosure><Gauge size={14} />Другие проверки</ServerDisclosure>
-                <div>
-                  {item("Проверить TCP", "tcp", "Ctrl O")}
-                  {item("Скорость загрузки", "speed", "Ctrl T")}
-                </div>
-              </details>
+              {extraChecks}
               {p.context.origin === "toolbar" && <>
                 <details>
                   <ServerDisclosure><ArrowUpDown size={14} />Сортировать по результату</ServerDisclosure>
@@ -723,10 +761,21 @@ export function ProfileActions(p: Props) {
                 <X size={18} />
               </button>
             </div>
-            {dialog === "countries" ? (
+            {dialog === "countries" || dialog === "speed" ? (
               <>
                 {blocked ? (
                   <p>Сейчас можно проверить только подключённую страну. Чтобы проверить другие страны, сначала отключите Amnezia Premium.</p>
+                ) : dialog === "speed" ? (
+                  <div className="speed-check-summary">
+                    <p>{target.length > 1
+                      ? `SBP по очереди загрузит до ${speedLimit} МиБ через каждый выбранный профиль.`
+                      : `SBP загрузит до ${speedLimit} МиБ через выбранный профиль, чтобы измерить скорость.`}</p>
+                    {target.length > 1 && <div>
+                      <span>{profileCount(target.length)}</span>
+                      <strong>До {(target.length * speedLimit).toLocaleString("ru")} МиБ всего</strong>
+                    </div>}
+                    {pending && <p>Для проверки стран Amnezia Premium может потребоваться одно место в подписке.</p>}
+                  </div>
                 ) : (
                   <p>{testingCountries.length === 1
                     ? "SBP проверит доступ в интернет через сервер «" + p.premium?.locations.get(testingCountries[0])?.name + "»."
@@ -735,13 +784,15 @@ export function ProfileActions(p: Props) {
                 <div className="modal-actions">
                   <button className="button" onClick={() => setDialog(null)}>{blocked ? "Понятно" : "Отмена"}</button>
                   {!blocked && <button className="button primary"
-                    disabled={disabled || p.connecting || !testingCountries.length ||
+                    disabled={disabled || p.connecting || !target.length || (dialog === "countries" && !testingCountries.length) ||
                       target.some(id => pendingLocation(id) && !p.premium?.locations.has(id))}
                     onClick={() => {
                       setDialog(null);
-                      void checks.start(target, "delay");
+                      void checks.start(target, dialog === "speed" ? "speed" : "delay");
                     }}>
-                    <Timer size={14} />Проверить{target.length > 1 ? " (" + target.length + ")" : ""}
+                    {dialog === "speed"
+                      ? <><Gauge size={14} />Начать замер</>
+                      : <><Timer size={14} />Проверить{target.length > 1 ? " (" + target.length + ")" : ""}</>}
                   </button>}
                 </div>
               </>

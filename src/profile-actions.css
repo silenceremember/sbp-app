@@ -60,3 +60,84 @@
   color: var(--muted);
   font-size: var(--ui-font-size);
 }
+
+/* A single compact target for the default action, with a separate menu. */
+.app .group-actions .group-check-controls {
+  display: inline-flex;
+  align-items: center;
+  border-radius: var(--ui-item-radius);
+}
+.app .group-actions .group-check-controls:has(.group-check-toggle):is(:hover, :focus-within) {
+  background: var(--subtle-border);
+}
+.app .profiles-page .subscription-band .group-actions .group-check-controls .group-check-toggle {
+  width: 18px;
+  min-width: 18px;
+  padding: 0;
+  border-radius: var(--ui-item-radius);
+}
+.app.android .profiles-page .subscription-band .group-actions .group-check-controls .group-check-toggle {
+  width: var(--ui-control-height);
+}
+.app.android.compact-desktop .profiles-page .subscription-band .group-actions .group-check-controls .group-check-toggle {
+  width: 20px;
+}
+.app .group-actions .group-check-toggle[aria-expanded=true] {
+  color: var(--accent-ink);
+  background: var(--hover);
+}
+.app .group-actions .group-check-toggle[aria-expanded=true] .server-chevron > svg {
+  transform: rotate(-90deg);
+}
+.app .profiles-page .profile-context.group-check-menu:not(:popover-open) {
+  display: none;
+}
+.app .profiles-page .profile-context.group-check-menu:popover-open {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  padding: var(--ui-gap-small);
+  border-radius: var(--ui-radius);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.app .profiles-page .group-check-menu button {
+  flex: none;
+  border-radius: var(--ui-item-radius);
+}
+@media (max-width: 344px) {
+  /* Keep the tag, name and both counters on the same line at 320px. */
+  .app.android.compact-desktop .profiles-page .subscription-band {
+    gap: var(--ui-gap-tiny);
+  }
+  .app.android.compact-desktop .profiles-page .subscription-band .group-details {
+    gap: var(--ui-gap-small);
+  }
+  .app.android.compact-desktop .profiles-page .subscription-band .group-drag-handle {
+    width: 20px;
+    padding-inline: 0;
+  }
+  .app.android.compact-desktop .profiles-page .subscription-band .tree-toggle {
+    padding-inline: 0;
+  }
+  .app.android.compact-desktop .profiles-page .subscription-band .section-kind {
+    padding-inline: 2px;
+  }
+}
+.app .modal .speed-check-summary {
+  display: grid;
+  gap: var(--ui-space);
+  font-size: var(--ui-font-size);
+}
+.app .modal .speed-check-summary p { margin: 0; }
+.app .modal .speed-check-summary div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--ui-gap);
+  padding: var(--ui-space);
+  background: var(--sidebar);
+  border-radius: var(--ui-radius);
+  font-variant-numeric: tabular-nums;
+}

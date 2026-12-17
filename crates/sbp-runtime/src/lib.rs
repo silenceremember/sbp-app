@@ -2,6 +2,8 @@ mod awg_identity;
 pub use awg_identity::has_awg_device;
 pub mod connections;
 pub mod diagnostics;
+#[cfg(windows)]
+mod probe_route;
 mod profile_tests;
 pub use profile_tests::TestResult;
 #[cfg(test)]
@@ -2309,7 +2311,9 @@ mod settings_tests {
         copy.id = "clone".into();
         let mut policy = test_profile();
         policy.protocol = "policy".into();
-        policy.config = json!({"resolved_members":[{"id":active.id,"config":{}}]});
+        // editor::resolve supplies complete members, including the first
+        // hop and protocol that the Windows route check must validate.
+        policy.config = json!({"resolved_members":[active]});
         let listener = bind_proxy(0).await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let endpoint = Endpoint {

@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { readLatencyCache, writeLatencyCache } from "./latencyCache";
+import { readLatencyCache, writeLatencyCache, type MeasurementKeys } from "./latencyCache";
 import { Channel } from "@tauri-apps/api/core";
-import { call, errorText, type Library, type TestKind, type TestResult, type TestResults } from "./api";
+import { formatMbps } from "./trafficSize";
+import { call, demoEnabled, errorText, type Library, type TestKind, type TestResult, type TestResults } from "./api";
 import { connectionSections, protocolLabels } from "./connections";
 import { useJournal } from "./journal";
 import { locationKey, pendingLocation, type PremiumActions } from "./premiumCatalog";
@@ -27,38 +28,59 @@ export function useProfileResults(library: Library | null, locations: PremiumAct
     // External feeds bump revision on every refresh. Their profile IDs
     // already contain a digest of the connection parameters.
     const sources = new Map(library?.subscriptions.map(s => [s.id, [s.kind === "external" ? null : s.revision, s.active]]));
-    const map = new Map(library?.profiles.filter(p => !aliases.has(p.id)).map(p => [p.id, JSON.stringify([
+    const fingerprints = (identity: unknown[]): MeasurementKeys => ({
+      delay: JSON.stringify([...identity, library?.settings.test_url]),
+      speed: JSON.stringify([...identity, library?.settings.speed_test_url]),
+    });
+    const map = new Map(library?.profiles.filter(p => !aliases.has(p.id)).map(p => [p.id, fingerprints([
       p.id, p.engine, p.protocol, p.server, p.port, p.transport, p.tls,
-      p.source, p.source && sources.get(p.source), library.settings.test_url,
+      p.source, p.source && sources.get(p.source),
     ])]));
-    for (const key of aliases.values()) map.set(key, JSON.stringify([key, cacheId, library?.settings.test_url]));
+    for (const key of aliases.values()) map.set(key, fingerprints([key, cacheId]));
     return map;
   }, [library, aliases, cacheId]);
-  const current = useRef(new Map<string, string>());
+  const current = useRef(new Map<string, MeasurementKeys>());
   useLayoutEffect(() => {
     const previous = current.current;
-    if (previous.size === keys.size && [...keys].every(([id, key]) => previous.get(id) === key)) return;
+    if (previous.size === keys.size && [...keys].every(([id, key]) => {
+      const old = previous.get(id);
+      return old?.delay === key.delay && old.speed === key.speed;
+    })) return;
     current.current = keys;
     const restored = readLatencyCache(keys);
     setResults(old => {
       const next = { ...restored };
       for (const id of Object.keys(old)) {
-        if (keys.has(id) && previous.get(id) === keys.get(id)) next[id] = old[id];
+        const from = previous.get(id), to = keys.get(id);
+        if (!from || !to) continue;
+        for (const value of Object.values(old[id])) {
+          if (!value) continue;
+          const scope = value.kind === "speed" ? "speed" : "delay";
+          if (from[scope] === to[scope]) {
+            (next[id] ??= {})[value.kind] = value;
+          }
+        }
       }
       return next;
     });
   }, [keys]);
-  const relevant = (id: string) => keys.has(id) && keys.get(id) === current.current.get(id);
+  function relevant(id: string, kind: TestKind) {
+    const from = keys.get(id), to = current.current.get(id);
+    const scope = kind === "speed" ? "speed" : "delay";
+    return from && to && from[scope] === to[scope];
+  }
   function result(id: string, value: TestResult) {
     id = aliases.get(id) ?? id;
-    if (!relevant(id)) return;
-    if (value.kind === "delay") writeLatencyCache(keys, { [id]: { delay: value } });
+    if (!relevant(id, value.kind)) return;
+    if (value.kind !== "tcp") {
+      writeLatencyCache(keys, { [id]: { [value.kind]: value } });
+    }
     setResults(old => ({ ...old, [id]: { ...old[id], [value.kind]: value } }));
   }
   function clearResult(id: string, kind: TestKind) {
     id = aliases.get(id) ?? id;
-    if (!relevant(id)) return;
-    if (kind === "delay") writeLatencyCache(keys, { [id]: {} });
+    if (!relevant(id, kind)) return;
+    if (kind !== "tcp") writeLatencyCache(keys, { [id]: { [kind]: undefined } });
     setResults(old => {
       if (!old[id]?.[kind]) return old;
       const kept = { ...old[id] };
@@ -96,12 +118,13 @@ function testLabels(library: Library) {
   return result;
 }
 
-const skipReasons = new Set(["profile_test_in_use", "profile_not_found", "subscription_expired"]);
+const unmeasured = new Set(["profile_test_in_use", "test_route_unverified"]);
+const skipReasons = new Set([...unmeasured, "profile_not_found", "subscription_expired"]);
 const interrupted = new Set(["test_cancelled", "profile_test_busy", "settings_loading", "state_unavailable"]);
 type CountryEvent = { code: string; result?: TestResult };
 
-// Keep a single native probe in flight. Skipping one unavailable profile
-// must not strand all the other servers in a subscription.
+// Windows schedules independent HTTPS checks in the native runtime.
+// Downloads and Premium country switches remain sequential.
 export async function runProfileTests(
   p: Context,
   ids: string[],
@@ -112,10 +135,11 @@ export async function runProfileTests(
   background = false,
 ) {
   const countries = new Map<string, { id: string; name: string }>();
-  const ordinary = ids.filter(id => {
+  if (background && kind !== "delay") return;
+  const ordinary = [...new Set(ids)].filter(id => {
     const country = p.premium?.locations.get(id);
     if (!country) return !pendingLocation(id);
-    if (!background && kind === "delay") {
+    if (!background && kind !== "tcp") {
       const label = /^[\p{L}\d _()-]{1,60}$/u.test(country.name) ? country.name : country.code;
       countries.set(country.code, { id, name: "Amnezia Premium (" + label + ")" });
     }
@@ -125,6 +149,7 @@ export async function runProfileTests(
   if (!total) return;
   const labels = testLabels(p.library);
   const test = { tcp: "TCP", speed: "Скорость", delay: "HTTPS" }[kind];
+  const operation = background ? "Автопроверка HTTPS" : kind === "speed" ? "Проверка скорости" : "Проверка " + test;
   let success = 0, skipped = 0, failed = 0;
   function record(id: string, name: string, result: TestResult) {
     if (!result.ok) {
@@ -139,37 +164,75 @@ export async function runProfileTests(
       append([test, name, reason].join("  "), skip ? "warn" : "error");
       if (skip) {
         skipped++;
-        // A busy profile has not been measured. Keep its last known result.
-        if (code !== "profile_test_in_use") p.clearResult?.(id, kind);
+        // A busy profile or an unverified route tells us nothing about the server.
+        if (!unmeasured.has(code)) p.clearResult?.(id, kind);
         return true;
       }
       failed++;
     } else {
       success++;
-      if (!background && kind === "delay") {
-        append([test, name, result.latency_ms == null ? "Успешно" : result.latency_ms + " мс"].join("  "), "info");
+      if (!background && (kind === "delay" || kind === "speed")) {
+        const value = kind === "speed" && result.mbps != null ? formatMbps(result.mbps)
+          : result.latency_ms == null ? "Успешно" : result.latency_ms + " мс";
+        append([test, name, value].join("  "), "info");
       }
     }
     p.result(id, background ? { ...result, automatic: true } : result);
     return true;
   }
-  for (const [i, id] of ordinary.entries()) {
+  const windows = !demoEnabled && typeof navigator !== "undefined" && /Windows/i.test(navigator.userAgent);
+  if (kind === "delay" && windows && ordinary.length > 1) {
     if (cancelled.current) return;
-    const name = labels.get(id) ?? "Профиль";
-    progress({ done: i, total, name });
-    let result: TestResult;
+    const remaining = new Set(ordinary);
+    let stopped = false;
+    const events = new Channel<{ id: string; result: TestResult }>(({ id, result }) => {
+      if (stopped || cancelled.current || result?.kind !== kind || !remaining.delete(id)) return;
+      stopped = !record(id, labels.get(id) ?? "Профиль", result);
+      if (!stopped && remaining.size) progress({ done: ordinary.length - remaining.size, total, name: operation });
+    });
+    progress({ done: 0, total, name: operation });
     try {
-      result = await call<TestResult>("test_profile", background ? { id, kind, background } : { id, kind });
+      await call<void>("test_https_batch", { profiles: ordinary, background, events });
     } catch (error) {
       const code = error instanceof Error ? error.message : String(error);
-      // Never retain an arbitrary exception from a native engine in the UI.
-      const known = skipReasons.has(code) || interrupted.has(code) || errorText(code) !== code;
-      result = {
-        kind, ok: false, error: known ? code : null, tested_at: Math.floor(Date.now() / 1000),
-        latency_ms: null, mbps: null, bytes: 0,
-      };
+      if (cancelled.current) stopped = true;
+      else if (interrupted.has(code)) {
+        if (!background && !stopped) append(errorText(code), "warn");
+        stopped = true;
+      } else {
+        const message = errorText(code);
+        append(message === code ? "Не удалось выполнить проверку HTTPS." : message, "error");
+        stopped = true;
+      }
+    } finally {
+      events.onmessage = () => {};
     }
-    if (cancelled.current || !record(id, name, result)) return;
+    if (cancelled.current || stopped || remaining.size) {
+      if (!background && (cancelled.current || !stopped)) {
+        const reason = cancelled.current ? " остановлена" : " прервана";
+        append(operation + reason + ", завершено " + (ordinary.length - remaining.size) + " из " + total, "warn");
+      }
+      return;
+    }
+  } else {
+    for (const [i, id] of ordinary.entries()) {
+      if (cancelled.current) return;
+      const name = labels.get(id) ?? "Профиль";
+      progress({ done: i, total, name });
+      let result: TestResult;
+      try {
+        result = await call<TestResult>("test_profile", background ? { id, kind, background } : { id, kind });
+      } catch (error) {
+        const code = error instanceof Error ? error.message : String(error);
+        // Never retain an arbitrary exception from a native engine in the UI.
+        const known = skipReasons.has(code) || interrupted.has(code) || errorText(code) !== code;
+        result = {
+          kind, ok: false, error: known ? code : null, tested_at: Math.floor(Date.now() / 1000),
+          latency_ms: null, mbps: null, bytes: 0,
+        };
+      }
+      if (cancelled.current || !record(id, name, result)) return;
+    }
   }
   if (countries.size && p.premium && !cancelled.current) {
     const codes = [...countries.keys()];
@@ -186,7 +249,7 @@ export async function runProfileTests(
       stopped = !record(item.id, item.name, result);
     });
     try {
-      await call<void>("premium_test_countries", { codes, events });
+      await call<void>("premium_test_countries", { codes, kind, events });
     } catch (error) {
       const code = error instanceof Error ? error.message : String(error);
       if (code !== "test_cancelled" || !cancelled.current) throw error;
@@ -194,17 +257,16 @@ export async function runProfileTests(
       void p.premium.reload();
     }
     if (cancelled.current) {
-      append("Проверка HTTPS остановлена, завершено " + (total - countries.size) + " из " + total, "warn");
+      append(operation + " остановлена, завершено " + (total - countries.size) + " из " + total, "warn");
       return;
     }
     if (stopped) return;
     if (countries.size) {
-      append("Проверка HTTPS прервана, завершено " + (total - countries.size) + " из " + total, "warn");
+      append(operation + " прервана, завершено " + (total - countries.size) + " из " + total, "warn");
       return;
     }
   }
-  if (background || (kind === "delay" && total > 1)) {
-    const operation = background ? "Автопроверка HTTPS" : "Проверка HTTPS";
+  if (background || ((kind === "delay" || kind === "speed") && total > 1)) {
     const summary = [operation + " завершена", "успешно " + success + " из " + total];
     if (failed) summary.push("ошибок " + failed);
     if (skipped) summary.push("пропущено " + skipped);

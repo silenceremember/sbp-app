@@ -109,6 +109,14 @@ async fn respond(
             .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
             .await?;
         tokio::io::copy_bidirectional(&mut stream, &mut upstream).await?;
+    } else if head.starts_with(b"GET /speed HTTP/") {
+        hits.fetch_add(1, Ordering::SeqCst);
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1048576\r\nConnection: close\r\n\r\n")
+            .await?;
+        for _ in 0..64 {
+            stream.write_all(&[0x5a; 16384]).await?;
+        }
     } else if head.starts_with(b"GET /health HTTP/") {
         hits.fetch_add(1, Ordering::SeqCst);
         stream
@@ -116,6 +124,49 @@ async fn respond(
             .await?;
     }
     Ok(())
+}
+
+#[tokio::test]
+#[ignore = "Requires SBP_TEST_ENGINE_DIR with packaged engines and a direct interface"]
+async fn four_probes_use_their_own_relays_and_download_through_the_selected_one() {
+    let runtime = Runtime::new(std::env::var_os("SBP_TEST_ENGINE_DIR").unwrap().into());
+    let origin = Fixture::new(None).await;
+    let a = Fixture::new(Some(origin.addr)).await;
+    let b = Fixture::new(Some(origin.addr)).await;
+    let c = Fixture::new(Some(origin.addr)).await;
+    let d = Fixture::new(Some(origin.addr)).await;
+    let profiles = [
+        a.profile(),
+        b.sing_box_profile(),
+        c.profile(),
+        d.sing_box_profile(),
+    ];
+    let settings = Settings {
+        test_url: origin.url(),
+        speed_test_url: origin.url().replace("/health", "/speed"),
+        system_proxy: true,
+        ..Default::default()
+    };
+    let test = |n: usize| runtime.test_profile(&profiles[n], &settings, "delay");
+    let (a1, b1, c1, d1) = tokio::join!(test(0), test(1), test(2), test(3));
+    for r in [a1, b1, c1, d1] {
+        assert!(r.ok && r.latency_ms.is_some(), "{:?}", r.error);
+    }
+    assert_eq!(
+        [a.hits(), b.hits(), c.hits(), d.hits(), origin.hits()],
+        [1, 1, 1, 1, 4]
+    );
+    let speed = runtime.test_profile(&profiles[1], &settings, "speed").await;
+    assert!(
+        speed.ok && speed.mbps.is_some_and(|v| v > 0.0),
+        "{:?}",
+        speed.error
+    );
+    assert_eq!(speed.bytes, 1_048_576);
+    assert_eq!(
+        [a.hits(), b.hits(), c.hits(), d.hits(), origin.hits()],
+        [1, 3, 1, 1, 6]
+    );
 }
 
 async fn start(strategy: &str, profiles: Vec<Profile>, origin: &Fixture) -> EngineSession {

@@ -1,10 +1,15 @@
-import { beforeEach, expect, test, vi } from "vitest";
-import { call, type Library, type Profile } from "./api";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { call, errorText, type Library, type Profile } from "./api";
 import { httpsTargets, profileCount, toolbarTargets } from "./ProfileActions";
 import { runProfileTests } from "./profileChecks";
 import { locationKey, type PremiumActions } from "./premiumCatalog";
 
-vi.mock("./api", async (original) => ({ ...(await original<typeof import("./api")>()), call: vi.fn() }));
+const runtime = vi.hoisted(() => ({ demo: false }));
+vi.mock("./api", async (original) => ({
+  ...(await original<typeof import("./api")>()),
+  call: vi.fn(),
+  get demoEnabled() { return runtime.demo; },
+}));
 vi.mock("./useDialogFocus", () => ({ useDialogFocus: vi.fn() }));
 
 function profile(id: string, protocol: string, server_label = "Болгария"): Profile {
@@ -23,6 +28,10 @@ const profiles = [
 const library: Library = { profiles, subscriptions: [], selected: null, settings: {} as Library["settings"] };
 const props = { library, visible: profiles, checked: new Set(["a"]), selected: "a", context: null };
 beforeEach(() => vi.mocked(call).mockReset());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  runtime.demo = false;
+});
 
 test("the confirmation describes the exact number of profiles to delete in Russian", () => {
   expect([1, 2, 5, 11, 12, 21, 24].map(profileCount)).toEqual([
@@ -123,11 +132,11 @@ function premiumChecks(): PremiumActions {
   };
 }
 
-test("no scheduled, speed or TCP test requests a Premium device", async () => {
+test("no scheduled test or TCP check requests a Premium device", async () => {
   const premium = premiumChecks();
   for (const kind of ["tcp", "speed", "delay"] as const) {
     await runProfileTests({ library, result: vi.fn(), premium }, [...premium.locations.keys()],
-      kind, vi.fn(), { current: false }, vi.fn(), kind === "delay");
+      kind, vi.fn(), { current: false }, vi.fn(), kind !== "tcp");
   }
   expect(call).not.toHaveBeenCalled();
   expect(premium.reload).not.toHaveBeenCalled();
@@ -162,5 +171,150 @@ test("manual country checks consume a single ordered batch and ignore late resul
     expect(append.mock.calls.map(args => args[0])).toEqual([
       "HTTPS  Amnezia Premium (Германия)  87 мс", "Проверка HTTPS остановлена, завершено 1 из 2",
     ]);
+  } finally { vi.unstubAllGlobals(); }
+});
+
+function windows() {
+  vi.stubGlobal("navigator", { userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)" });
+  vi.stubGlobal("window", { __TAURI_INTERNALS__: { transformCallback: vi.fn() } });
+}
+
+type Events = { onmessage: (event: unknown) => void };
+const delay = { kind: "delay", ok: true, latency_ms: 23 };
+
+test("Windows streams distinct HTTPS results as they arrive, then checks Premium countries", async () => {
+  windows();
+  const premium = premiumChecks(), result = vi.fn(), append = vi.fn(), progress = vi.fn();
+  vi.mocked(call).mockImplementationOnce(async (command, args) => {
+    expect(command).toBe("test_https_batch");
+    expect(args?.profiles).toEqual(["b", "c"]);
+    expect(args?.background).toBe(false);
+    const events = args?.events as Events;
+    events.onmessage({ id: "c", result: delay });
+    expect(result).toHaveBeenCalledWith("c", delay);
+    expect(progress).toHaveBeenLastCalledWith({ done: 1, total: 3, name: "Проверка HTTPS" });
+    events.onmessage({ id: "c", result: delay });
+    events.onmessage({ id: "not-selected", result: delay });
+    events.onmessage({ id: "b", result: { ...delay, kind: "speed" } });
+    events.onmessage({ id: "b", result: { kind: "delay", ok: false, error: "test_timeout" } });
+  }).mockImplementationOnce(async (command, args) => {
+    expect(command).toBe("premium_test_countries");
+    expect(args?.kind).toBe("delay");
+    expect(args?.codes).toEqual(["nl"]);
+    (args?.events as Events).onmessage({ code: "nl", result: delay });
+  });
+  await runProfileTests({ library, result, premium }, ["b", "b", locationKey("nl"), "c"],
+    "delay", append, { current: false }, progress);
+  expect(result.mock.calls.map(([id]) => id)).toEqual(["c", "b", locationKey("nl")]);
+  expect(call).toHaveBeenCalledTimes(2);
+  expect(premium.reload).toHaveBeenCalledTimes(1);
+  expect(append).toHaveBeenLastCalledWith("Проверка HTTPS завершена, успешно 2 из 3, ошибок 1", "warn");
+});
+
+test("Windows marks background checks as automatic and does not clear a busy profile", async () => {
+  windows();
+  const result = vi.fn(), clearResult = vi.fn(), append = vi.fn();
+  vi.mocked(call).mockImplementationOnce(async (command, args) => {
+    expect(command).toBe("test_https_batch");
+    expect(args?.background).toBe(true);
+    const events = args?.events as Events;
+    events.onmessage({ id: "b", result: { kind: "delay", ok: false, error: "profile_test_in_use" } });
+    events.onmessage({ id: "c", result: delay });
+  });
+  await runProfileTests({ library, result, clearResult }, ["b", "c"], "delay", append, { current: false }, vi.fn(), true);
+  expect(result).toHaveBeenCalledWith("c", { ...delay, automatic: true });
+  expect(clearResult).not.toHaveBeenCalled();
+  expect(append).toHaveBeenLastCalledWith("Автопроверка HTTPS завершена, успешно 1 из 2, пропущено 1", "warn");
+});
+
+test.each(["Windows", "Android"])("%s preserves previous readings for unverified routes and continues", async platform => {
+  if (platform === "Windows") windows();
+  else vi.stubGlobal("navigator", { userAgent: "Android" });
+  const result = vi.fn(), clearResult = vi.fn(), append = vi.fn();
+  const code = "test_route_unverified";
+  if (platform === "Windows") {
+    vi.mocked(call).mockImplementationOnce(async (_command, args) => {
+      const events = args?.events as Events;
+      events.onmessage({ id: "b", result: { kind: "delay", ok: false, error: code } });
+      events.onmessage({ id: "c", result: delay });
+    });
+  } else {
+    vi.mocked(call).mockRejectedValueOnce(code).mockResolvedValueOnce(delay);
+  }
+  await runProfileTests({ library, result, clearResult }, ["b", "c"], "delay", append, { current: false }, vi.fn());
+  expect(result).toHaveBeenCalledTimes(1);
+  expect(result).toHaveBeenCalledWith("c", delay);
+  expect(clearResult).not.toHaveBeenCalled();
+  expect(errorText(code)).not.toBe(code);
+  expect(append).toHaveBeenCalledWith(expect.stringContaining(errorText(code)), "warn");
+  expect(append).toHaveBeenLastCalledWith("Проверка HTTPS завершена, успешно 1 из 2, пропущено 1", "warn");
+});
+
+test("Windows suppresses unknown back-end details on a rejected HTTPS batch", async () => {
+  windows();
+  const result = vi.fn(), append = vi.fn();
+  vi.mocked(call).mockRejectedValueOnce(new Error("https://private.example.invalid/token"));
+  await runProfileTests({ library, result }, ["a", "b"], "delay", append, { current: false }, vi.fn());
+  expect(result).not.toHaveBeenCalled();
+  expect(append).toHaveBeenCalledTimes(1);
+  expect(append).toHaveBeenCalledWith("Не удалось выполнить проверку HTTPS.", "error");
+});
+
+test("Windows ignores late events after stopping a batch and does not start Premium", async () => {
+  windows();
+  const premium = premiumChecks(), result = vi.fn(), append = vi.fn(), cancelled = { current: false };
+  vi.mocked(call).mockImplementationOnce(async (_command, args) => {
+    const events = args?.events as Events;
+    events.onmessage({ id: "c", result: delay });
+    cancelled.current = true;
+    events.onmessage({ id: "b", result: delay });
+    throw "test_cancelled";
+  });
+  await runProfileTests({ library, result, premium }, ["b", "c", "a"], "delay", append, cancelled, vi.fn());
+  expect(call).toHaveBeenCalledTimes(1);
+  expect(premium.reload).not.toHaveBeenCalled();
+  expect(result).toHaveBeenCalledTimes(1);
+  expect(append).toHaveBeenLastCalledWith("Проверка HTTPS остановлена, завершено 1 из 3", "warn");
+});
+
+test("Windows does not report an incomplete HTTPS batch as successful", async () => {
+  windows();
+  const result = vi.fn(), append = vi.fn();
+  let events: Events;
+  vi.mocked(call).mockImplementationOnce(async (_command, args) => {
+    events = args?.events as Events;
+    events.onmessage({ id: "b", result: delay });
+  });
+  await runProfileTests({ library, result }, ["b", "c"], "delay", append, { current: false }, vi.fn());
+  events!.onmessage({ id: "c", result: delay });
+  expect(result).toHaveBeenCalledTimes(1);
+  expect(append).toHaveBeenLastCalledWith("Проверка HTTPS прервана, завершено 1 из 2", "warn");
+});
+
+test.each([
+  { platform: "Windows", kind: "speed", ids: ["a", "b"] },
+  { platform: "Windows", kind: "delay", ids: ["a"] },
+  { platform: "Android", kind: "delay", ids: ["a", "b"] },
+  { platform: "Windows demo", kind: "delay", ids: ["a", "b"] },
+] as const)("$platform keeps individual $kind checks when appropriate", async ({ platform, kind, ids }) => {
+  vi.stubGlobal("navigator", { userAgent: platform });
+  runtime.demo = platform.includes("demo");
+  vi.mocked(call).mockResolvedValue({ ...delay, kind });
+  await runProfileTests({ library, result: vi.fn() }, [...ids], kind, vi.fn(), { current: false }, vi.fn());
+  expect(vi.mocked(call).mock.calls).toEqual(ids.map(id => ["test_profile", { id, kind }]));
+});
+
+test("manual speed checks reach the Premium transport without modifying HTTPS", async () => {
+  const premium = premiumChecks(), result = vi.fn(), append = vi.fn();
+  vi.stubGlobal("window", { __TAURI_INTERNALS__: { transformCallback: vi.fn() } });
+  try {
+    vi.mocked(call).mockImplementationOnce(async (command, args) => {
+      expect(command).toBe("premium_test_countries");
+      expect(args?.kind).toBe("speed");
+      const events = args?.events as { onmessage: (event: unknown) => void };
+      events.onmessage({code:"de", result:{kind:"speed", ok:true, mbps:22.3}});
+    });
+    await runProfileTests({library,result,premium},["a"],"speed",append,{current:false},vi.fn());
+    expect(result).toHaveBeenCalledWith("a",expect.objectContaining({kind:"speed",mbps:22.3}));
   } finally { vi.unstubAllGlobals(); }
 });

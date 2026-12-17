@@ -1,5 +1,6 @@
 import { ServerSelect } from "./ServerSelect";
 import { ServerChevron } from "./ServerChevron";
+import { CheckOptions } from "./ProfileActions";
 import { createPortal } from "react-dom";
 import { bindPopover, consumePopoverToggle } from "./vendor/sbp/popover.js";
 import { ScrollPane } from "./OverlayScrollbar";
@@ -10,6 +11,7 @@ import {
   useContext,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type ReactNode,
@@ -18,7 +20,7 @@ import {
 } from "react";
 import { premiumDeviceCount, type PremiumActions } from "./premiumCatalog";
 import { Activity, Square, CircleAlert, Ellipsis, GripVertical, RefreshCw, Settings2, Trash2 } from "lucide-react";
-import { call, errorText, type Library, type Profile, type Subscription, type TestResult, type TestResults } from "./api";
+import { call, errorText, type Library, type Profile, type Subscription, type TestKind, type TestResult, type TestResults } from "./api";
 import type { ConnectionSection, ServerNode } from "./connections";
 import { profileMeasurements, slowHttpsMs, subscriptionExpiry } from "./connections";
 import { SubscriptionOptions } from "./Subscriptions";
@@ -111,31 +113,107 @@ function GroupBand({ title, usage, expiry, error, actions }: {
 type GroupCheck = {
   running: boolean;
   connecting: boolean;
+  allSections?: ConnectionSection[];
   key?: string;
   percent: number;
-  start: (key: string) => void;
+  start: (key: string, kind: TestKind) => void;
   stop: () => void;
 };
 
 function CheckButton({ section, check, busy }: { section: ConnectionSection; check: GroupCheck; busy: boolean }) {
+  const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null);
+  const popup = useRef<HTMLDivElement>(null);
+  const focusLast = useRef(false);
   const running = check.key === section.key;
-  const label = section.subscription?.kind === "premium" ? "Amnezia Premium" : section.label;
+  const premium = section.subscription?.kind === "premium";
+  const label = premium ? "Amnezia Premium" : section.label;
+  const disabled = busy || check.connecting || check.running;
   const percent = Math.max(0, Math.min(100, check.percent));
+  useLayoutEffect(() => {
+    if (!anchor) return;
+    if (disabled || !popup.current) {
+      setAnchor(null);
+      return;
+    }
+    const element = popup.current;
+    let active = true;
+    const overlay = bindPopover(element, anchor, {
+      align: "end", minWidth: 186,
+      onClose: () => { if (active) setAnchor(null); },
+    });
+    overlay.open();
+    const buttons = element.querySelectorAll("button");
+    buttons[focusLast.current ? buttons.length - 1 : 0]?.focus({ preventScroll: true });
+    return () => { active = false; overlay.destroy(); };
+  }, [anchor, disabled]);
   return <>
     {running && <span className="group-percent" role="progressbar" aria-valuenow={percent}
       aria-label={`Проверка группы ${label}`}>{percent}%</span>}
-    <button type="button" className="icon-button group-check"
-      aria-label={(running ? "Остановить проверку группы " : "Проверить группу ") + label}
-      disabled={!running && (busy || check.connecting || check.running)}
-      onClick={e => { e.stopPropagation(); if (running) check.stop(); else check.start(section.key); }}>
-      {running ? <>
-        <svg className="group-check-ring" viewBox="0 0 24 24" aria-hidden="true">
-          <circle className="check-track" cx="12" cy="12" r="10" />
-          <circle cx="12" cy="12" r="10" pathLength="100" strokeDasharray="100" strokeDashoffset={100 - percent} />
-        </svg>
-        <Square size={8} fill="currentColor" aria-hidden="true" />
-      </> : <Activity aria-hidden="true" size={13} />}
-    </button>
+    <span className="group-check-controls">
+      <button type="button" className="icon-button group-check"
+        aria-label={(running ? "Остановить проверку группы " : "Проверить группу ") + label}
+        aria-description={running ? undefined : "HTTPS через профиль"}
+        disabled={!running && disabled}
+        onClick={e => {
+          e.stopPropagation();
+          if (running) check.stop();
+          else check.start(section.key, "delay");
+        }}>
+        {running ? <>
+          <svg className="group-check-ring" viewBox="0 0 24 24" aria-hidden="true">
+            <circle className="check-track" cx="12" cy="12" r="10" />
+            <circle cx="12" cy="12" r="10" pathLength="100" strokeDasharray="100" strokeDashoffset={100 - percent} />
+          </svg>
+          <Square size={8} fill="currentColor" aria-hidden="true" />
+        </> : <Activity aria-hidden="true" size={13} />}
+      </button>
+      {!running && <button type="button" className="icon-button group-check-toggle"
+        aria-label={"Варианты проверки группы " + label}
+        aria-haspopup="menu" aria-expanded={!!anchor} disabled={disabled}
+        onClick={e => {
+          e.stopPropagation();
+          focusLast.current = false;
+          setAnchor(consumePopoverToggle(e.currentTarget) || anchor ? null : e.currentTarget);
+        }}
+        onKeyDown={e => {
+          if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+          e.preventDefault();
+          e.stopPropagation();
+          focusLast.current = e.key === "ArrowUp";
+          setAnchor(e.currentTarget);
+        }}>
+        <ServerChevron />
+      </button>}
+    </span>
+    {anchor && !disabled && createPortal(
+      <div className="profile-context group-check-menu" ref={popup} role="menu" popover="auto"
+        aria-label={"Проверки группы " + label}
+        onClick={e => e.stopPropagation()} onPointerDown={e => e.stopPropagation()}
+        onContextMenu={e => { e.preventDefault(); e.stopPropagation(); }}
+        onKeyDown={e => {
+          e.stopPropagation();
+          if (e.key === "Tab") {
+            anchor.focus({ preventScroll: true });
+            setAnchor(null);
+            return;
+          }
+          if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) return;
+          e.preventDefault();
+          const items = Array.from(e.currentTarget.querySelectorAll("button"));
+          const i = items.indexOf(document.activeElement as HTMLButtonElement);
+          const index = e.key === "Home" ? 0 : e.key === "End" ? items.length - 1
+            : (i + (e.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
+          items[index]?.focus();
+        }}>
+        <CheckOptions profiles={section.servers.flatMap(s => s.profiles)}
+          disabled={disabled} run={kind => {
+            anchor.focus({ preventScroll: true });
+            setAnchor(null);
+            check.start(section.key, kind);
+          }} />
+      </div>,
+      anchor.closest(".profiles-page") ?? document.body,
+    )}
   </>;
 }
 
@@ -180,6 +258,9 @@ export function ConnectionRows({
   const [columns, setColumns] = useState(() =>
     window.matchMedia(narrowViewport).matches ? NARROW_COLUMNS : PROFILE_COLUMNS,
   );
+  const completeGroups = useMemo(() => search && groupCheck.allSections
+    ? new Map(groupCheck.allSections.map(section => [section.key, section]))
+    : null, [search, groupCheck.allSections]);
   useEffect(() => {
     const media = window.matchMedia(narrowViewport);
     const update = () => setColumns(media.matches ? NARROW_COLUMNS : PROFILE_COLUMNS);
@@ -352,7 +433,8 @@ export function ConnectionRows({
                     </span>
                   )}
                   actions={<>
-                    {count > 0 && <CheckButton section={section} check={groupCheck} busy={busy} />}
+                    {count > 0 && <CheckButton section={completeGroups?.get(section.key) ?? section}
+                      check={groupCheck} busy={busy} />}
                     {account ? (
                     <button className="icon-button" aria-label="Действия с подпиской Amnezia Premium"
                       aria-haspopup="menu" disabled={busy} onClick={e => premiumMenu(e.currentTarget)}>

@@ -109,19 +109,24 @@ const server = await createServer({
               window.cancelSweep = true;
               return;
             case "premium_test_countries": {
-              window.countrySweeps.push(args.codes);
+              const { kind, codes } = args;
+              window.countrySweeps.push({ kind, codes });
+              if (!["delay", "speed"].includes(kind)) throw "invalid_test_kind";
               window.cancelSweep = false;
-              for (const code of args.codes) {
+              for (const code of codes) {
                 args.events.onmessage({ code });
                 while (window.pauseSweep === code && !window.cancelSweep) {
                   await new Promise(resolve => setTimeout(resolve, 25));
                 }
                 if (window.cancelSweep) throw "test_cancelled";
                 const failed = code === "bg";
+                const speed = kind === "speed" && !failed;
                 args.events.onmessage({ code, result: {
-                  kind: "delay", ok: !failed, error: failed ? "test_timeout" : null,
+                  kind, ok: !failed, error: failed ? "test_timeout" : null,
                   latency_ms: failed ? null : code === "de" ? 61 : 73,
-                  bytes: 0, mbps: null, tested_at: Math.floor(Date.now() / 1000),
+                  bytes: speed ? 10 * 1024 * 1024 : 0,
+                  mbps: speed ? code === "de" ? 45.5 : 63.2 : null,
+                  tested_at: Math.floor(Date.now() / 1000),
                 } });
               }
               return;
@@ -199,6 +204,24 @@ try {
   const file = btn("Сохранить .vpn");
   const shares = async () => (await calls()).filter(c => c.startsWith("premium_share:"));
   const item = name => context.getByRole("menuitem", { name: new RegExp("^" + name + "(?: |$)") });
+  const methods = group.getByRole("button", { name: "Варианты проверки группы Amnezia Premium", exact: true });
+  const groupMenu = page.getByRole("menu", { name: "Проверки группы Amnezia Premium", exact: true });
+  const method = name => groupMenu.getByRole("menuitem", { name, exact: true });
+  const openMethods = async () => {
+    await methods.click();
+    await expect(groupMenu).toBeVisible();
+    await expect(groupMenu.getByRole("menuitem")).toHaveCount(2);
+    await expect(method("HTTPS через профиль")).toBeVisible();
+    await expect(method("Скорость загрузки")).toBeVisible();
+    await expect(method("Проверить TCP")).toHaveCount(0);
+  };
+  const runMethod = async name => {
+    await openMethods();
+    await method(name).click();
+    await expect(groupMenu).toHaveCount(0);
+  };
+  const sweeps = (kind = "delay") => page.evaluate(
+    kind => window.countrySweeps.filter(batch => batch.kind === kind).map(batch => batch.codes), kind);
   const esc = () => page.keyboard.press("Escape");
   const calls = () => page.evaluate(() => window.actions);
   const count = async name => (await calls()).filter(c => c === name).length;
@@ -415,6 +438,13 @@ try {
     await check("compact-tag-" + width, group);
   }
   await page.setViewportSize(compact);
+  await openMethods();
+  await check("compact-group-methods", groupMenu);
+  await method("Скорость загрузки").click();
+  await expect(dialog).toContainText("570 МиБ");
+  await check("compact-group-speed");
+  await btn("Отмена").click();
+  assert.deepEqual(await sweeps("speed"), [], "Cancelling a speed check must not download anything");
   await openContext(row("jp"));
   await check("compact-menu", context);
   const beforeShare = (await shares()).length;
@@ -549,9 +579,16 @@ try {
   await submit();
   const sweep = page.locator('.subscription-band [aria-label="Проверить группу Amnezia Premium"]');
   const stopSweep = page.locator('.subscription-band [aria-label="Остановить проверку группы Amnezia Premium"]');
-  const sweeps = () => page.evaluate(() => window.countrySweeps);
   await expect(page.locator('[aria-label="Диагностика подключения"]:visible')).toHaveCount(0);
   assert.deepEqual(await sweeps(), []);
+  await openMethods();
+  await check("group-methods", groupMenu);
+  await esc();
+  await expect(groupMenu).toHaveCount(0);
+  await expect(methods).toBeFocused();
+  await expect(dialog).toHaveCount(0);
+  assert.deepEqual(await sweeps("speed"), []);
+  assert.equal(await count(addAWG), 0);
   await choose(row("de"), "Проверить HTTPS");
   await expect(dialog).toContainText("одно место");
   await check("country-confirm");
@@ -571,6 +608,9 @@ try {
   await esc();
   await search.fill("Нидерланды");
   await choose(group, "Проверить все страны");
+  await expect(btn("Проверить (57)")).toBeEnabled();
+  await btn("Отмена").click();
+  await runMethod("HTTPS через профиль");
   await btn("Проверить (57)").click();
   await expect.poll(async () => (await sweeps()).length).toBe(3);
   assert.equal((await sweeps())[2].length, 57);
@@ -578,6 +618,36 @@ try {
   await search.fill("");
   await expect(row("bg")).toContainText("Ошибка");
   await expect(row("jp")).toContainText("73 мс");
+  await runMethod("Скорость загрузки");
+  await expect(dialog).toContainText("до 10 МиБ");
+  await expect(dialog).toContainText("57 профилей");
+  await expect(dialog).toContainText("570 МиБ");
+  await expect(dialog).toContainText("одно место");
+  await check("group-speed-confirm");
+  assert.deepEqual(await sweeps("speed"), []);
+  await btn("Начать замер").click();
+  await expect(row("de")).toContainText("45,5 Mbps");
+  await expect(row("nl")).toContainText("63,2 Mbps");
+  await expect(row("de")).toContainText("61 мс");
+  assert.deepEqual(await sweeps("speed"), [(await sweeps())[2]]);
+  assert.equal((await sweeps()).length, 3);
+  await check("group-method-results", group);
+  await search.fill("Германия");
+  await page.setViewportSize({ width: 320, height: compact.height });
+  await expect(page.locator(".app.compact-desktop")).toBeVisible();
+  if (!await search.isVisible()) await page.locator(".profile-strip").click();
+  await expect(row("de").locator('[data-test-kind="delay"]')).toContainText("61 мс");
+  await expect(row("de").locator('[data-test-kind="speed"]')).toContainText("45,5 Mbps");
+  await expect.poll(() => group.locator(".tree-toggle strong").evaluate(
+    el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+  await check("compact-group-method-results-320", row("de"));
+  await page.setViewportSize(desktop);
+  await expect(page.locator(".app.compact-desktop")).toHaveCount(0);
+  await search.fill("");
+  await runMethod("HTTPS через профиль");
+  await expect(btn("Проверить (57)")).toBeEnabled();
+  await btn("Отмена").click();
+  assert.equal((await sweeps()).length, 3);
   await page.evaluate(() => window.pauseSweep = "fi");
   await sweep.click();
   await btn("Проверить (57)").click();
@@ -605,6 +675,7 @@ try {
   await expect(caption).toContainText("Нидерланды");
   await waitForPoll();
   await expect(caption).toContainText("Нидерланды");
+  await expect(installed).toHaveClass(/connected/);
   await check("connected", installed);
   await orb.click();
   await expect(orb).toHaveAccessibleName("Подключить");
@@ -624,6 +695,20 @@ try {
     await expect(caption).toContainText(name);
     await expect(orb).toHaveAccessibleName("Отключить");
   };
+  await connectedTo("Нидерланды");
+  await runMethod("Скорость загрузки");
+  await expect(dialog).toContainText("сначала отключите Amnezia Premium");
+  await expect(btn("Начать замер")).toHaveCount(0);
+  await btn("Понятно").click();
+  assert.equal((await sweeps("speed")).length, 1);
+  await connectedTo("Нидерланды");
+  await openContext(installed);
+  await item("Скорость загрузки").click();
+  await expect(dialog).toContainText("до 10 МиБ");
+  await expect(dialog).not.toContainText("одно место");
+  await btn("Начать замер").click();
+  await expect.poll(async () => (await sweeps("speed")).length).toBe(2);
+  assert.deepEqual((await sweeps("speed"))[1], ["nl"]);
   await connectedTo("Нидерланды");
   await choose(row("de"), "Проверить HTTPS");
   await expect(dialog).toContainText("сначала отключите Amnezia Premium");
@@ -665,18 +750,24 @@ try {
   await page.reload();
   await expect(row("de")).toContainText("61 мс");
   await expect(row("nl")).toContainText("73 мс");
+  await expect(row("de")).toContainText("45,5 Mbps");
+  await expect(row("nl")).toContainText("63,2 Mbps");
   await expect(row("bg")).toContainText("Ошибка");
   assert.deepEqual(await sweeps(), [], "Restoring results must not issue another probe");
+  assert.deepEqual(await sweeps("speed"), []);
   await check("country-results-reloaded", group);
   await page.evaluate(() => sessionStorage.setItem("qa-account", "qa-account-b"));
   await page.reload();
   await expect(row("de")).toContainText("Германия");
   await expect(row("de")).not.toContainText("61 мс");
   await expect(row("nl")).not.toContainText("73 мс");
+  await expect(row("de")).not.toContainText("45,5 Mbps");
+  await expect(row("nl")).not.toContainText("63,2 Mbps");
   await expect(row("bg")).not.toContainText("Ошибка");
   assert.deepEqual(await sweeps(), []);
+  assert.deepEqual(await sweeps("speed"), []);
   assert.deepEqual(errors, []);
-  console.log("Premium library, sharing, QR, devices, switching, country probes and cached results passed at 1180 and 360 px");
+  console.log("Premium library, sharing, QR, devices, switching, HTTPS, download checks and cached results passed at 1180, 360 and 320 px");
 } finally {
   await browser?.close();
   await server.close();

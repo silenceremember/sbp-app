@@ -1,8 +1,16 @@
 import { errorText, type TestResults } from "./api";
 
-const storageKey = "sbp.https-latency.v1";
+// Keep the beta.36 HTTPS key and tuple format independent of download speeds.
+const storageKeys = {
+  delay: "sbp.https-latency.v1",
+  speed: "sbp.download-speed.v1",
+};
+type Kind = keyof typeof storageKeys;
+const kinds = Object.keys(storageKeys) as Kind[];
+export type MeasurementKeys = Record<Kind, string>;
+type Fingerprints = ReadonlyMap<string, string | MeasurementKeys>;
 const maxEntries = 4096;
-type Sample = [key: string, ok: boolean, ms: number | null, seconds: number, error: string | null];
+type Sample = [key: string, ok: boolean, ms: number | null, seconds: number, error: string | null, mbps?: number | null, bytes?: number];
 
 // Two independent 32-bit hashes index a non-authoritative display cache.
 // Neither the profile ID nor the raw fingerprint belongs in WebView storage.
@@ -15,82 +23,104 @@ function indexOf(fingerprint: string) {
   return (a >>> 0).toString(16).padStart(8, "0") + (b >>> 0).toString(16).padStart(8, "0");
 }
 
-function sample(value: unknown): Sample | null {
-  if (!Array.isArray(value) || value.length !== 5) return null;
-  const [key, ok, ms, seconds, error] = value;
+function sample(kind: Kind, value: unknown): Sample | null {
+  if (!Array.isArray(value) || value.length !== (kind === "speed" ? 7 : 5)) return null;
+  const [key, ok, ms, seconds, error, mbps, bytes] = value;
   if (typeof key !== "string" || !/^[0-9a-f]{16}$/.test(key) || typeof ok !== "boolean" ||
       !Number.isSafeInteger(seconds) || seconds <= 0 || seconds > 253402300799 ||
       (ms !== null && (!Number.isSafeInteger(ms) || ms < 0 || ms > 86_400_000))) return null;
   const known = !ok && typeof error === "string" && /^[a-z][a-z0-9_]{0,62}$/.test(error) && errorText(error) !== error;
-  return [key, ok, ok ? ms : null, seconds, known ? error : null];
+  const row: Sample = [key, ok, ok ? ms : null, seconds, known ? error : null];
+  if (kind === "speed") {
+    if ((ok && (!Number.isFinite(mbps) || mbps < 0)) || !Number.isSafeInteger(bytes) || bytes < 0) return null;
+    row.push(ok ? mbps : null, bytes);
+  }
+  return row;
 }
 
-function load() {
+function load(kind: Kind) {
   const rows = new Map<string, Sample>();
-  const raw = localStorage.getItem(storageKey);
-  if (!raw || raw.length > 128 * maxEntries) return rows;
+  const raw = localStorage.getItem(storageKeys[kind]);
+  if (!raw || raw.length > 160 * maxEntries) return rows;
   let parsed: unknown;
   try { parsed = JSON.parse(raw); } catch { return rows; }
   if (!Array.isArray(parsed) || parsed.length > maxEntries) return rows;
   for (const value of parsed) {
-    const row = sample(value);
+    const row = sample(kind, value);
     if (row && row[3] >= (rows.get(row[0])?.[3] ?? 0)) rows.set(row[0], row);
   }
   return rows;
 }
 
-export function readLatencyCache(keys: Map<string, string>): TestResults {
+function cacheKey(keys: Fingerprints, id: string, kind: Kind) {
+  const value = keys.get(id);
+  const fingerprint = typeof value === "string" ? value : value?.[kind];
+  return fingerprint && indexOf(fingerprint);
+}
+
+export function readLatencyCache(keys: Fingerprints): TestResults {
   const results: TestResults = Object.create(null);
   if (!keys.size) return results;
-  try {
-    const rows = load();
-    if (rows.size) for (const [id, fingerprint] of keys) {
-      const row = fingerprint && rows.get(indexOf(fingerprint));
-      if (!row) continue;
-      const [, ok, latency_ms, tested_at, error] = row;
-      results[id] = { delay: { kind: "delay", ok, latency_ms, tested_at, error, bytes: 0, mbps: null } };
-    }
-  } catch { /* Storage can be disabled. Keep in-memory measurements usable. */ }
+  for (const kind of kinds) {
+    try {
+      const rows = load(kind);
+      if (!rows.size) continue;
+      for (const id of keys.keys()) {
+        const key = cacheKey(keys, id, kind);
+        const row = key && rows.get(key);
+        if (!row) continue;
+        const [, ok, latency_ms, tested_at, error, mbps = null, bytes = 0] = row;
+        (results[id] ??= {})[kind] = { kind, ok, latency_ms, tested_at, error, bytes, mbps };
+      }
+    } catch { /* Storage can be disabled. Keep in-memory measurements usable. */ }
+  }
   return results;
 }
 
-export function writeLatencyCache(keys: Map<string, string>, results: TestResults): void {
+function merge(kind: Kind, keys: Fingerprints, results: TestResults) {
+  let rows: Map<string, Sample> | undefined;
+  let changed = false;
+  for (const id of Object.keys(results)) {
+    const patch = results[id];
+    // An empty patch clears all checks. A named undefined clears just one.
+    if (!Object.hasOwn(patch, kind) && Object.keys(patch).length) continue;
+    const key = cacheKey(keys, id, kind);
+    if (!key) continue;
+    const result = patch[kind];
+    if (result === undefined) {
+      rows ??= load(kind);
+      if (rows.delete(key)) changed = true;
+      continue;
+    }
+    if (result.kind !== kind) continue;
+    const data: Sample = [key, result.ok, result.latency_ms, result.tested_at, result.error];
+    if (kind === "speed") data.push(result.mbps, result.bytes);
+    const next = sample(kind, data);
+    if (!next) continue;
+    rows ??= load(kind);
+    const prior = rows.get(key);
+    if (prior && (prior[3] > next[3] || prior.every((v, i) => v === next[i]))) continue;
+    rows.set(key, next);
+    changed = true;
+  }
+  if (!rows || !changed) return;
+  const entries = Array.from(rows.values());
+  if (entries.length > maxEntries) {
+    entries.sort((a, b) => a[3] - b[3]);
+    entries.splice(0, entries.length - maxEntries);
+  }
+  localStorage.setItem(storageKeys[kind], JSON.stringify(entries));
+}
+
+export function writeLatencyCache(keys: Fingerprints, results: TestResults): void {
   if (!keys.size) return;
-  try {
-    // Merge only the supplied updates. The Premium catalogue may arrive later.
-    // An explicit empty result clears a skipped profile's old measurement.
-    const rows = load();
-    let changed = false;
-    for (const id of Object.keys(results)) {
-      const fingerprint = keys.get(id);
-      if (!fingerprint) continue;
-      const key = indexOf(fingerprint);
-      const result = results[id];
-      const delay = result.delay;
-      if (!delay) {
-        if (!result.speed && !result.tcp && rows.delete(key)) changed = true;
-        continue;
-      }
-      if (delay.kind !== "delay") continue;
-      const next = sample([key, delay.ok, delay.latency_ms, delay.tested_at, delay.error]);
-      if (!next) continue;
-      const prior = rows.get(key);
-      if (prior && (prior[3] > next[3] || prior.every((v, i) => v === next[i]))) continue;
-      rows.set(key, next);
-      changed = true;
-    }
-    if (!changed) return;
-    const entries = Array.from(rows.values());
-    // A batch may have several readings in the same second. Keep newer
-    // insertions in that case, even if the cache was already at capacity.
-    if (entries.length > maxEntries) {
-      entries.sort((a, b) => a[3] - b[3]);
-      entries.splice(0, entries.length - maxEntries);
-    }
-    localStorage.setItem(storageKey, JSON.stringify(entries));
-  } catch { /* Quota errors must not interrupt a batch of checks. */ }
+  for (const kind of kinds) {
+    try { merge(kind, keys, results); } catch { /* A quota error must not interrupt a batch. */ }
+  }
 }
 
 export function removeLatencyCache(): void {
-  try { localStorage.removeItem(storageKey); } catch { /* Storage is optional. */ }
+  for (const key of Object.values(storageKeys)) {
+    try { localStorage.removeItem(key); } catch { /* Storage is optional. */ }
+  }
 }

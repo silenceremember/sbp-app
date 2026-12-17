@@ -28,6 +28,13 @@ impl Runtime {
             error: None,
             tested_at: sbp_core::subscription::now(),
         };
+        #[cfg(windows)]
+        let check_route = matches!(kind, "delay" | "speed");
+        #[cfg(windows)]
+        if check_route && let Err(error) = probe_route::check(profile) {
+            result.error = Some(error.into());
+            return result;
+        }
         let attempt = async {
             if kind == "tcp" {
                 if profile.port == 0
@@ -76,6 +83,8 @@ impl Runtime {
                 #[cfg(not(windows))]
                 let bootstrap = None;
                 drop(session);
+                // Measure the selected transport's private SOCKS listener. A second
+                // router would apply unrelated rules and waste a process per test.
                 let (endpoint, _engine) = if let Some(endpoint) = active {
                     let probe = check_connection(&endpoint, &settings.test_url, false)
                         .await
@@ -90,11 +99,24 @@ impl Runtime {
                     isolated.advanced.routing_mode = "global".into();
                     isolated.advanced.rules.clear();
                     isolated.advanced.dns_mode = "engine".into();
+                    isolated.advanced.xray_template.clear();
+                    isolated.advanced.singbox_template.clear();
                     let root = self.root.read().await.clone();
                     let context = EngineContext { root, bootstrap };
-                    let mut engine =
-                        start_routed(&context, profile, &isolated, &Default::default()).await?;
-                    result.latency_ms = Some(match wait_healthy(&mut engine, &settings.test_url).await {
+                    let mut engine = start_composed(&context, profile, &isolated, None, 0).await?;
+                    let ready = wait_healthy(&mut engine, &settings.test_url);
+                    // Do not wait out the full connection budget for unresponsive
+                    // leaf transports. Rooms and composed profiles can need longer.
+                    let health = if profile.engine == Engine::Bypass
+                        || matches!(profile.protocol.as_str(), "chain" | "policy" | "custom")
+                    {
+                        ready.await
+                    } else {
+                        tokio::time::timeout(Duration::from_secs(12), ready)
+                            .await
+                            .unwrap_or(Err("connection_probe_failed"))
+                    };
+                    result.latency_ms = Some(match health {
                         Ok(ms) => ms,
                         Err(error) => {
                             let metrics = engine.metrics.read().await;
@@ -165,6 +187,14 @@ impl Runtime {
             Ok(Ok(())) => result.ok = true,
             Ok(Err(e)) => result.error = Some(e.into()),
             Err(_) => result.error = Some("test_timeout".into()),
+        }
+        #[cfg(windows)]
+        if check_route && let Err(error) = probe_route::check(profile) {
+            // A VPN or network change during the download invalidates its timing.
+            result.ok = false;
+            result.latency_ms = None;
+            result.mbps = None;
+            result.error = Some(error.into());
         }
         result
     }

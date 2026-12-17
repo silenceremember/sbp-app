@@ -646,6 +646,8 @@ pub fn run() {
             premium::discard_premium_profile,
             profile_actions::profile_action,
             profile_actions::profile_cleanup_candidates,
+            #[cfg(windows)]
+            profile_actions::test_https_batch,
             profile_actions::test_profile,
             profile_actions::cancel_profile_tests,
             profile_actions::share_profile,

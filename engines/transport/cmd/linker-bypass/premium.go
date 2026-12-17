@@ -31,7 +31,7 @@ const (
 	premiumBase        = "http://gw.amnezia.org:80/"
 	premiumService     = "amnezia-premium"
 	premiumTimeout     = 6 * time.Second
-	premiumMaxInput    = 32 << 10
+	premiumMaxInput    = 128 << 10
 	premiumMaxResponse = 1 << 20
 )
 
@@ -41,9 +41,10 @@ const (
 const premiumAdapterVersion = "5.1.1.10"
 
 type premiumReply struct {
-	Data       json.RawMessage `json:"data,omitempty"`
-	PrivateKey string          `json:"private_key,omitempty"`
-	Error      string          `json:"error,omitempty"`
+	GatewayState string          `json:"gateway_state,omitempty"`
+	Data         json.RawMessage `json:"data,omitempty"`
+	PrivateKey   string          `json:"private_key,omitempty"`
+	Error        string          `json:"error,omitempty"`
 }
 
 // One request per helper process. Credentials and generated device material
@@ -97,7 +98,7 @@ func premiumPublicKey(data []byte) bool {
 type premiumInput struct {
 	Action, Version, Installation, GatewayKey string
 	APIKey, UserCountry, Location, Target     string
-	SubscriptionStatus                        string
+	SubscriptionStatus, GatewayState          string
 	LocalProxyPort                            uint16
 }
 
@@ -134,7 +135,7 @@ func readPremiumInput(in io.Reader) (premiumInput, bool) {
 		"action": &req.Action, "api_key": &req.APIKey, "installation_uuid": &req.Installation,
 		"user_country_code": &req.UserCountry, "server_country_code": &req.Location,
 		"target_uuid": &req.Target, "version": &req.Version, "gateway_key": &req.GatewayKey,
-		"subscription_status": &req.SubscriptionStatus,
+		"subscription_status": &req.SubscriptionStatus, "gateway_state": &req.GatewayState,
 	}
 	for name, value := range premiumObject(raw) {
 		if name == "local_proxy_port" {
@@ -149,7 +150,7 @@ func readPremiumInput(in io.Reader) (premiumInput, bool) {
 		}
 		clear(value)
 	}
-	if !premiumUUID(req.Installation) || !premiumVersion.MatchString(req.Version) ||
+	if len(req.GatewayState) > base64.StdEncoding.EncodedLen(premiumStateLimit) || !premiumUUID(req.Installation) || !premiumVersion.MatchString(req.Version) ||
 		(req.Action != "account" && req.SubscriptionStatus != "") ||
 		(req.Action != "revoke" && req.Target != "") {
 		return req, false
@@ -194,6 +195,35 @@ func premiumRequest(in io.Reader, transport http.RoundTripper) premiumReply {
 	if !premiumPublicKey(key) {
 		return premiumReply{Error: "premium_gateway_key"}
 	}
+	// An explicitly configured proxy is the user's route. Never fall back
+	// outside that proxy. Without one, use the provider's own SDK discovery.
+	base := premiumBase
+	var state string
+	if transport == nil {
+		if req.LocalProxyPort != 0 {
+			transport = premiumTransport(req.LocalProxyPort)
+		} else {
+			transport = premiumInternetTransport()
+			route, failure := discoverPremium(req, transport, premiumPrimaryStores, premiumFallbackStores)
+			if failure != "" {
+				return premiumReply{Error: failure}
+			}
+			base, state = route.Base, route.State
+			if req.Action == "catalog" {
+				summary, _ := json.Marshal(map[string]int{"services_count": route.Count})
+				return premiumReply{Data: summary, GatewayState: state}
+			}
+		}
+	}
+	reply := postPremium(req, transport, base)
+	if reply.Error == "" {
+		reply.GatewayState = state
+	}
+	return reply
+}
+
+func postPremium(req premiumInput, transport http.RoundTripper, base string) premiumReply {
+	key := []byte(req.GatewayKey)
 	payload := map[string]any{
 		"cli_name": "SBP App", "app_version": req.Version, "os_version": runtime.GOOS, "app_language": "ru",
 		"installation_uuid": req.Installation,
@@ -252,31 +282,17 @@ func premiumRequest(in io.Reader, transport http.RoundTripper) premiumReply {
 	defer clear(body)
 	ctx, cancel := context.WithTimeout(context.Background(), premiumTimeout)
 	defer cancel()
-	if transport == nil {
-		transport = premiumTransport(req.LocalProxyPort)
-	}
-	direct := &premiumDirect{url: premiumBase + endpoint, transport: transport, version: req.Version}
+	direct := &premiumDirect{url: base + endpoint, transport: transport, version: req.Version}
 	client := gateway.New(gateway.Config{
-		GatewayEndpoint: premiumBase, PublicKeyPEM: key,
+		GatewayEndpoint: base, PublicKeyPEM: key,
 		RequestTimeout: premiumTimeout, HTTPClient: direct,
-		// No S3 endpoints, imported state, or proxy lists.
+		// Exactly one authenticated POST to the selected API route.
 	})
 	res, err := client.Post(ctx, endpoint, body, gateway.PostOptions{
 		ServiceType: premiumService, UserCountryCode: req.UserCountry,
 	})
 	if err != nil {
-		var ge *gateway.Error
-		errors.As(err, &ge)
-		switch {
-		case errors.Is(err, context.DeadlineExceeded), ge != nil && ge.Code == gateway.TimeoutError:
-			return premiumReply{Error: "premium_timeout"}
-		case ge != nil && ge.Code == gateway.ConfigError:
-			return premiumReply{Error: "premium_gateway_key"}
-		case direct.invalid, ge != nil && ge.Code == gateway.DecryptError:
-			return premiumReply{Error: "premium_response"}
-		default:
-			return premiumReply{Error: "premium_network"}
-		}
+		return premiumReply{Error: premiumTransportError(err, direct.invalid)}
 	}
 	if failure := premiumFailure(req.Action, direct.status, res.Body); failure != "" {
 		// The provider treats a previously revoked record as success. Only
@@ -290,20 +306,11 @@ func premiumRequest(in io.Reader, transport http.RoundTripper) premiumReply {
 	}
 	if req.Action == "catalog" {
 		// A diagnostic reports only the number of services, never their details.
-		var catalog struct {
-			Services []struct {
-				Type string `json:"service_type"`
-			} `json:"services"`
-		}
-		if direct.status != http.StatusOK || json.Unmarshal(res.Body, &catalog) != nil || len(catalog.Services) == 0 {
+		count := catalogCount(res.Body)
+		if direct.status != http.StatusOK || count == 0 {
 			return premiumReply{Error: "premium_response"}
 		}
-		for _, service := range catalog.Services {
-			if strings.TrimSpace(service.Type) == "" {
-				return premiumReply{Error: "premium_response"}
-			}
-		}
-		summary, _ := json.Marshal(map[string]int{"services_count": len(catalog.Services)})
+		summary, _ := json.Marshal(map[string]int{"services_count": count})
 		return premiumReply{Data: summary}
 	}
 	reply := premiumReply{Data: res.Body}
@@ -329,6 +336,9 @@ func (d *premiumDirect) Do(r *http.Request) (*http.Response, error) {
 		return nil, errors.New("unexpected gateway request")
 	}
 	d.sent = true
+	return d.roundTrip(r)
+}
+func (d *premiumDirect) roundTrip(r *http.Request) (*http.Response, error) {
 	r.Header.Set("User-Agent", "SBP App/"+d.version)
 	res, err := d.transport.RoundTrip(r)
 	if err != nil {
