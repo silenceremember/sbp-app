@@ -172,8 +172,8 @@ fn premium_endpoint(value: &str) -> bool {
         })
 }
 
-// inline_awg already restricts keys, validates the binary key material and
-// rejects external references. Match the transport's INI grammar before saving.
+// Match the transport's INI grammar. inline_awg validates the final field
+// allowlist, binary key material and absence of external references.
 fn premium_field(key: &str, value: &str) -> bool {
     if value.chars().any(|c| c.is_control() && c != '\t') {
         return false;
@@ -186,15 +186,14 @@ fn premium_field(key: &str, value: &str) -> bool {
         "mtu" => value
             .parse::<u16>()
             .is_ok_and(|m| (576..=9000).contains(&m)),
-        "listenport" | "persistentkeepalive" | "s1" | "s2" | "s3" | "s4" => {
-            value.parse::<u16>().is_ok()
-        }
+        "listenport" | "s1" | "s2" | "s3" | "s4" => value.parse::<u16>().is_ok(),
         "jc" | "jmin" | "jmax" => value.parse::<u32>().is_ok(),
         "randomtrailers" | "disablecookies" => matches!(
             value.to_ascii_lowercase().as_str(),
             "true" | "false" | "t" | "f" | "1" | "0" | "on" | "off" | "yes" | "no"
         ),
         "i1" | "i2" | "i3" | "i4" | "i5" => value.starts_with('<') && value.ends_with('>'),
+        // AWG 3.1 also represents PersistentKeepalive as a UintRange.
         _ => {
             let (lo, hi) = value.split_once('-').unwrap_or((value, value));
             !hi.starts_with('+')
@@ -209,23 +208,22 @@ pub fn premium_device_config(text: &str) -> Result<Profile, &'static str> {
     if text.len() > 64 * 1024 {
         return Err(INVALID_PREMIUM);
     }
-    let clean = text
+    let mut lines = text
         .trim_start()
         .trim_start_matches('\u{feff}')
         .split(['\r', '\n'])
         .map(|line| line.split(['#', ';']).next().unwrap_or_default().trim())
-        .filter(|line| !line.is_empty())
-        .collect::<Vec<_>>()
-        .join("\n");
-    let mut lines = clean.lines();
-    if lines.next() != Some("[Interface]") || !inline_awg(&clean) {
+        .filter(|line| !line.is_empty());
+    if lines.next() != Some("[Interface]") {
         return Err(INVALID_PREMIUM);
     }
+    let mut clean = String::from("[Interface]");
     let mut peer = false;
     let mut seen = std::collections::HashSet::new();
     for line in lines {
         if line == "[Peer]" && !peer {
             peer = true;
+            clean.push_str("\n[Peer]");
             continue;
         }
         let (key, value) = line.split_once('=').ok_or(INVALID_PREMIUM)?;
@@ -235,12 +233,20 @@ pub fn premium_device_config(text: &str) -> Result<Profile, &'static str> {
             "publickey" | "presharedkey" | "endpoint" | "allowedips" | "persistentkeepalive"
         );
         let repeatable = matches!(key.as_str(), "address" | "dns" | "allowedips");
+        // Empty optional packet slots mean absent. The Go engine rejects
+        // empty assignments, so omit them after checking section and uniqueness.
+        let empty_slot =
+            value.trim().is_empty() && matches!(key.as_str(), "i2" | "i3" | "i4" | "i5");
         if peer != peer_key
             || (peer && key != "publickey" && !seen.contains("publickey"))
-            || !premium_field(&key, value.trim())
+            || (!empty_slot && !premium_field(&key, value.trim()))
             || (!seen.insert(key) && !repeatable)
         {
             return Err(INVALID_PREMIUM);
+        }
+        if !empty_slot {
+            clean.push('\n');
+            clean.push_str(line);
         }
     }
     let required = [
@@ -250,7 +256,7 @@ pub fn premium_device_config(text: &str) -> Result<Profile, &'static str> {
         "allowedips",
         "endpoint",
     ];
-    if !required.iter().all(|key| seen.contains(*key)) {
+    if !required.iter().all(|key| seen.contains(*key)) || !inline_awg(&clean) {
         return Err(INVALID_PREMIUM);
     }
     let mut entries = profiles::import(&clean).map_err(|_| INVALID_PREMIUM)?;
@@ -469,6 +475,44 @@ mod tests {
             premium_device_config(&(full + "x")).err(),
             Some(INVALID_PREMIUM)
         );
+    }
+
+    #[test]
+    fn premium_awg_keepalive_accepts_both_fixed_and_ranged_values() {
+        let ini = premium_ini();
+        for value in ["0", "25", "25-35", "20-20"] {
+            let text = format!("{ini}\nPersistentKeepalive = {value}");
+            let profile = premium_device_config(&text).unwrap();
+            assert_eq!(profile.original, text);
+            assert_eq!(profile.config["config"], text);
+        }
+        for value in ["", "-1", "25-", "35-25", "1-2-3", "1-+2", "0-4294967296"] {
+            let text = format!("{ini}\nPersistentKeepalive = {value}");
+            assert_eq!(premium_device_config(&text).err(), Some(INVALID_PREMIUM));
+        }
+    }
+
+    #[test]
+    fn premium_awg_omits_only_empty_optional_interface_slots() {
+        let ini = premium_ini();
+        let text = ini.replace(
+            "[Peer]",
+            "I1 = <r 2>\ni2 = \nI3=; unused\nI4 = <r 4>\nI5 = # unused\n[Peer]",
+        );
+        let profile = premium_device_config(&text).unwrap();
+        let expected = ini.replace("[Peer]", "I1 = <r 2>\nI4 = <r 4>\n[Peer]");
+        assert_eq!(profile.original, expected);
+        assert_eq!(profile.config["config"], expected);
+        for invalid in [
+            format!("{ini}\nI2 ="),
+            ini.replace("[Peer]", "I2 =\nI2 = <r 4>\n[Peer]"),
+            ini.replace("[Peer]", "I1 =\n[Peer]"),
+            ini.replace("[Peer]", "I2 = invalid\n[Peer]"),
+            ini.replace("[Peer]", "I6 =\n[Peer]"),
+            ini.replace("[Peer]", "PostUp =\n[Peer]"),
+        ] {
+            assert_eq!(premium_device_config(&invalid).err(), Some(INVALID_PREMIUM));
+        }
     }
 
     #[test]

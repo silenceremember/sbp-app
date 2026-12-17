@@ -195,7 +195,7 @@ func TestPremiumActions(t *testing.T) {
 			transport := roundTripFunc(func(r *http.Request) (*http.Response, error) {
 				calls++
 				if r.URL.String() != "http://gw.amnezia.org:80/"+test.endpoint || r.Method != http.MethodPost ||
-					r.Header.Get("Authorization") != "" || r.UserAgent() != "SBP App" || strings.Contains(testJSON(t, r.Header), testAccess) {
+					r.Header.Get("Authorization") != "" || r.UserAgent() != "SBP App/"+testVersion || strings.Contains(testJSON(t, r.Header), testAccess) {
 					t.Fatal("unexpected method, endpoint or headers")
 				}
 				if deadline, ok := r.Context().Deadline(); !ok || time.Until(deadline) > premiumTimeout {
@@ -232,6 +232,7 @@ func TestPremiumActions(t *testing.T) {
 				expected["public_key"] = base64.StdEncoding.EncodeToString(device.PublicKey().Bytes())
 				expected["server_country_code"] = "NL-2"
 				expected["service_protocol"] = "awg"
+				expected["app_version"] = "5.1.1.10"
 				expected["is_connect_event"] = true
 			case "revoke":
 				expected["installation_uuid"] = testTarget

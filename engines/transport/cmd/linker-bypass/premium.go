@@ -35,6 +35,11 @@ const (
 	premiumMaxResponse = 1 << 20
 )
 
+// The Premium adapter implements the Amnezia 5.1.1.10 gateway payload and
+// AWG template schema. Keep this compatibility version separate from the
+// SBP client version. The caller is always identified as SBP App.
+const premiumAdapterVersion = "5.1.1.10"
+
 type premiumReply struct {
 	Data       json.RawMessage `json:"data,omitempty"`
 	PrivateKey string          `json:"private_key,omitempty"`
@@ -211,6 +216,7 @@ func premiumRequest(in io.Reader, transport http.RoundTripper) premiumReply {
 		payload["subscription_status"] = req.SubscriptionStatus
 	case "config":
 		endpoint = "v1/config"
+		payload["app_version"] = premiumAdapterVersion
 		payload["is_connect_event"] = true
 		if _, err := rand.Read(private[:]); err != nil {
 			return premiumReply{Error: "premium_rejected"}
@@ -249,7 +255,7 @@ func premiumRequest(in io.Reader, transport http.RoundTripper) premiumReply {
 	if transport == nil {
 		transport = premiumTransport(req.LocalProxyPort)
 	}
-	direct := &premiumDirect{url: premiumBase + endpoint, transport: transport}
+	direct := &premiumDirect{url: premiumBase + endpoint, transport: transport, version: req.Version}
 	client := gateway.New(gateway.Config{
 		GatewayEndpoint: premiumBase, PublicKeyPEM: key,
 		RequestTimeout: premiumTimeout, HTTPClient: direct,
@@ -310,6 +316,7 @@ func premiumRequest(in io.Reader, transport http.RoundTripper) premiumReply {
 // Use RoundTrip directly so redirects can never replay the encrypted POST.
 // Bound the ciphertext before the SDK reads or decrypts it.
 type premiumDirect struct {
+	version       string
 	url           string
 	transport     http.RoundTripper
 	sent, invalid bool
@@ -322,7 +329,7 @@ func (d *premiumDirect) Do(r *http.Request) (*http.Response, error) {
 		return nil, errors.New("unexpected gateway request")
 	}
 	d.sent = true
-	r.Header.Set("User-Agent", "SBP App")
+	r.Header.Set("User-Agent", "SBP App/"+d.version)
 	res, err := d.transport.RoundTrip(r)
 	if err != nil {
 		return nil, err

@@ -5,11 +5,21 @@ export const premiumSection = "amnezia:premium";
 export const premiumLabel = "Amnezia Premium";
 const prefix = premiumSection + ":";
 export const pendingLocation = (id: string) => id.startsWith(prefix);
+export const locationKey = (code: string) => prefix + code;
+
+// A catalogue can come from the key even when the account endpoint is offline.
+// In that case the empty array carries no information about occupied slots.
+export function premiumDeviceCount(status: PremiumStatus): number | undefined {
+  if (!status.native || status.issue) return undefined;
+  if (status.active == null && !status.devices.length) return undefined;
+  return Math.max(status.active ?? 0, status.devices.length);
+}
 
 export type PremiumActions = {
   status: PremiumStatus;
   locations: ReadonlyMap<string, PremiumCountry>;
   refresh: () => void;
+  reload: () => Promise<void>;
   open: (action: PremiumAction) => void;
   connect: (id: string) => void;
   active: boolean;
@@ -47,7 +57,7 @@ export function premiumCatalog(library: Library | null, status: PremiumStatus | 
   }
   const profiles: Profile[] = countries.map(country => {
     const real = country.code === status.country ? managed : undefined;
-    const id = real?.id ?? prefix + country.code;
+    const id = real?.id ?? locationKey(country.code);
     const name = countryLabel(country);
     const label = names.get(name)! > 1 ? name + " (" + country.code.toUpperCase() + ")" : name;
     locations.set(id, { ...country, name: label });

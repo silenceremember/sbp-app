@@ -2,6 +2,7 @@ import { beforeEach, expect, test, vi } from "vitest";
 import { call, type Library, type Profile } from "./api";
 import { httpsTargets, profileCount, toolbarTargets } from "./ProfileActions";
 import { runProfileTests } from "./profileChecks";
+import { locationKey, type PremiumActions } from "./premiumCatalog";
 
 vi.mock("./api", async (original) => ({ ...(await original<typeof import("./api")>()), call: vi.fn() }));
 vi.mock("./useDialogFocus", () => ({ useDialogFocus: vi.fn() }));
@@ -53,7 +54,9 @@ test("HTTPS logs every result, including duplicates, and skips busy profiles", a
     .mockRejectedValueOnce(new Error("profile_test_in_use"))
     .mockResolvedValueOnce({ ok: true, latency_ms: 37 })
     .mockResolvedValueOnce({ ok: false, error: "test_timeout" });
-  await runProfileTests({ library, result }, httpsTargets(props), "delay", append, { current: false }, vi.fn());
+  const clearResult = vi.fn();
+  await runProfileTests({ library, result, clearResult }, httpsTargets(props), "delay", append, { current: false }, vi.fn());
+  expect(clearResult).not.toHaveBeenCalled();
   expect(append.mock.calls.map(([text, level]) => [text, level])).toEqual([
     [expect.stringContaining("HTTPS  Болгария (XHTTP)"), "warn"],
     ["HTTPS  Болгария (XHTTP 2)  37 мс", "info"],
@@ -107,4 +110,57 @@ test("stop discards an in-flight reply and prevents the next request", async () 
   expect(call).toHaveBeenCalledTimes(1);
   expect(result).not.toHaveBeenCalled();
   expect(append).not.toHaveBeenCalled();
+});
+
+function premiumChecks(): PremiumActions {
+  const countries = [{ code: "de", name: "Германия", protocols: ["awg"] },
+    { code: "nl", name: "Нидерланды", protocols: ["awg"] }];
+  return {
+    status: { saved: true, native: true, countries, profile_id: "a", country: "de", devices: [] },
+    locations: new Map([["a", countries[0]], [locationKey("nl"), countries[1]]]),
+    active: false, refresh: vi.fn(), reload: vi.fn().mockResolvedValue(null),
+    connect: vi.fn(), open: vi.fn(),
+  };
+}
+
+test("no scheduled, speed or TCP test requests a Premium device", async () => {
+  const premium = premiumChecks();
+  for (const kind of ["tcp", "speed", "delay"] as const) {
+    await runProfileTests({ library, result: vi.fn(), premium }, [...premium.locations.keys()],
+      kind, vi.fn(), { current: false }, vi.fn(), kind === "delay");
+  }
+  expect(call).not.toHaveBeenCalled();
+  expect(premium.reload).not.toHaveBeenCalled();
+});
+
+test("manual country checks consume a single ordered batch and ignore late results after cancellation", async () => {
+  const premium = premiumChecks();
+  const cancelled = { current: false }, result = vi.fn(), append = vi.fn(), progress = vi.fn();
+  vi.stubGlobal("window", { __TAURI_INTERNALS__: { transformCallback: vi.fn() } });
+  try {
+    vi.mocked(call).mockImplementationOnce(async (command, args) => {
+      expect(command).toBe("premium_test_countries");
+      expect(args?.codes).toEqual(["de", "nl"]);
+      const events = args?.events as { onmessage: (event: unknown) => void };
+      const delay = { kind: "delay", ok: true, latency_ms: 87 };
+      events.onmessage({ code: "de" });
+      events.onmessage({ code: "de", result: delay });
+      events.onmessage({ code: "de", result: delay });
+      events.onmessage({ code: "other", result: delay });
+      events.onmessage({ code: "nl" });
+      cancelled.current = true;
+      events.onmessage({ code: "nl", result: delay });
+      throw "test_cancelled";
+    });
+    await runProfileTests({ library, result, premium }, ["a", "a", locationKey("nl")],
+      "delay", append, cancelled, progress);
+    expect(call).toHaveBeenCalledTimes(1);
+    expect(premium.reload).toHaveBeenCalledTimes(1);
+    expect(result).toHaveBeenCalledTimes(1);
+    expect(result).toHaveBeenCalledWith("a", expect.objectContaining({ latency_ms: 87 }));
+    expect(progress).toHaveBeenLastCalledWith({ done: 1, total: 2, name: "Amnezia Premium (Нидерланды)" });
+    expect(append.mock.calls.map(args => args[0])).toEqual([
+      "HTTPS  Amnezia Premium (Германия)  87 мс", "Проверка HTTPS остановлена, завершено 1 из 2",
+    ]);
+  } finally { vi.unstubAllGlobals(); }
 });

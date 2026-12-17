@@ -1,10 +1,14 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { readLatencyCache, writeLatencyCache } from "./latencyCache";
+import { Channel } from "@tauri-apps/api/core";
 import { call, errorText, type Library, type TestKind, type TestResult, type TestResults } from "./api";
 import { connectionSections, protocolLabels } from "./connections";
 import { useJournal } from "./journal";
+import { locationKey, pendingLocation, type PremiumActions } from "./premiumCatalog";
 
 type Context = {
   library: Library;
+  premium?: PremiumActions;
   result: (id: string, value: TestResult) => void;
   clearResult?: (id: string, kind: TestKind) => void;
 };
@@ -13,41 +17,65 @@ type Append = ReturnType<typeof useJournal>["append"];
 
 // A subscription refresh can reuse the same id for a different endpoint.
 // Neither cached results nor a late reply should follow the id across revisions.
-export function useProfileResults(library: Library | null) {
+export function useProfileResults(library: Library | null, locations: PremiumActions["locations"], cacheId?: string) {
   const [results, setResults] = useState<TestResults>({});
+  // The installed profile keeps one ID across Premium countries. Store its
+  // result with the country that was actually measured, even during a switch.
+  const aliases = useMemo(() => new Map(Array.from(locations,
+    ([id, country]) => [id, locationKey(country.code)])), [locations]);
   const keys = useMemo(() => {
-    const sources = new Map(library?.subscriptions.map(s => [s.id, [s.revision, s.active]]));
-    return new Map(library?.profiles.map(p => [p.id, JSON.stringify([
-      p.engine, p.protocol, p.server, p.port, p.transport, p.tls,
+    // External feeds bump revision on every refresh. Their profile IDs
+    // already contain a digest of the connection parameters.
+    const sources = new Map(library?.subscriptions.map(s => [s.id, [s.kind === "external" ? null : s.revision, s.active]]));
+    const map = new Map(library?.profiles.filter(p => !aliases.has(p.id)).map(p => [p.id, JSON.stringify([
+      p.id, p.engine, p.protocol, p.server, p.port, p.transport, p.tls,
       p.source, p.source && sources.get(p.source), library.settings.test_url,
     ])]));
-  }, [library]);
-  const current = useRef(keys);
+    for (const key of aliases.values()) map.set(key, JSON.stringify([key, cacheId, library?.settings.test_url]));
+    return map;
+  }, [library, aliases, cacheId]);
+  const current = useRef(new Map<string, string>());
   useLayoutEffect(() => {
     const previous = current.current;
+    if (previous.size === keys.size && [...keys].every(([id, key]) => previous.get(id) === key)) return;
     current.current = keys;
-    if (previous === keys) return;
+    const restored = readLatencyCache(keys);
     setResults(old => {
-      const stale = Object.keys(old).filter(id => !keys.has(id) || keys.get(id) !== previous.get(id));
-      if (!stale.length) return old;
-      const next = { ...old };
-      for (const id of stale) delete next[id];
+      const next = { ...restored };
+      for (const id of Object.keys(old)) {
+        if (keys.has(id) && previous.get(id) === keys.get(id)) next[id] = old[id];
+      }
       return next;
     });
   }, [keys]);
   const relevant = (id: string) => keys.has(id) && keys.get(id) === current.current.get(id);
   function result(id: string, value: TestResult) {
-    if (relevant(id)) setResults(old => ({ ...old, [id]: { ...old[id], [value.kind]: value } }));
+    id = aliases.get(id) ?? id;
+    if (!relevant(id)) return;
+    if (value.kind === "delay") writeLatencyCache(keys, { [id]: { delay: value } });
+    setResults(old => ({ ...old, [id]: { ...old[id], [value.kind]: value } }));
   }
   function clearResult(id: string, kind: TestKind) {
-    if (relevant(id)) setResults(old => {
+    id = aliases.get(id) ?? id;
+    if (!relevant(id)) return;
+    if (kind === "delay") writeLatencyCache(keys, { [id]: {} });
+    setResults(old => {
       if (!old[id]?.[kind]) return old;
       const kept = { ...old[id] };
       delete kept[kind];
       return { ...old, [id]: kept };
     });
   }
-  return { results, result, clearResult };
+  const displayed = useMemo(() => {
+    const view = { ...results };
+    for (const [id, key] of aliases) {
+      if (id === key) continue;
+      delete view[key];
+      if (results[key]) view[id] = results[key];
+    }
+    return view;
+  }, [aliases, results]);
+  return { results: displayed, result, clearResult };
 }
 
 function testLabels(library: Library) {
@@ -70,6 +98,7 @@ function testLabels(library: Library) {
 
 const skipReasons = new Set(["profile_test_in_use", "profile_not_found", "subscription_expired"]);
 const interrupted = new Set(["test_cancelled", "profile_test_busy", "settings_loading", "state_unavailable"]);
+type CountryEvent = { code: string; result?: TestResult };
 
 // Keep a single native probe in flight. Skipping one unavailable profile
 // must not strand all the other servers in a subscription.
@@ -82,13 +111,52 @@ export async function runProfileTests(
   progress: (value: Progress) => void,
   background = false,
 ) {
+  const countries = new Map<string, { id: string; name: string }>();
+  const ordinary = ids.filter(id => {
+    const country = p.premium?.locations.get(id);
+    if (!country) return !pendingLocation(id);
+    if (!background && kind === "delay") {
+      const label = /^[\p{L}\d _()-]{1,60}$/u.test(country.name) ? country.name : country.code;
+      countries.set(country.code, { id, name: "Amnezia Premium (" + label + ")" });
+    }
+    return false;
+  });
+  const total = ordinary.length + countries.size;
+  if (!total) return;
   const labels = testLabels(p.library);
   const test = { tcp: "TCP", speed: "Скорость", delay: "HTTPS" }[kind];
   let success = 0, skipped = 0, failed = 0;
-  for (const [i, id] of ids.entries()) {
+  function record(id: string, name: string, result: TestResult) {
+    if (!result.ok) {
+      const code = result.error ?? "";
+      if (interrupted.has(code)) {
+        if (!background) append(errorText(code), "warn");
+        return false;
+      }
+      const skip = skipReasons.has(code);
+      const message = code === "profile_test_in_use" ? "Профиль занят, проверка пропущена" : errorText(code);
+      const reason = message !== code ? message : skip ? "Профиль используется" : "Проверка не удалась";
+      append([test, name, reason].join("  "), skip ? "warn" : "error");
+      if (skip) {
+        skipped++;
+        // A busy profile has not been measured. Keep its last known result.
+        if (code !== "profile_test_in_use") p.clearResult?.(id, kind);
+        return true;
+      }
+      failed++;
+    } else {
+      success++;
+      if (!background && kind === "delay") {
+        append([test, name, result.latency_ms == null ? "Успешно" : result.latency_ms + " мс"].join("  "), "info");
+      }
+    }
+    p.result(id, background ? { ...result, automatic: true } : result);
+    return true;
+  }
+  for (const [i, id] of ordinary.entries()) {
     if (cancelled.current) return;
     const name = labels.get(id) ?? "Профиль";
-    progress({ done: i, total: ids.length, name });
+    progress({ done: i, total, name });
     let result: TestResult;
     try {
       result = await call<TestResult>("test_profile", background ? { id, kind, background } : { id, kind });
@@ -101,34 +169,43 @@ export async function runProfileTests(
         latency_ms: null, mbps: null, bytes: 0,
       };
     }
-    if (cancelled.current) return;
-    if (!result.ok) {
-      const code = result.error ?? "";
-      if (interrupted.has(code)) {
-        if (!background) append(errorText(code), "warn");
+    if (cancelled.current || !record(id, name, result)) return;
+  }
+  if (countries.size && p.premium && !cancelled.current) {
+    const codes = [...countries.keys()];
+    let stopped = false;
+    progress({ done: ordinary.length, total, name: countries.get(codes[0])!.name });
+    const events = new Channel<CountryEvent>(({ code, result }) => {
+      const item = countries.get(code);
+      if (!item || stopped || cancelled.current) return;
+      if (!result) {
+        progress({ done: total - countries.size, total, name: item.name });
         return;
       }
-      const skip = skipReasons.has(code);
-      const message = code === "profile_test_in_use" ? "Профиль занят, проверка пропущена" : errorText(code);
-      const reason = message !== code ? message : skip ? "Профиль используется" : "Проверка не удалась";
-      append([test, name, reason].join("  "), skip ? "warn" : "error");
-      if (skip) {
-        skipped++;
-        p.clearResult?.(id, kind);
-        continue;
-      }
-      failed++;
-    } else {
-      success++;
-      if (!background && kind === "delay") {
-        append([test, name, result.latency_ms == null ? "Успешно" : result.latency_ms + " мс"].join("  "), "info");
-      }
+      countries.delete(code);
+      stopped = !record(item.id, item.name, result);
+    });
+    try {
+      await call<void>("premium_test_countries", { codes, events });
+    } catch (error) {
+      const code = error instanceof Error ? error.message : String(error);
+      if (code !== "test_cancelled" || !cancelled.current) throw error;
+    } finally {
+      void p.premium.reload();
     }
-    p.result(id, background ? { ...result, automatic: true } : result);
+    if (cancelled.current) {
+      append("Проверка HTTPS остановлена, завершено " + (total - countries.size) + " из " + total, "warn");
+      return;
+    }
+    if (stopped) return;
+    if (countries.size) {
+      append("Проверка HTTPS прервана, завершено " + (total - countries.size) + " из " + total, "warn");
+      return;
+    }
   }
-  if (background || (kind === "delay" && ids.length > 1)) {
+  if (background || (kind === "delay" && total > 1)) {
     const operation = background ? "Автопроверка HTTPS" : "Проверка HTTPS";
-    const summary = [operation + " завершена", "успешно " + success + " из " + ids.length];
+    const summary = [operation + " завершена", "успешно " + success + " из " + total];
     if (failed) summary.push("ошибок " + failed);
     if (skipped) summary.push("пропущено " + skipped);
     append(summary.join(", "), failed || skipped ? "warn" : "info");
@@ -146,7 +223,7 @@ export function useProfileChecks(options: Context & { busy: boolean; connecting:
   const journal = useJournal();
   const latest = useRef(options);
   const active = useRef<Batch | null>(null);
-  const [progress, setProgress] = useState<(Progress & { background: boolean }) | null>(null);
+  const [progress, setProgress] = useState<(Progress & { background: boolean; ids: string[] }) | null>(null);
   const minutes = options.library.settings.advanced?.network?.auto_check_minutes ?? 0;
   const enabled = minutes > 0 && options.library.profiles.length > 0;
   useLayoutEffect(() => { latest.current = options; });
@@ -161,7 +238,7 @@ export function useProfileChecks(options: Context & { busy: boolean; connecting:
     const batch: Batch = { background, cancelled: { current: false }, finished: Promise.resolve() };
     active.current = batch;
     batch.finished = runProfileTests(latest.current, ids, kind, journal.append, batch.cancelled,
-      value => setProgress({ ...value, background }), background)
+      value => setProgress({ ...value, background, ids }), background)
       .catch(journal.error)
       .finally(() => {
         if (active.current !== batch) return;

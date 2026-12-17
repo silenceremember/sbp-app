@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { Library, Profile, Settings } from "./api";
 import type { PremiumStatus } from "./PremiumDialog";
 import { connectionSections } from "./connections";
-import { countryAliases, pendingLocation, premiumCatalog, premiumSection } from "./premiumCatalog";
+import { countryAliases, pendingLocation, premiumCatalog, premiumDeviceCount, premiumSection } from "./premiumCatalog";
 
 const local: Profile = {
   id: "local", name: "Личный", group: "Amnezia Premium", server: "personal.example.invalid",
@@ -21,6 +21,21 @@ const account: PremiumStatus = {
 };
 
 describe("Premium server directory", () => {
+  it("only reports zero when Amnezia confirms the account has no devices", () => {
+    expect(premiumDeviceCount(account)).toBe(0);
+    expect(premiumDeviceCount({ ...account, active: undefined })).toBeUndefined();
+    expect(premiumDeviceCount({ ...account, native: false })).toBeUndefined();
+    expect(premiumDeviceCount({ ...account, issue: "premium_timeout" })).toBeUndefined();
+    expect(premiumDeviceCount({ ...account, active: 3 })).toBe(3);
+  });
+
+  it("keeps all occupied slots including those not shown in a partial list", () => {
+    const devices = [{ id: "local", name: "ПК", location: "DE", last_seen: "", current: true, file: false }];
+    expect(premiumDeviceCount({ ...account, devices, active: undefined })).toBe(1);
+    expect(premiumDeviceCount({ ...account, devices, active: 0 })).toBe(1);
+    expect(premiumDeviceCount({ ...account, devices, active: 3 })).toBe(3);
+  });
+
   it("keeps country rows out of the stored library and separates a group with the same name", () => {
     const { view, locations } = premiumCatalog(library, account);
     expect(library.profiles).toEqual([local]);

@@ -6,6 +6,7 @@ import {
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { call, errorText, type Library } from "./api";
+import { premiumDeviceCount } from "./premiumCatalog";
 import { useDialogFocus } from "./useDialogFocus";
 import "./premium.css";
 
@@ -14,6 +15,7 @@ type DownloadResult = { Ok: Preview } | { Err: string };
 export type PremiumCountry = { code: string; name: string; protocols: string[] };
 type Device = { id: string; name: string; location: string; last_seen: string; current: boolean; file: boolean };
 export type PremiumStatus = {
+  cache_id?: string;
   saved: boolean;
   native: boolean;
   countries: PremiumCountry[];
@@ -30,10 +32,6 @@ type Confirmation = "forget" | "discard" | { device: Device };
 type ShareFormat = "copy" | "qr" | "file";
 type ShareResult = { done: boolean; frames: string[] };
 const qrLifetimeSeconds = 90;
-
-function occupied(status: PremiumStatus) {
-  return status.active ?? status.devices.length;
-}
 
 // Only local translations are safe to display, including for errors on the download channel.
 function problem(error: unknown) {
@@ -61,13 +59,12 @@ function deviceName(device: Device, index: number, devices: Device[]) {
   return name;
 }
 
-function Devices({ status, busy, confirm }: {
+function Devices({ status, count, busy, confirm }: {
   status: PremiumStatus;
+  count: number;
   busy: boolean;
   confirm: (action: Confirmation) => void;
 }) {
-  if (!status.native) return null;
-  const count = occupied(status);
   return <>
     <div className="premium-summary">
       <span>Занято мест <strong>{count}{status.limit != null && ` из ${status.limit}`}</strong></span>
@@ -96,7 +93,7 @@ function Devices({ status, busy, confirm }: {
           );
         })}
       </ul>
-    ) : !count && <p>В подписке пока нет устройств.</p>}
+    ) : count === 0 && <p>В подписке пока нет устройств.</p>}
     {count > status.devices.length && <p>Amnezia вернула неполный список. Обновите данные.</p>}
   </>;
 }
@@ -210,6 +207,7 @@ export function PremiumActionDialog({ action, status, setStatus, close, accept }
   const [issue, setIssue] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(action === "devices" || action === "dashboard");
+  const [deviceRequest, setDeviceRequest] = useState<"loading" | "ready" | "failed">("loading");
   const started = useRef(false);
   const running = useRef(false);
 
@@ -235,7 +233,14 @@ export function PremiumActionDialog({ action, status, setStatus, close, accept }
   }
 
   const refresh = () => void run(async () => {
-    setStatus(await call<PremiumStatus>("premium_refresh"));
+    setDeviceRequest("loading");
+    try {
+      setStatus(await call<PremiumStatus>("premium_refresh"));
+      setDeviceRequest("ready");
+    } catch (error) {
+      setDeviceRequest("failed");
+      throw error;
+    }
   });
   const open = () => void run(async () => {
     const events = new Channel<DownloadResult>((result) => {
@@ -296,7 +301,11 @@ export function PremiumActionDialog({ action, status, setStatus, close, accept }
 
   const details = confirmation && confirmationDetails(confirmation);
   const showDevices = action === "devices" && !details;
-  const statusIssue = showDevices ? status.issue : "";
+  const deviceCount = deviceRequest === "ready" ? premiumDeviceCount(status) : undefined;
+  const retryDevices = showDevices && deviceRequest !== "loading" && deviceCount == null;
+  const message = issue || (retryDevices
+    ? status.issue ? problem(status.issue) : "Amnezia не передала данные об устройствах."
+    : "");
   const Icon = action === "share" ? Share2 : action === "forget" ? KeyRound : action === "devices" ? MonitorSmartphone :
     action === "dashboard" && !profile ? ExternalLink : FileKey;
   const title = details?.title ?? (profile ? "Профиль AmneziaWG" :
@@ -310,7 +319,7 @@ export function PremiumActionDialog({ action, status, setStatus, close, accept }
         <header>
           <h2 id="premium-title"><Icon size={16} aria-hidden="true" />{title}</h2>
           {busy && <LoaderCircle aria-label="Подождите" size={14} className="spin" />}
-          {showDevices && <button type="button" className="icon-button" disabled={busy}
+          {showDevices && !retryDevices && <button type="button" className="icon-button" disabled={busy}
             aria-label="Обновить данные" onClick={refresh}><RefreshCw size={14} /></button>}
           <button type="button" className="icon-button" disabled={busy} onClick={cancel}
             aria-label="Закрыть"><X size={15} /></button>
@@ -341,16 +350,20 @@ export function PremiumActionDialog({ action, status, setStatus, close, accept }
         </> : action === "share" ? (
           <ShareSubscription busy={busy} run={run} notify={setNotice} />
         ) : showDevices ? (
-          <Devices status={status} busy={busy} confirm={confirm} />
+          deviceRequest === "loading" ? <p role="status">Запрашиваем список устройств</p>
+            : deviceCount != null && <Devices status={status} count={deviceCount} busy={busy} confirm={confirm} />
         ) : action === "dashboard" && <>
           <p>Выберите страну в кабинете и скачайте файл AmneziaWG. SBP предложит добавить профиль на этот ПК.</p>
           <button type="button" className="button" disabled={busy} onClick={open}>
             <ExternalLink size={15} />Открыть кабинет
           </button>
         </>}
-        {(issue || statusIssue) && <small className="subscription-issue" role="alert">
-          <CircleAlert size={14} />{issue || problem(statusIssue)}
+        {message && <small className="subscription-issue" role="alert">
+          <CircleAlert size={14} />{message}
         </small>}
+        {retryDevices && <button type="button" className="button" disabled={busy} onClick={refresh}>
+          <RefreshCw size={14} />Повторить запрос
+        </button>}
       </section>
     </div>
   );

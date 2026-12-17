@@ -1,4 +1,4 @@
-import { pendingLocation, type PremiumActions } from "./premiumCatalog";
+import { pendingLocation, premiumDeviceCount, premiumSection, type PremiumActions } from "./premiumCatalog";
 import { useProfileChecks } from "./profileChecks";
 import { ScrollPane } from "./OverlayScrollbar";
 import "./profile-actions.css";
@@ -53,6 +53,8 @@ const actionIcons: Record<string, LucideIcon> = {
 };
 type Props = {
   library: Library;
+  testGroupRef?: React.MutableRefObject<{ start: (ids: string[]) => void; stop: () => void } | null>;
+  onGroupProgress?: (progress: { ids: string[]; done: number; total: number } | null) => void;
   premium?: PremiumActions;
   labels: Map<string, string>;
   section?: ConnectionSection;
@@ -106,7 +108,7 @@ export function httpsTargets(
 export function ProfileActions(p: Props) {
   const checks = useProfileChecks(p);
   const { progress } = checks;
-  const [dialog, setDialog] = useState<"group" | "share" | null>(null),
+  const [dialog, setDialog] = useState<"group" | "share" | "countries" | null>(null),
     [group, setGroup] = useState(""),
     [target, setTarget] = useState<string[]>([]),
     [shared, setShared] = useState<{ text: string; svg: string | null } | null>(
@@ -143,17 +145,40 @@ export function ProfileActions(p: Props) {
     });
   function tests(ids: string[], kind: TestKind) {
     if (p.busy || p.connecting || checks.manual || !ids.length) return;
-    // A speed check must never issue an account grant for a catalogue row.
-    ids = ids.filter(id => !pendingLocation(id));
-    if (!ids.length) {
-      setNotice("Сначала подключитесь к выбранной локации.");
-      close();
-      return;
-    }
     close();
     setNotice("");
+    if (kind !== "delay") {
+      ids = ids.filter(id => !pendingLocation(id) && !p.premium?.locations.has(id));
+      if (!ids.length) {
+        setNotice("Для Amnezia Premium доступна проверка HTTPS.");
+        return;
+      }
+    } else if (ids.some(pendingLocation)) {
+      setTarget(ids);
+      setDialog("countries");
+      return;
+    }
     void checks.start(ids, kind);
   }
+  useLayoutEffect(() => {
+    const ref = p.testGroupRef;
+    if (!ref) return;
+    ref.current = {
+      start: ids => { if (!dialog && p.enabled) tests(ids, "delay"); },
+      stop: checks.stop,
+    };
+    return () => { ref.current = null; };
+  });
+  const report = useRef(p.onGroupProgress);
+  useLayoutEffect(() => { report.current = p.onGroupProgress; });
+  useEffect(() => {
+    if (!progress || progress.background) return;
+    const { ids, done, total } = progress;
+    report.current?.({ ids, done, total });
+  }, [progress?.ids, progress?.done, progress?.total, progress?.background]);
+  useEffect(() => {
+    if (checks.manual) return () => report.current?.(null);
+  }, [checks.manual]);
   const dialogRef = useDialogFocus(!!dialog, () => { if (!p.busy) setDialog(null); });
   const share = (id: string) =>
     void p.task(async () => {
@@ -271,7 +296,10 @@ export function ProfileActions(p: Props) {
       if (mod && k === "r") {
         e.preventDefault();
         const section = target?.closest<HTMLElement>("[data-section-key]");
-        const targets = p.context?.sectionKey ? sectionIds : httpsTargets(p, section?.dataset.sectionKey);
+        const key = p.context?.sectionKey ?? section?.dataset.sectionKey;
+        const targets = key === premiumSection && p.premium
+          ? [...p.premium.locations.keys()]
+          : p.context?.sectionKey ? sectionIds : httpsTargets(p, section?.dataset.sectionKey);
         if (targets.length && !e.repeat) void tests(targets, "delay");
         return;
       }
@@ -345,6 +373,7 @@ export function ProfileActions(p: Props) {
   const account = section?.subscription?.kind === "premium" || (locations.length && !p.context?.list)
     ? p.premium : undefined;
   const country = single && account?.locations.get(single.id);
+  const deviceCount = account && premiumDeviceCount(account.status);
   const mixed = locations.length > 0 && locations.length !== ids.length;
   const onThisPC = single && account?.active && account.status.profile_id === single.id;
   const serverIds = p.context?.serverIds;
@@ -377,6 +406,17 @@ export function ProfileActions(p: Props) {
     ? single.server_label || single.server || single.name
     : isList ? "В списке" : "Выбрано");
   const toolbar = p.context?.origin === "toolbar";
+  const premiumIds = p.premium ? [...p.premium.locations.keys()] : [];
+  const allCountries = premiumIds.length > 0 && (
+    <button role="menuitem" disabled={disabled || p.connecting}
+      onClick={() => tests(premiumIds, "delay")}>
+      <Timer size={14} aria-hidden="true" />Проверить все страны
+    </button>
+  );
+  const testingCountries = target.filter(id => p.premium?.locations.has(id));
+  const blocked = p.premium?.active && target.some(pendingLocation);
+  const dialogTitle = dialog === "countries" ? "Проверка HTTPS Amnezia Premium"
+    : dialog === "group" ? "Перенести в группу" : "Поделиться профилем";
   const allProfiles = toolbar && ids.length === p.library.profiles.length;
   const checkAll = toolbar && p.library.profiles.length > 0 && (
     <button role="menuitem" disabled={disabled || p.connecting}
@@ -457,9 +497,17 @@ export function ProfileActions(p: Props) {
                   <Power size={14} />Подключиться
                 </button>}
                 {item("Выбрать активным", "select", "Enter")}
-                {!pendingLocation(single.id) && item("Реальная задержка", "delay", "Ctrl R")}
-                <hr />
               </>}
+              {!section && ids.length > 0 && (
+                <button role="menuitem" disabled={disabled || p.connecting}
+                  onClick={() => tests(ids, "delay")}>
+                  <Timer size={14} aria-hidden="true" />
+                  {mixed ? "Проверить выбранные подключения" : single ? "Проверить HTTPS" : "Проверить выбранные страны"}
+                  <kbd>Ctrl R</kbd>
+                </button>
+              )}
+              {section && allCountries}
+              <hr />
               {mixed ? (
                 <button role="menuitem" onClick={() => selectProfiles([])}>
                   <X size={14} />Снять выделение
@@ -467,7 +515,7 @@ export function ProfileActions(p: Props) {
               ) : <>
                 <button role="menuitem" disabled={disabled} onClick={() => account.open("devices")}>
                   <MonitorSmartphone size={14} />Устройства
-                  {account.status.limit != null && <kbd>{account.status.active ?? account.status.devices.length} из {account.status.limit}</kbd>}
+                  {deviceCount != null && account.status.limit != null && <kbd>{deviceCount} из {account.status.limit}</kbd>}
                 </button>
                 <button role="menuitem" disabled={disabled} onClick={() => account.open("share")}>
                   <Share2 size={14} />Поделиться подпиской
@@ -594,9 +642,11 @@ export function ProfileActions(p: Props) {
               )}
             </>}
             {!ids.length && checkAll}
+            {toolbar && !ids.length && allCountries}
             {ids.length > 0 && <>
               <hr />
               {checkAll}
+              {toolbar && allCountries}
               {!allProfiles && item("Реальная задержка", "delay", "Ctrl R")}
               <details>
                 <ServerDisclosure><Gauge size={14} />Другие проверки</ServerDisclosure>
@@ -658,18 +708,12 @@ export function ProfileActions(p: Props) {
             ref={dialogRef}
             role="dialog"
             aria-modal="true"
-            aria-label={
-              dialog === "group" ? "Перенести в группу" : "Поделиться профилем"
-            }
+            aria-label={dialogTitle}
             className="modal share-dialog"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="modal-heading">
-              <h2>
-                {dialog === "group"
-                  ? "Перенести в группу"
-                  : "Поделиться профилем"}
-              </h2>
+              <h2>{dialogTitle}</h2>
               <button
                 className="icon-button"
                 aria-label="Закрыть"
@@ -679,7 +723,29 @@ export function ProfileActions(p: Props) {
                 <X size={18} />
               </button>
             </div>
-            {dialog === "group" ? (
+            {dialog === "countries" ? (
+              <>
+                {blocked ? (
+                  <p>Сейчас можно проверить только подключённую страну. Чтобы проверить другие страны, сначала отключите Amnezia Premium.</p>
+                ) : (
+                  <p>{testingCountries.length === 1
+                    ? "SBP проверит доступ в интернет через сервер «" + p.premium?.locations.get(testingCountries[0])?.name + "»."
+                    : "SBP по очереди проверит доступ в интернет через серверы Amnezia."} Для этого ПК может потребоваться одно место в подписке.</p>
+                )}
+                <div className="modal-actions">
+                  <button className="button" onClick={() => setDialog(null)}>{blocked ? "Понятно" : "Отмена"}</button>
+                  {!blocked && <button className="button primary"
+                    disabled={disabled || p.connecting || !testingCountries.length ||
+                      target.some(id => pendingLocation(id) && !p.premium?.locations.has(id))}
+                    onClick={() => {
+                      setDialog(null);
+                      void checks.start(target, "delay");
+                    }}>
+                    <Timer size={14} />Проверить{target.length > 1 ? " (" + target.length + ")" : ""}
+                  </button>}
+                </div>
+              </>
+            ) : dialog === "group" ? (
               <form
                 onSubmit={(e) => {
                   e.preventDefault();

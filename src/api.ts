@@ -509,6 +509,8 @@ const errors: Record<string, string> = {
   premium_no_account: "Сначала добавьте ключ Amnezia Premium.",
   premium_storage: "Не удалось открыть сохранённую подписку для этого пользователя Windows.",
   premium_unavailable: "Не удалось запустить модуль Amnezia. Откройте кабинет или переустановите приложение.",
+  premium_test_active: "Сначала отключите Amnezia Premium. Проверка других стран может прервать текущее соединение.",
+  premium_test_restore: "Не удалось обновить профиль исходной страны. Подключитесь к ней ещё раз.",
   premium_active: "Сначала отключите активное подключение Amnezia Premium.",
   premium_location: "Выберите локацию с поддержкой AmneziaWG из списка подписки.",
   premium_changed: "Список устройств изменился. Обновите его перед отключением.",

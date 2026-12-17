@@ -1,6 +1,7 @@
 //! Windows Premium account. Device profiles and the subscription key have separate
 //! lifecycles. The key stays out of account views, portable JSON, backups and logs.
 //! Sharing requires an explicit confirmation in a native Windows dialog.
+pub(super) mod checks;
 pub(super) mod share;
 use crate::{AppState, premium, protection::windows};
 #[cfg(test)]
@@ -190,6 +191,8 @@ struct Device {
 #[derive(Default, Clone, Serialize)]
 pub struct Status {
     saved: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cache_id: Option<String>,
     native: bool,
     countries: Vec<Country>,
     devices: Vec<Device>,
@@ -403,6 +406,12 @@ impl Account {
 
     fn status(&self, app: &AppHandle, record: &Record) -> Result<Status> {
         let mut status = self.view.clone();
+        // Keep latency history separate across accounts without exposing a stable global account ID.
+        let mut scope = Sha256::new();
+        scope.update(b"sbp/measurements/v1");
+        scope.update(record.installation.as_bytes());
+        scope.update(self.fingerprint);
+        status.cache_id = Some(format!("{:x}", scope.finalize()));
         if !record.profile_id.is_empty() {
             let state = app.state::<AppState>();
             let guard = state.store.lock().map_err(|_| "state_unavailable")?;
@@ -570,7 +579,17 @@ fn account_data(mut value: serde_json::Value) -> Result<AccountReply> {
             }
         }
     }
-    serde_json::from_value(value).map_err(|_| INVALID)
+    let list_count = account
+        .get("issued_configs")
+        .and_then(|v| v.as_array())
+        .map(Vec::len);
+    let mut reply: AccountReply = serde_json::from_value(value).map_err(|_| INVALID)?;
+    // Only an explicitly empty list confirms zero when the counter is absent.
+    // For nonempty lists count distinct validated grants in Account::checked.
+    if reply.active_device_count.is_none() && list_count == Some(0) {
+        reply.active_device_count = Some(0);
+    }
+    Ok(reply)
 }
 
 async fn fetch(app: &AppHandle, record: &Record, key: &PremiumKey) -> Result<Account> {
@@ -799,15 +818,12 @@ fn full(view: &Status) -> bool {
         .is_some_and(|limit| view.active.unwrap_or(view.devices.len() as u32) >= limit)
 }
 
-async fn provision(
+async fn request_profile(
     app: &AppHandle,
-    state: &AppState,
-    record: &mut Record,
+    record: &Record,
     key: &PremiumKey,
     country: &Country,
-    use_selected: bool,
-) -> Result<LibraryView> {
-    let path = Record::location(app)?;
+) -> Result<(Profile, Option<i64>)> {
     let reply = send(
         app,
         key,
@@ -822,8 +838,20 @@ async fn provision(
     if ini.contains(&key.api_key) {
         return Err(INVALID);
     }
-    let profile = premium_device_config(&ini)?;
-    record.expires = premium_key_expiry(encoded);
+    Ok((premium_device_config(&ini)?, premium_key_expiry(encoded)))
+}
+
+async fn provision(
+    app: &AppHandle,
+    state: &AppState,
+    record: &mut Record,
+    key: &PremiumKey,
+    country: &Country,
+    use_selected: bool,
+) -> Result<LibraryView> {
+    let path = Record::location(app)?;
+    let (profile, expiry) = request_profile(app, record, key, country).await?;
+    record.expires = expiry;
     let mut guard = state.store.lock().map_err(|_| "state_unavailable")?;
     let store = guard.as_mut().ok_or("settings_loading")?;
     store.transaction(|lib| {
@@ -842,30 +870,64 @@ async fn provision(
 }
 
 #[tauri::command]
-pub async fn premium_prepare(
+pub async fn premium_connect(
     app: AppHandle,
     state: State<'_, AppState>,
     session: State<'_, Session>,
     code: String,
+    preview: Option<sbp_core::storage::Settings>,
+) -> std::result::Result<LibraryView, String> {
+    let _operation = state.connection.lock().await;
+    state.cancel_test.notify_waiters();
+    let view = {
+        let _slot = state.profile_testing.lock().await;
+        let mut cached = session.0.lock().await;
+        let mut record = Record::read(&Record::location(&app)?)?;
+        let key = record.credentials()?;
+        if let Some(settings) = &preview {
+            settings.validate()?;
+        }
+        // Never rotate a key that is in use as a separate application route or a chain.
+        if is_active(&state, &record).await
+            && state.runtime.status().await.profile_id.as_deref() != Some(&record.profile_id)
+        {
+            return Err("premium_active".into());
+        }
+        prepare_country(&app, &state, &mut cached, &mut record, &key, &code).await?
+    };
+    // Hand the new profile to the same switch path as an ordinary server.
+    // No disconnect is sent while waiting for the gateway.
+    let id = view.selected.clone().ok_or("premium_profile_expired")?;
+    crate::connect_locked(id, preview, &state, app, true).await?;
+    Ok(view)
+}
+
+async fn prepare_country(
+    app: &AppHandle,
+    state: &AppState,
+    cached: &mut Account,
+    record: &mut Record,
+    key: &PremiumKey,
+    code: &str,
 ) -> Result<LibraryView> {
-    let mut cached = session.0.try_lock().map_err(|_| "premium_busy")?;
-    let mut record = Record::read(&Record::location(&app)?)?;
-    let key = record.credentials()?;
-    let _operation = state.connection.try_lock().map_err(|_| "premium_busy")?;
-    if is_active(&state, &record).await {
-        return Err("premium_active");
-    }
     // The main list can stay open long after the previous device snapshot.
     // Refresh only the read-only account data before deciding on a grant.
-    if !cached.same_account(&key) {
+    if !cached.same_account(key) {
         return Err(CHANGED);
     }
     if !cached.fresh() {
-        *cached = fetch(&app, &record, &key).await?;
+        match fetch(app, record, key).await {
+            Ok(fresh) => *cached = fresh,
+            Err("premium_network" | "premium_timeout") if !cached.view.countries.is_empty() => {
+                // config is authoritative, a stale device count must not veto an explicit connection.
+                cached.checked_at = None;
+            }
+            Err(other) => return Err(other),
+        }
     }
-    let country = cached.country(&code)?.clone();
+    let country = cached.country(code)?.clone();
     let current = cached.view.devices.iter().any(|d| d.current);
-    if !current && full(&cached.view) {
+    if cached.fresh() && !current && full(&cached.view) {
         return Err("premium_limit");
     }
     {
@@ -876,7 +938,7 @@ pub async fn premium_prepare(
         if current
             && record.country == code
             && record.expires.is_some_and(|end| end > now())
-            && managed_index(&store.library, &record).is_some()
+            && managed_index(&store.library, record).is_some()
         {
             store.transaction(|lib| {
                 lib.selected = Some(record.profile_id.clone());
@@ -884,13 +946,12 @@ pub async fn premium_prepare(
             })?;
             return Ok(store.library.view());
         }
-        if store.library.profiles.len() >= 4096 && managed_index(&store.library, &record).is_none()
-        {
+        if store.library.profiles.len() >= 4096 && managed_index(&store.library, record).is_none() {
             return Err("too_many_profiles");
         }
     }
     cached.checked_at = None;
-    provision(&app, &state, &mut record, &key, &country, true).await
+    provision(app, state, record, key, &country, true).await
 }
 
 // The main Connect button also handles expiry. Never refresh unrelated,
@@ -958,6 +1019,16 @@ mod tests {
     use super::*;
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
     use serde_json::json;
+
+    #[test]
+    fn absent_slot_data_is_not_a_zero_count() {
+        let missing = account_data(json!({"available_countries":[]})).unwrap();
+        assert_eq!(missing.active_device_count, None);
+        let empty = account_data(json!({"issued_configs":[]})).unwrap();
+        assert_eq!(empty.active_device_count, Some(0));
+        let counted = account_data(json!({"issued_configs":[],"active_device_count":3})).unwrap();
+        assert_eq!(counted.active_device_count, Some(3));
+    }
 
     const SYNTHETIC: &str = "test-credential-only-0001";
     #[test]

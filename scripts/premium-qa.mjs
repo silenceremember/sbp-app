@@ -21,6 +21,7 @@ const server = await createServer({
         window.actions = [];
         window.libraryReads = 0;
         window.screenScans = [];
+        window.countrySweeps = [];
         // Never read or write the host clipboard, including on accidental Web API fallback.
         Object.defineProperty(navigator, "clipboard", { value: new Proxy({}, {
           get() { window.clipboardTouched = true; throw Error("Unexpected clipboard API"); },
@@ -61,7 +62,12 @@ const server = await createServer({
           { id: "old-opaque", name: "9ed31d8a-5e3a-4840-9e45-f4845d3f00f7", location: "Болгария", last_seen: "", current: false },
           { id: "file-opaque", name: "Файл AmneziaWG", file: true, location: "Japan", current: false, last_seen: "" },
         ];
-        let account = empty;
+        const fixture = (cache_id = "qa-account-a") => ({
+          cache_id, saved: true, native: true, countries, devices,
+          active: devices.length, limit: 7, expires: "2027-01-30",
+        });
+        const restore = sessionStorage.getItem("qa-account");
+        let account = restore ? fixture(restore) : empty;
         mockIPC(async (command, args) => {
           if (command === "premium_share") {
             if (!account.saved || Object.keys(args ?? {}).length !== 1 || !["copy", "qr", "file"].includes(args?.format)) {
@@ -73,10 +79,10 @@ const server = await createServer({
             if (window.failShare) throw "vpn://qa-unexpected";
             return { done: true, frames: args.format === "qr" ? [qrFrame(0), qrFrame(1)] : [] };
           }
-          if (command.includes("premium") || command === "connect_profile") {
+          if (command.includes("premium") || command === "connect_profile" || command === "disconnect") {
             const detail = {
               open_premium: args?.useSaved,
-              premium_prepare: args?.code,
+              premium_connect: args?.code,
               premium_revoke: args?.id,
               connect_profile: args?.id,
             }[command];
@@ -92,26 +98,51 @@ const server = await createServer({
             case "premium_add":
               if (account.saved) throw "premium_replace_required";
               if (validKey(args.key)) {
-                account = { saved: true, native: true, countries, devices, active: devices.length, limit: 7, expires: "2027-01-30" };
+                account = fixture();
               } else if (args.key === "vpn://qa-empty") {
                 account = { ...empty, saved: true, issue: "premium_timeout" };
               } else throw "invalid_premium_key";
               return account;
             case "premium_forget": return account = empty;
             case "premium_refresh": return account;
+            case "cancel_profile_tests":
+              window.cancelSweep = true;
+              return;
+            case "premium_test_countries": {
+              window.countrySweeps.push(args.codes);
+              window.cancelSweep = false;
+              for (const code of args.codes) {
+                args.events.onmessage({ code });
+                while (window.pauseSweep === code && !window.cancelSweep) {
+                  await new Promise(resolve => setTimeout(resolve, 25));
+                }
+                if (window.cancelSweep) throw "test_cancelled";
+                const failed = code === "bg";
+                args.events.onmessage({ code, result: {
+                  kind: "delay", ok: !failed, error: failed ? "test_timeout" : null,
+                  latency_ms: failed ? null : code === "de" ? 61 : 73,
+                  bytes: 0, mbps: null, tested_at: Math.floor(Date.now() / 1000),
+                } });
+              }
+              return;
+            }
             case "premium_revoke":
               if (args.id === "local-opaque") throw "premium_active";
               if (!account.devices.some(d => d.id === args.id)) throw "premium_changed";
               return account = { ...account, active: account.active - 1, devices: account.devices.filter(d => d.id !== args.id) };
-            case "premium_prepare": {
+            case "premium_connect": {
               if (window.failPrepare) throw "premium_limit";
-              if (args.code !== "nl" || !account.native) throw "premium_location";
-              const library = await demo.call("import_profiles", {
-                group: "Managed", text: "amneziawg://managed.example.invalid:443#QA",
-              });
-              window.realId = library.profiles.at(-1).id;
-              account = { ...account, country: "nl", profile_id: window.realId };
-              return { ...library, selected: window.realId };
+              if (!["nl", "de"].includes(args.code) || !account.native) throw "premium_location";
+              // Premium uses one stable local profile ID, even across country switches.
+              if (!window.realId) {
+                const library = await demo.call("import_profiles", {
+                  group: "Managed", text: "amneziawg://managed.example.invalid:443#QA",
+                });
+                window.realId = library.profiles.at(-1).id;
+              }
+              account = { ...account, country: args.code, profile_id: window.realId };
+              await demo.call("connect_profile", { id: window.realId, preview: args.preview });
+              return demo.call("library");
             }
             case "open_premium":
               if (args.useSaved !== account.saved) throw "premium_dashboard_unavailable";
@@ -255,7 +286,7 @@ try {
     await page.evaluate(() => document.activeElement?.blur());
     await page.keyboard.press("Control+" + key);
   };
-  const addAWG = "premium_prepare:nl";
+  const addAWG = "premium_connect:nl";
   const waitForPoll = async () => {
     const start = await page.evaluate(() => window.libraryReads);
     await expect.poll(() => page.evaluate(() => window.libraryReads), { timeout: 8000 }).toBeGreaterThan(start);
@@ -349,7 +380,7 @@ try {
   await waitForPoll();
   await expect(caption).toContainText("Япония");
   assert.equal(await count("open_premium:true"), 0);
-  assert(!(await calls()).some(c => c.startsWith("premium_prepare") || c.startsWith("connect_profile")));
+  assert(!(await calls()).some(c => c.startsWith("premium_connect") || c.startsWith("connect_profile")));
   await search.fill("");
   await choose(group, "Устройства");
   await expect(btn("Отозвать файл Japan")).toBeEnabled();
@@ -516,6 +547,47 @@ try {
     name: "qa.png", mimeType: "image/png", buffer: Buffer.from("synthetic image handled by mock IPC"),
   });
   await submit();
+  const sweep = page.locator('.subscription-band [aria-label="Проверить группу Amnezia Premium"]');
+  const stopSweep = page.locator('.subscription-band [aria-label="Остановить проверку группы Amnezia Premium"]');
+  const sweeps = () => page.evaluate(() => window.countrySweeps);
+  await expect(page.locator('[aria-label="Диагностика подключения"]:visible')).toHaveCount(0);
+  assert.deepEqual(await sweeps(), []);
+  await choose(row("de"), "Проверить HTTPS");
+  await expect(dialog).toContainText("одно место");
+  await check("country-confirm");
+  await btn("Отмена").click();
+  assert.deepEqual(await sweeps(), []);
+  await choose(row("de"), "Проверить HTTPS");
+  await btn("Проверить").click();
+  await expect(row("de")).toContainText("61 мс");
+  assert.deepEqual(await sweeps(), [["de"]]);
+  await esc();
+  await row("de").locator(".server-title").click();
+  await row("nl").locator(".server-title").click({ modifiers: ["Control"] });
+  await choose(row("nl"), "Проверить выбранные страны");
+  await btn("Проверить (2)").click();
+  await expect(row("nl")).toContainText("73 мс");
+  assert.deepEqual((await sweeps())[1].sort(), ["de", "nl"]);
+  await esc();
+  await search.fill("Нидерланды");
+  await choose(group, "Проверить все страны");
+  await btn("Проверить (57)").click();
+  await expect.poll(async () => (await sweeps()).length).toBe(3);
+  assert.equal((await sweeps())[2].length, 57);
+  assert(!(await sweeps())[2].includes("fr"));
+  await search.fill("");
+  await expect(row("bg")).toContainText("Ошибка");
+  await expect(row("jp")).toContainText("73 мс");
+  await page.evaluate(() => window.pauseSweep = "fi");
+  await sweep.click();
+  await btn("Проверить (57)").click();
+  await expect(stopSweep).toBeVisible();
+  await expect(group.getByRole("progressbar")).toHaveAttribute("aria-valuenow", /^[1-9]\d?$/);
+  await check("country-progress", group);
+  await stopSweep.click();
+  await expect(sweep).toBeVisible();
+  assert(await page.evaluate(() => window.cancelSweep));
+  await page.evaluate(() => window.pauseSweep = false);
   await search.fill("Нидерланды");
   await page.evaluate(() => window.failPrepare = true);
   await choose(row("nl"), "Подключиться");
@@ -526,7 +598,7 @@ try {
   await expect(orb).toHaveAccessibleName("Отключить");
   const actual = await page.evaluate(() => window.realId);
   assert(actual && !actual.startsWith("amnezia:premium:"));
-  assert.equal(await count("connect_profile:" + actual), 1);
+  assert.equal(await count("connect_profile:" + actual), 0);
   await expect(row("nl")).toHaveCount(0);
   const installed = page.locator('[data-profile-id="' + actual + '"]');
   await expect(installed).toHaveCount(1);
@@ -539,14 +611,72 @@ try {
   await expect(caption).toContainText("Нидерланды");
   await orb.click();
   await expect(orb).toHaveAccessibleName("Отключить");
-  assert.equal(await count("connect_profile:" + actual), 2);
+  assert.equal(await count("connect_profile:" + actual), 1);
   assert.equal(await count(addAWG), 2, "Reconnect should reuse the issued profile");
+  await expect(installed).toHaveClass(/connected/);
+  await search.fill("");
+  const picker = page.locator("#connection-server");
+  const beforeSwitch = (await calls()).length;
+  const connectedTo = async name => {
+    await expect(installed).toHaveClass(/connected/);
+    await expect(installed.locator(".server-title")).toHaveText(name);
+    await expect(picker.locator("option:checked")).toHaveText(name);
+    await expect(caption).toContainText(name);
+    await expect(orb).toHaveAccessibleName("Отключить");
+  };
+  await connectedTo("Нидерланды");
+  await choose(row("de"), "Проверить HTTPS");
+  await expect(dialog).toContainText("сначала отключите Amnezia Premium");
+  await btn("Понятно").click();
+  assert.equal((await sweeps()).length, 4);
+  await choose(installed, "Проверить HTTPS");
+  await expect.poll(async () => (await sweeps()).length).toBe(5);
+  assert.deepEqual((await sweeps())[4], ["nl"]);
+  await connectedTo("Нидерланды");
+  // Failure before preparation must preserve the live server and clear the pending switch.
+  await page.evaluate(() => window.failPrepare = true);
+  await row("de").locator(".server-title").dblclick();
+  await expect.poll(() => count("premium_connect:de")).toBe(1);
+  await connectedTo("Нидерланды");
+  await page.evaluate(() => window.failPrepare = false);
+  await row("de").locator(".server-title").dblclick();
+  await connectedTo("Германия");
+  await expect(row("nl")).toContainText("73 мс");
+  await row("nl").locator(".protocol-block").dblclick();
+  await connectedTo("Нидерланды");
+  await expect(row("de")).toContainText("61 мс");
+  await picker.selectOption({ label: "Германия" }, { force: true });
+  await expect(orb).toHaveAccessibleName("Переключить");
+  await orb.click();
+  await connectedTo("Германия");
+  await waitForPoll();
+  await connectedTo("Германия");
+  assert.deepEqual((await calls()).slice(beforeSwitch).filter(c =>
+    c === "disconnect" || c.startsWith("connect_profile:") || c.startsWith("premium_connect:")),
+    ["premium_connect:de", "premium_connect:de", "premium_connect:nl", "premium_connect:de"]);
   assert.equal(await count("premium_issue_file"), 0, "Sharing and reconnecting must not issue a device file");
   assert(!(await calls()).some(c => c.startsWith("connect_profile:amnezia:premium:")));
   assert(!await page.evaluate(() => window.invalidShare || window.clipboardTouched),
     "Sharing must only pass the format to native IPC and must never access the browser clipboard");
+
+  // The fake account arrives after the library, just like the native catalogue.
+  // Reopen with all countries virtual again to check that no device ID was cached.
+  await page.evaluate(() => sessionStorage.setItem("qa-account", "qa-account-a"));
+  await page.reload();
+  await expect(row("de")).toContainText("61 мс");
+  await expect(row("nl")).toContainText("73 мс");
+  await expect(row("bg")).toContainText("Ошибка");
+  assert.deepEqual(await sweeps(), [], "Restoring results must not issue another probe");
+  await check("country-results-reloaded", group);
+  await page.evaluate(() => sessionStorage.setItem("qa-account", "qa-account-b"));
+  await page.reload();
+  await expect(row("de")).toContainText("Германия");
+  await expect(row("de")).not.toContainText("61 мс");
+  await expect(row("nl")).not.toContainText("73 мс");
+  await expect(row("bg")).not.toContainText("Ошибка");
+  assert.deepEqual(await sweeps(), []);
   assert.deepEqual(errors, []);
-  console.log("Premium library, key import, sharing, QR and devices passed at 1180 and 360 px");
+  console.log("Premium library, sharing, QR, devices, switching, country probes and cached results passed at 1180 and 360 px");
 } finally {
   await browser?.close();
   await server.close();

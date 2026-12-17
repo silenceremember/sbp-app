@@ -184,6 +184,28 @@
 .app .profiles-page .subscription-band .group-details > :empty { display: none; }
 .app .profiles-page .group-details svg { flex: none; }
 .app .profiles-page .subscription-band .group-actions { flex: none; gap: var(--ui-gap-small); }
+.app .profiles-page .group-actions .group-check { position: relative; }
+.app .group-actions .group-check-ring {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  transform: rotate(-90deg);
+  fill: none;
+  stroke: var(--accent-ink);
+  stroke-width: 2;
+  stroke-linecap: round;
+  pointer-events: none;
+}
+.app .group-check-ring .check-track { stroke: var(--border); }
+.app .group-check-ring circle { transition: stroke-dashoffset 140ms linear; }
+.app .group-percent { font-variant-numeric: tabular-nums; color: var(--accent-ink); }
+.app .group-actions .group-check:has(.group-check-ring) {
+  color: var(--accent-ink);
+}
+@media (prefers-reduced-motion: reduce) {
+  .app .group-check-ring circle { transition: none; }
+}
 @media (max-width: 700px) {
   .app:not(.android) .profiles-page .toolbar .search { flex: 1 1 96px; min-width: 0; }
   .app:not(.android) .profiles-page .toolbar .search input { min-width: 0; }

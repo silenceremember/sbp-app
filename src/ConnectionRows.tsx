@@ -16,8 +16,8 @@ import {
   type MouseEvent,
   type PointerEvent,
 } from "react";
-import type { PremiumActions } from "./premiumCatalog";
-import { CircleAlert, Ellipsis, GripVertical, RefreshCw, Settings2, Trash2 } from "lucide-react";
+import { premiumDeviceCount, type PremiumActions } from "./premiumCatalog";
+import { Activity, Square, CircleAlert, Ellipsis, GripVertical, RefreshCw, Settings2, Trash2 } from "lucide-react";
 import { call, errorText, type Library, type Profile, type Subscription, type TestResult, type TestResults } from "./api";
 import type { ConnectionSection, ServerNode } from "./connections";
 import { profileMeasurements, slowHttpsMs, subscriptionExpiry } from "./connections";
@@ -108,8 +108,40 @@ function GroupBand({ title, usage, expiry, error, actions }: {
   );
 }
 
+type GroupCheck = {
+  running: boolean;
+  connecting: boolean;
+  key?: string;
+  percent: number;
+  start: (key: string) => void;
+  stop: () => void;
+};
+
+function CheckButton({ section, check, busy }: { section: ConnectionSection; check: GroupCheck; busy: boolean }) {
+  const running = check.key === section.key;
+  const label = section.subscription?.kind === "premium" ? "Amnezia Premium" : section.label;
+  const percent = Math.max(0, Math.min(100, check.percent));
+  return <>
+    {running && <span className="group-percent" role="progressbar" aria-valuenow={percent}
+      aria-label={`Проверка группы ${label}`}>{percent}%</span>}
+    <button type="button" className="icon-button group-check"
+      aria-label={(running ? "Остановить проверку группы " : "Проверить группу ") + label}
+      disabled={!running && (busy || check.connecting || check.running)}
+      onClick={e => { e.stopPropagation(); if (running) check.stop(); else check.start(section.key); }}>
+      {running ? <>
+        <svg className="group-check-ring" viewBox="0 0 24 24" aria-hidden="true">
+          <circle className="check-track" cx="12" cy="12" r="10" />
+          <circle cx="12" cy="12" r="10" pathLength="100" strokeDasharray="100" strokeDashoffset={100 - percent} />
+        </svg>
+        <Square size={8} fill="currentColor" aria-hidden="true" />
+      </> : <Activity aria-hidden="true" size={13} />}
+    </button>
+  </>;
+}
+
 export function ConnectionRows({
   sections,
+  groupCheck,
   premium,
   premiumMenu,
   options,
@@ -126,6 +158,7 @@ export function ConnectionRows({
   moveSection,
 }: {
   sections: ConnectionSection[];
+  groupCheck: GroupCheck;
   premium?: PremiumActions;
   premiumMenu: (button: HTMLButtonElement) => void;
   options: string | null;
@@ -204,6 +237,7 @@ export function ConnectionRows({
             open = search || !collapsed.has(section.key),
             count = section.servers.reduce((n, s) => n + s.profiles.length, 0);
           const account = s?.kind === "premium" ? premium : undefined;
+          const devices = account && premiumDeviceCount(account.status);
           const awaitingSync = s?.kind === "sbp" && s.refreshed_at === 0;
           const expiry = awaitingSync
             ? { label: "Срок уточнится после подключения", state: "pending" }
@@ -290,8 +324,8 @@ export function ConnectionRows({
                     </>
                   }
                   usage={account ? (
-                    account.status.limit != null && <span className="subscription-usage">
-                      {columns !== NARROW_COLUMNS && "Устройств "}{account.status.active ?? account.status.devices.length} из {account.status.limit}
+                    devices != null && account.status.limit != null && <span className="subscription-usage">
+                      {columns !== NARROW_COLUMNS && "Устройств "}{devices} из {account.status.limit}
                     </span>
                   ) : <SubscriptionUsage usage={s?.usage} />}
                   expiry={s && expiry.label && (
@@ -317,7 +351,9 @@ export function ConnectionRows({
                       <CircleAlert aria-hidden="true" size={12} /> <span>Не удалось обновить подписку</span>
                     </span>
                   )}
-                  actions={account ? (
+                  actions={<>
+                    {count > 0 && <CheckButton section={section} check={groupCheck} busy={busy} />}
+                    {account ? (
                     <button className="icon-button" aria-label="Действия с подпиской Amnezia Premium"
                       aria-haspopup="menu" disabled={busy} onClick={e => premiumMenu(e.currentTarget)}>
                       <Ellipsis size={15} />
@@ -342,7 +378,8 @@ export function ConnectionRows({
                         <Settings2 size={13} />
                       </button>
                     </>
-                  )}
+                    )}
+                  </>}
                 />
               </tr>
               {s && !account && options === s.id && (

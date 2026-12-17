@@ -4,6 +4,7 @@ import { localServiceId } from "./serviceRules";
 import { useJournal, type EngineEvent, type TrafficEvent, type Entry } from "./journal";
 import { ToggleSwitch } from "./ToggleSwitch";
 import { ServerSelect } from "./ServerSelect";
+import { bindPopover, consumePopoverToggle } from "./vendor/sbp/popover.js";
 import { Connections } from "./ActiveConnections";
 import { TrafficBackdrop, type TrafficPoint } from "./TrafficBackdrop";
 import {
@@ -28,7 +29,6 @@ import {
   Terminal,
   ListEnd,
   Trash2,
-  Activity,
   Download,
   Check,
 } from "lucide-react";
@@ -191,6 +191,67 @@ export function WindowBar({
     </header>
   );
 }
+function LogReportMenu({ connected, checking, onCheck, onExport }: {
+  connected: boolean;
+  checking: boolean;
+  onCheck: () => void;
+  onExport: () => void;
+}) {
+  const trigger = useRef<HTMLButtonElement>(null);
+  const menu = useRef<HTMLDivElement>(null);
+  const popup = useRef<ReturnType<typeof bindPopover> | null>(null);
+  useLayoutEffect(() => {
+    const overlay = bindPopover(menu.current!, trigger.current!, { align: "end", minWidth: 236 });
+    popup.current = overlay;
+    return () => {
+      overlay.destroy();
+      popup.current = null;
+    };
+  }, []);
+
+  const toggle = () => {
+    const overlay = popup.current;
+    if (!overlay) return;
+    if (consumePopoverToggle(trigger.current!) || overlay.isOpen) return overlay.close(true);
+    overlay.open();
+    menu.current?.querySelector("button")?.focus({ preventScroll: true });
+  };
+  const select = (action: () => void) => {
+    popup.current?.close(true);
+    action();
+  };
+
+  return <>
+    <button type="button" className="icon-button" aria-label="Экспорт и диагностика"
+      aria-haspopup="menu" ref={trigger} onClick={toggle}
+      onKeyDown={e => {
+        if (e.key === "ArrowDown") { e.preventDefault(); toggle(); }
+      }}>
+      <Download size={13} />
+    </button>
+    <div role="menu" className="log-report-menu" aria-label="Экспорт и диагностика"
+      ref={menu} popover="auto"
+      onKeyDown={e => {
+        if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) return;
+        e.preventDefault();
+        const items = Array.from(e.currentTarget.querySelectorAll<HTMLButtonElement>("button:enabled"));
+        const index = items.indexOf(document.activeElement as HTMLButtonElement);
+        const next = e.key === "Home" ? 0 : e.key === "End" ? items.length - 1
+          : (index + (e.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
+        items[next]?.focus({ preventScroll: true });
+      }}>
+      <button type="button" role="menuitem" onClick={() => select(onExport)}
+        aria-description="Отчёт не содержит адресов и учётных данных">
+        Сохранить отчёт
+      </button>
+      <button type="button" role="menuitem" onClick={() => select(onCheck)} disabled={!connected || checking}
+        aria-description="Для анализа видеопотоков откройте Shorts перед проверкой">
+        {checking ? "Проверка подключения" : "Проверить DNS, HTTPS и YouTube"}
+      </button>
+    </div>
+  </>;
+}
+
 // A readable panel or a compact strip; no partial text rows while dragging.
 const logStripHeight = 36;
 const logExpandedMinimum = 112;
@@ -639,34 +700,20 @@ export function ConnectionLog({
             <ListEnd className="follow-log-icon" size={14} aria-hidden="true" />
             <span>Автопрокрутка</span>
           </div>
-          <button
-            className="icon-button"
-            aria-description="Проверить DNS, HTTPS и доступ к YouTube через локальный прокси. Проверка не запускает видео. Для анализа потоков откройте Shorts перед проверкой."
-            aria-label="Диагностика подключения"
-            disabled={checking || runtime.state !== "connected"}
-            onClick={() => void diagnose()}
-          >
-            <Activity size={13} />
-          </button>
-          <button
-            className="icon-button"
-            aria-description="Сохранить отчёт без адресов и учётных данных"
-            aria-label="Экспорт диагностики"
-            onClick={() =>
-              void (async () => {
-                try {
-                  if (demoEnabled)
-                    throw new Error("Отчёт доступен в реальном клиенте.");
-                  if (await call<boolean>("export_diagnostics"))
-                    append("Отчёт диагностики сохранён");
-                } catch (e) {
-                  append(errorText(e), "error");
-                }
-              })()
-            }
-          >
-            <Download size={13} />
-          </button>
+          {pane === "logs" && mobileOpen !== false && <LogReportMenu
+            connected={runtime.state === "connected"} checking={checking}
+            onCheck={() => void diagnose()}
+            onExport={async () => {
+              try {
+                if (demoEnabled)
+                  throw new Error("Отчёт доступен в реальном клиенте.");
+                if (await call<boolean>("export_diagnostics"))
+                  append("Отчёт диагностики сохранён");
+              } catch (e) {
+                append(errorText(e), "error");
+              }
+            }}
+          />}
           <button
             className="icon-button"
             aria-label="Скопировать логи"

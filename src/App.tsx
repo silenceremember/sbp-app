@@ -46,7 +46,7 @@ import { profilePreview } from "./profilePreview";
 import { defaultImportGroup, groupSuggestions } from "./profileGroups";
 import { ConfigurationMenu } from "./ConfigurationMenu";
 import { PremiumActionDialog, type PremiumAction, type PremiumStatus } from "./PremiumDialog";
-import { countryAliases, pendingLocation, premiumCatalog, premiumSection, supportsAwg, type PremiumActions } from "./premiumCatalog";
+import { countryAliases, pendingLocation, premiumCatalog, premiumSection, type PremiumActions } from "./premiumCatalog";
 import { usePremiumCatalog } from "./usePremiumCatalog";
 import { newDraft, type ProfileDraft } from "./api";
 import {
@@ -257,16 +257,19 @@ function AppWindow() {
       if (page === "settings") setPage("services");
     }
   }, [compact, layout.automatic, page, windows, settingsTab, query, checked, subscriptionOptions]);
+  const testGroupRef = useRef<{ start: (ids: string[]) => void; stop: () => void } | null>(null);
+  const [groupProgress, setGroupProgress] = useState<{ ids: string[]; done: number; total: number } | null>(null);
   const [deleteTargets, setDeleteTargets] = useState<Set<string>>(new Set());
-  const { results: testResults, result, clearResult } = useProfileResults(library);
   const [modal, setModal] = useState<"import" | "delete" | "premium" | null>(null);
   const [importText, setImportText] = useState("");
   const [premiumAction, setPremiumAction] = useState<PremiumAction | null>(null);
   const premium = usePremiumCatalog(library, windows && isTauri() && !demoEnabled);
   const directory = premium.view;
+  const { results: testResults, result, clearResult } = useProfileResults(library, premium.locations, premium.status?.cache_id);
   const testLibrary = useMemo(() => {
     const id = premium.status?.profile_id;
-    if (!library || !id || premium.status?.country) return library;
+    // Managed countries use the explicit country test, never a scheduled profile sweep.
+    if (!library || !id) return library;
     return { ...library, profiles: library.profiles.filter(p => p.id !== id) };
   }, [library, premium.status]);
   const [importIssue, setImportIssue] = useState("");
@@ -578,6 +581,17 @@ function AppWindow() {
     () => (directory ? connectionSections(directory, directory.profiles) : []),
     [directory],
   );
+  // Test the whole group even while a search hides some of its rows.
+  const groupIds = useMemo(() => new Map(allSections.map(section => [
+    section.key, section.servers.flatMap(server => server.profiles.map(profile => profile.id)),
+  ])), [allSections]);
+  const progressSection = useMemo(() => {
+    if (!groupProgress?.ids.length) return;
+    const ids = new Set(groupProgress.ids);
+    for (const [section, members] of groupIds) {
+      if (members.length === ids.size && members.every(id => ids.has(id))) return section;
+    }
+  }, [groupProgress, groupIds]);
   const labels = useMemo(() => protocolLabels(allSections), [allSections]);
   const moveSection = (source: string, target: string, after: boolean) => {
     if (source === target) return;
@@ -640,6 +654,8 @@ function AppWindow() {
     : profile?.name;
   const connecting =
     !!requestingProfile || runtime.state === "connecting" || runtime.state === "switching";
+  const switching = runtime.state === "switching" ||
+    (!!requestingProfile && runtime.session_active && requestingProfile.id !== runtime.profile_id);
   const displayedProfile = requestingProfile ?? (connecting && active ? active : selectedProfile);
   const selectProfile = (id: string) => {
     setSelected(id);
@@ -688,37 +704,48 @@ function AppWindow() {
     try {
       if (pendingLocation(id)) {
         const country = premium.locations.get(id);
-        let status = premium.status;
+        const status = premium.status;
         if (!country || !status) throw new Error("premium_location");
-        // This installation has one managed AWG profile. Only an explicit
-        // switch may stop it before requesting a different country.
-        if (runtime.session_active && status.profile_id === runtime.profile_id) {
-          const live = await call<PremiumStatus>("premium_refresh");
-          premium.update(live);
-          if (!live.native || live.profile_id !== status.profile_id)
-            throw new Error(live.issue ?? "premium_changed");
-          if (!live.countries.some(c => c.code === country.code && supportsAwg(c)))
-            throw new Error("premium_location");
-          if (live.limit != null && !live.devices.some(d => d.current) &&
-              (live.active ?? live.devices.length) >= live.limit) throw new Error("premium_limit");
-          status = live;
-          await call("disconnect");
-          runtimeEpoch.current++;
-          previewApplied.current = null;
-          setRuntime(offline);
+        // The native command prepares the country and switches the runtime
+        // under one lock. Until it succeeds the previous country is still live.
+        try {
+          const prepared = await call<Library>("premium_connect", { code: country.code, preview });
+          const provisioned = prepared.selected;
+          if (!provisioned || !prepared.profiles.some(p => p.id === provisioned && p.protocol === "amneziawg"))
+            throw new Error("premium_profile_expired");
+          settingsWriteEpoch.current++; // Ignore library polls from before the switch.
+          premium.update({ ...status, country: country.code, profile_id: provisioned, issue: undefined });
+          accept(prepared);
+          setSelected(provisioned);
+          if (showingProfiles) selection.selectOne(provisioned);
+        } catch (error) {
+          // A gateway failure can leave the old connection active. A later
+          // engine failure may already have replaced the stored device profile.
+          const [current, saved] = await Promise.all([
+            call<Runtime>("runtime_status").catch(() => null),
+            call<Library>("library").catch(() => null),
+          ]);
+          if (saved) {
+            settingsWriteEpoch.current++;
+            accept(saved);
+          }
+          if (current) {
+            runtimeEpoch.current++;
+            setRuntime(current);
+            if (!current.session_active) previewApplied.current = null;
+            else if (current.profile_id) {
+              setSelected(current.profile_id);
+              setPendingSwitch(null);
+              if (showingProfiles) selection.selectOne(current.profile_id);
+            }
+          }
+          throw error;
+        } finally {
+          void premium.load();
         }
-        const prepared = await call<Library>("premium_prepare", { code: country.code });
-        const provisioned = prepared.selected;
-        if (!provisioned || !prepared.profiles.some(p => p.id === provisioned && p.protocol === "amneziawg"))
-          throw new Error("premium_profile_expired");
-        premium.update({ ...status, country: country.code, profile_id: provisioned, issue: undefined });
-        accept(prepared);
-        setSelected(provisioned);
-        setPendingSwitch(runtime.session_active && runtime.profile_id !== provisioned ? provisioned : null);
-        id = provisioned;
-        void premium.load();
+      } else {
+        await call("connect_profile", { id, preview });
       }
-      await call("connect_profile", { id, preview });
       previewApplied.current = preview;
       runtimeEpoch.current++;
       setRuntime(await call<Runtime>("runtime_status"));
@@ -842,6 +869,7 @@ function AppWindow() {
     status: premium.status,
     locations: premium.locations,
     refresh: () => void task(() => premium.load(true)),
+    reload: () => premium.load(),
     active: runtime.session_active && runtime.profile_id === premium.status.profile_id,
     open: action => {
       setContext(null);
@@ -976,7 +1004,7 @@ function AppWindow() {
       <ZapretIndicator onOpen={() => openComponent("zapret")} />
     </div>
   );
-  const statusLabel = connecting ? (runtime.state === "switching" ? "Переключение" : "Подключение")
+  const statusLabel = connecting ? (switching ? "Переключение" : "Подключение")
     : connected ? localSession ? "Без сервера" : (runtime.mode === "vpn" ? "VPN подключён" : "Прокси включён")
     : runtime.state === "failed" ? "Ошибка подключения" : "Не подключено";
   const currentProfile = (connecting ? displayedProfile : connected && !switchReady ? active : selectedProfile) || selectedProfile;
@@ -1151,6 +1179,8 @@ function AppWindow() {
                   />
                   <ProfileActions
                     library={testLibrary ?? library}
+                    testGroupRef={testGroupRef}
+                    onGroupProgress={setGroupProgress}
                     premium={premiumActions}
                     connecting={connecting}
                     visible={visibleProfiles}
@@ -1259,6 +1289,14 @@ function AppWindow() {
                         </tr>
                       ) : <ConnectionRows
                         sections={sections}
+                        groupCheck={{
+                          running: !!groupProgress,
+                          key: progressSection,
+                          percent: groupProgress?.total ? Math.floor(groupProgress.done * 100 / groupProgress.total) : 0,
+                          start: key => testGroupRef.current?.start(groupIds.get(key) ?? []),
+                          stop: () => testGroupRef.current?.stop(),
+                          connecting,
+                        }}
                         premium={premiumActions}
                         premiumMenu={button => {
                           const r = button.getBoundingClientRect();
@@ -1297,11 +1335,11 @@ function AppWindow() {
                               if (phoneLayout || busy || e.shiftKey || e.ctrlKey || e.metaKey ||
                                   (e.target as HTMLElement).closest("button,input,select,a")) return;
                               e.preventDefault();
+                              if (location) return activateProtocol(profile.id);
                               // Both clicks have already toggled the row. Keep the edit target
                               // selected without changing the protocol used for connections.
                               selection.selectOne(profile.id);
-                              if (location) chooseProtocol(profile.id);
-                              else edit(profile);
+                              edit(profile);
                             }}
                             tabIndex={0}
                             aria-selected={rowSelected}
@@ -1374,7 +1412,7 @@ function AppWindow() {
                                     className="latency-column"
                                     aria-description={
                                       result
-                                        ? `${result.automatic ? "Автопроверка" : "Ручная проверка"} в ${new Date(result.tested_at * 1000).toLocaleTimeString("ru")}: ${result.error ? errorText(result.error) : kind === "speed" ? formatBytes(result.bytes) : "Успешно"}`
+                                        ? `${result.automatic ? "Автопроверка" : "Последняя проверка"} ${new Date(result.tested_at * 1000).toLocaleString("ru")}. ${result.error ? errorText(result.error) : !result.ok ? "Проверка не удалась" : kind === "speed" ? formatBytes(result.bytes) : "Успешно"}`
                                         : undefined
                                     }
                                   >
@@ -1585,7 +1623,7 @@ function AppWindow() {
             <div className="connection-name" aria-description={connected && !connecting ? liveTitle : undefined}>
               <strong data-connected={phoneLayout && connected && !connecting ? "true" : undefined}>
                 {connecting
-                  ? runtime.state === "switching" ? "Переключение" : "Подключение"
+                  ? switching ? "Переключение" : "Подключение"
                   : connected
                     ? phoneLayout
                       ? localSession ? "Без сервера" : (runtime.mode === "vpn" ? "VPN подключён" : "Прокси включён")
@@ -1693,7 +1731,7 @@ function AppWindow() {
             </div>}
             <div className="connection-actions">
               {powerButton(false)}
-              {switchReady && stopCurrent}
+              {switchReady && !connecting && stopCurrent}
             </div>
           </section>
         )}

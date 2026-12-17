@@ -268,6 +268,32 @@ textarea { scrollbar-gutter: stable; }
 .app .log-filters > .server-select { flex: 0 0 125px; }
 .app .log-heading > .follow-log { flex-shrink: 0; }
 .app .log-heading > .icon-button { flex-shrink: 0; }
+.app .log-report-menu {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  padding: 4px;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--ui-radius);
+  box-shadow: 0 4px 14px #0003;
+}
+.app .log-report-menu button {
+  display: block;
+  width: 100%;
+  min-height: var(--ui-compact-row);
+  padding: var(--ui-gap-tiny) var(--ui-space);
+  border: 0;
+  border-radius: var(--ui-item-radius);
+  color: inherit;
+  background: transparent;
+  text-align: left;
+  font-size: var(--ui-font-size);
+}
+.app.android .log-report-menu button { min-height: var(--ui-control-height); }
+.app .log-report-menu button:enabled:is(:hover, :focus-visible) { background: var(--hover); }
+.app .log-report-menu button:disabled { color: var(--muted); cursor: default; }
 .app .connections-toolbar { padding: 4px 10px; }
 .app .connections-toolbar input { width: 340px; max-width: 100%; height: 24px; padding: 0 8px; font-size: var(--ui-font-size); }
 .app .connections-scroll > p { padding: 8px 10px; font-size: var(--ui-font-size); }
