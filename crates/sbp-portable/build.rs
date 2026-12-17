@@ -10,6 +10,8 @@ const ENGINES: &[&str] = &[
     "sbp-update.exe",
     "sing-box.exe",
     "xray.exe",
+    "geoip.dat",
+    "geosite.dat",
     "libcronet.dll",
     "wintun.dll",
     "transport.receipt.json",

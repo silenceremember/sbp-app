@@ -518,3 +518,93 @@ mod replicated {
         assert!(standby.paths().is_empty());
     }
 }
+
+#[tokio::test]
+async fn happ_negotiation_is_per_subscription_and_survives_reload() {
+    use sbp_runtime::subscriptions::{refresh, refresh_replicated_as};
+    let (base, pin, server) = subscription_server(|input| {
+        let happ = input.lines().any(|v| v.to_ascii_lowercase().starts_with("user-agent: happ/"));
+        let body = if happ {
+            r#"[{"remarks":"Automatic","routing":{"balancers":[{"tag":"auto"}]},"outbounds":[{"protocol":"vless"}]},{"remarks":"Node 1","outbounds":[{"protocol":"vless","settings":{"vnext":[{"port":443}]},"streamSettings":{"network":"xhttp","security":"reality"}},{"protocol":"freedom"}]},{"remarks":"Node 2","outbounds":[{"protocol":"hysteria","settings":{"version":2,"port":8443},"streamSettings":{"network":"hysteria","security":"tls"}}]}]"#
+        } else {
+            "vless://00000000-0000-4000-8000-000000000001@192.0.2.1:443?security=none#Default"
+        };
+        std::future::ready(format!("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\nprofile-title: Example\r\nrouting: \r\n\r\n{body}",body.len()))
+    }).await;
+    let url = format!("{base}/example");
+    let (saved, profiles) = refresh_replicated_as("id", &url, &pin, None, None, &[], true)
+        .await
+        .unwrap();
+    let saved: sbp_core::subscription::SavedSubscription =
+        serde_json::from_slice(&serde_json::to_vec(&saved).unwrap()).unwrap();
+    assert!(saved.preferences.happ);
+    assert_eq!(profiles.len(), 3);
+    assert_eq!(profiles[0].summary().protocol_hint.as_deref(), Some("auto"));
+    assert_eq!(profiles[1].protocol, "custom");
+    let meta = profiles[1].summary();
+    assert_eq!(meta.transport, "xhttp");
+    assert_eq!(meta.port, 443);
+    assert_eq!(meta.tls, "reality");
+    assert_eq!(
+        profiles[2].summary().protocol_hint.as_deref(),
+        Some("hysteria2")
+    );
+    assert_eq!(profiles[2].summary().transport, "udp");
+    assert_eq!(profiles[2].summary().tls, "tls");
+    let (_, next) = refresh_replicated_as(
+        "id",
+        &url,
+        &pin,
+        Some(&saved.manifest),
+        None,
+        &[],
+        saved.preferences.happ,
+    )
+    .await
+    .unwrap();
+    assert_eq!(next.len(), 3);
+    assert_eq!(profiles[0].id, next[0].id);
+    let (ordinary, other) = refresh("other", &url, &pin, None).await.unwrap();
+    assert!(!ordinary.preferences.happ);
+    assert_eq!(other.len(), 1);
+    let legacy: sbp_core::subscription::SubscriptionPreferences =
+        serde_json::from_str("{}").unwrap();
+    assert!(!legacy.happ);
+    server.abort();
+}
+
+#[tokio::test]
+async fn happ_handles_wrapped_rules_and_rejects_landing_pages() {
+    use base64::Engine as _;
+    let body = base64::engine::general_purpose::STANDARD.encode("happ://routing/off\nvless://00000000-0000-4000-8000-000000000001@192.0.2.1:443?security=none#Node");
+    let (base, pin, server) = subscription_server(move |input| {
+        let text = if input.starts_with("GET /html ") {
+            "<!DOCTYPE html>".to_owned()
+        } else if input.starts_with("GET /encrypted ") {
+            "happ://crypt3/example".to_owned()
+        } else {
+            format!("{}\r\n{}", &body[..64], &body[64..])
+        };
+        std::future::ready(format!(
+            "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{text}",
+            text.len()
+        ))
+    })
+    .await;
+    for (path, err) in [
+        ("html", "subscription_html_response"),
+        ("encrypted", "unsupported_happ_subscription"),
+    ] {
+        assert_eq!(
+            sbp_runtime::subscriptions::refresh("id", &format!("{base}/{path}"), &pin, None)
+                .await
+                .err(),
+            Some(err)
+        );
+    }
+    let (_, p) = sbp_runtime::subscriptions::refresh("id", &format!("{base}/wrapped"), &pin, None)
+        .await
+        .unwrap();
+    assert_eq!(p.len(), 1);
+    server.abort();
+}

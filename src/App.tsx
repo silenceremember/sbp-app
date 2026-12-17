@@ -29,7 +29,7 @@ import { type TestKind } from "./api";
 import { useProfileResults } from "./profileChecks";
 import { SubscriptionAdd, useSubscriptionTrust } from "./Subscriptions";
 import { useSubscriptionLink } from "./useSubscriptionLink";
-import { isAmneziaInput, subscriptionTarget, unwrapLink } from "./subscriptionLink";
+import { isAmneziaInput, isSubscriptionLink, subscriptionTarget, unwrapLink } from "./subscriptionLink";
 import { UpdateAction, UpdateProvider } from "./Updates";
 import { WindowBar, ConnectionLog } from "./WindowChrome";
 import { useDesktopLayout } from "./useDesktopLayout";
@@ -46,7 +46,7 @@ import { profilePreview } from "./profilePreview";
 import { defaultImportGroup, groupSuggestions } from "./profileGroups";
 import { ConfigurationMenu } from "./ConfigurationMenu";
 import { PremiumActionDialog, type PremiumAction, type PremiumStatus } from "./PremiumDialog";
-import { countryAliases, pendingLocation, premiumCatalog, premiumSection, type PremiumActions } from "./premiumCatalog";
+import { countryAliases, pendingLocation, premiumCatalog, premiumSection, premiumTarget, profileProtocol, type PremiumActions } from "./premiumCatalog";
 import { usePremiumCatalog } from "./usePremiumCatalog";
 import { newDraft, type ProfileDraft } from "./api";
 import {
@@ -274,7 +274,7 @@ function AppWindow() {
   }, [library, premium.status]);
   const [importIssue, setImportIssue] = useState("");
   const amneziaKey = isAmneziaInput(importText);
-  const importingSubscription = /^(?:https?|sbp):\/\/[^\s]+$/i.test(unwrapLink(importText));
+  const importingSubscription = isSubscriptionLink(importText);
   const [importGroupOverride, setImportGroupOverride] = useState<string | null>(null);
   const suggestedGroup = useMemo(() => defaultImportGroup(importText), [importText]);
   const importGroup = importGroupOverride ?? suggestedGroup;
@@ -294,7 +294,7 @@ function AppWindow() {
     if (modal !== "import") setImportText("");
   }, [modal]);
   const [startupFailed, setStartupFailed] = useState(false);
-  const subscriptionImport = useSubscriptionTrust(task, (value) => {
+  const subscriptionImport = useSubscriptionTrust(task, importingSubscription ? importText : "", (value) => {
     accept(value);
     setSelected(value.selected);
     setImportText("");
@@ -515,7 +515,7 @@ function AppWindow() {
       (directory?.profiles ?? []).filter((p) => {
         if (!query) return true;
         const country = premium.locations.get(p.id);
-        const extra = country ? "AWG " + countryAliases(country) : "";
+        const extra = country ? country.protocol + " " + countryAliases(country) : "";
         return [p.name, p.server_label, p.server, p.port || "", p.transport, p.tls, p.protocol, profileGroup(p), extra]
           .join(" ").toLowerCase().replaceAll("ё", "е").includes(query.trim().toLowerCase().replaceAll("ё", "е"));
       }),
@@ -709,12 +709,12 @@ function AppWindow() {
         // The native command prepares the country and switches the runtime
         // under one lock. Until it succeeds the previous country is still live.
         try {
-          const prepared = await call<Library>("premium_connect", { code: country.code, preview });
+          const prepared = await call<Library>("premium_connect", { code: premiumTarget(country), preview });
           const provisioned = prepared.selected;
-          if (!provisioned || !prepared.profiles.some(p => p.id === provisioned && p.protocol === "amneziawg"))
+          if (!provisioned || !prepared.profiles.some(p => p.id === provisioned && p.protocol === profileProtocol(country.protocol)))
             throw new Error("premium_profile_expired");
           settingsWriteEpoch.current++; // Ignore library polls from before the switch.
-          premium.update({ ...status, country: country.code, profile_id: provisioned, issue: undefined });
+          premium.update({ ...status, country: country.code, protocol: country.protocol, profile_id: provisioned, issue: undefined });
           accept(prepared);
           setSelected(provisioned);
           if (showingProfiles) selection.selectOne(provisioned);
@@ -869,6 +869,13 @@ function AppWindow() {
     status: premium.status,
     locations: premium.locations,
     refresh: () => void task(() => premium.load(true)),
+    renew: () => void task(async () => {
+      const updated = await call<Library>("premium_renew");
+      settingsWriteEpoch.current++;
+      accept(updated);
+      await premium.load();
+      journal.append("Конфигурация Amnezia Premium обновлена.", "info");
+    }),
     reload: () => premium.load(),
     active: runtime.session_active && runtime.profile_id === premium.status.profile_id,
     open: action => {
@@ -911,9 +918,11 @@ function AppWindow() {
     });
   } : undefined;
   const reviewImport = (text: string) => {
-    if (/^(?:https?|sbp):\/\/[^\s]+$/i.test(unwrapLink(text))) {
+    if (isSubscriptionLink(text)) {
       try {
-        setSubscriptionDialog({ url: subscriptionTarget(text) });
+        const link = unwrapLink(text);
+        // Keep the Happ wrapper until the user can review compatibility.
+        setSubscriptionDialog({ url: /^happ:\/\//i.test(link) ? link : subscriptionTarget(link) });
       } catch (error) {
         journal.error(error);
       }
@@ -943,7 +952,7 @@ function AppWindow() {
     event.preventDefault();
     setImportIssue("");
     if (importingSubscription) {
-      void subscriptionImport.addSubscription(importText);
+      void subscriptionImport.addSubscription();
       return;
     }
     void task(async () => {
@@ -1742,6 +1751,9 @@ function AppWindow() {
           onPremium={addPremium}
           initialUrl={subscriptionDialog.url}
           replaceId={subscriptionDialog.replaceId}
+          previousHapp={subscriptionDialog.replaceId
+            ? library?.subscriptions.find((s) => s.id === subscriptionDialog.replaceId)?.preferences?.happ
+            : undefined}
           close={() => setSubscriptionDialog(null)}
           accept={(value) => {
             accept(value);
@@ -1841,6 +1853,7 @@ function AppWindow() {
                     spellCheck={false}
                   />
                 </label>
+                {subscriptionImport.happToggle}
                 {amneziaKey && <button type="button" className="button" disabled={busy}
                   onClick={() => { setImportText(""); setImportIssue(""); }}>
                   <X size={14} />Очистить ключ

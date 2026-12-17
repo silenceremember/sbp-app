@@ -1,4 +1,5 @@
 import { errorText, type TestResults } from "./api";
+import { premiumPreparationErrors } from "./premiumCatalog";
 
 // Keep the beta.36 HTTPS key and tuple format independent of download speeds.
 const storageKeys = {
@@ -29,6 +30,8 @@ function sample(kind: Kind, value: unknown): Sample | null {
   if (typeof key !== "string" || !/^[0-9a-f]{16}$/.test(key) || typeof ok !== "boolean" ||
       !Number.isSafeInteger(seconds) || seconds <= 0 || seconds > 253402300799 ||
       (ms !== null && (!Number.isSafeInteger(ms) || ms < 0 || ms > 86_400_000))) return null;
+  // Older releases stored provider rejections as failed HTTPS measurements.
+  if (!ok && premiumPreparationErrors.has(error)) return null;
   const known = !ok && typeof error === "string" && /^[a-z][a-z0-9_]{0,62}$/.test(error) && errorText(error) !== error;
   const row: Sample = [key, ok, ok ? ms : null, seconds, known ? error : null];
   if (kind === "speed") {

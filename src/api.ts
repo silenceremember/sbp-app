@@ -7,7 +7,10 @@ export const isAndroid =
   typeof navigator !== "undefined" && /Android/i.test(navigator.userAgent);
 
 export type Profile = {
+  // Only present on a derived Premium row. The endpoint can change when issued.
+  premium_country?: string;
   server_label?: string;
+  protocol_hint?: string;
   transport?: string;
   tls?: string;
   id: string;
@@ -188,6 +191,7 @@ export type Subscription = {
     refresh_seconds: number;
     use_proxy: boolean;
     ignore_routing?: boolean;
+    happ?: boolean;
   };
   id: string;
   name: string;
@@ -448,6 +452,8 @@ const errors: Record<string, string> = {
   subscription_access_denied:
     "Доступ к подписке отозван. Её подключения отключены.",
   invalid_subscription_url: "Вставьте полную ссылку на подписку.",
+  subscription_html_response: "Вместо профилей получена веб-страница. Скопируйте ссылку подписки у провайдера и проверьте формат Happ.",
+  unsupported_happ_subscription: "SBP не открывает зашифрованные ключи Happ. Запросите у провайдера обычную ссылку HTTPS.",
   invalid_subscription_bundle: "Не удалось прочитать файл .sbp. Запросите новую копию подписки.",
   import_too_large: "Размер файла подписки не должен превышать 8 МиБ.",
   subscription_not_found: "Подписки уже нет в списке.",
@@ -516,7 +522,7 @@ const errors: Record<string, string> = {
   premium_test_restore: "Не удалось обновить профиль исходной страны. Подключитесь к ней ещё раз.",
   premium_active: "Сначала отключите активное подключение Amnezia Premium.",
   premium_local_endpoint: "Amnezia вернула адрес этого компьютера вместо сервера. Подключение невозможно. Обновите подписку или выберите другую страну.",
-  premium_location: "Выберите локацию с поддержкой AmneziaWG из списка подписки.",
+  premium_location: "Обновите список локаций Amnezia и выберите доступный протокол.",
   premium_changed: "Список устройств изменился. Обновите его перед отключением.",
   premium_replace_required: "На этом ПК уже есть ключ Premium. Чтобы сменить подписку, нажмите правой кнопкой на Amnezia Premium и выберите «Забыть ключ».",
   premium_share_failed: "Не удалось передать ключ. Откройте SBP App и повторите попытку.",
@@ -583,7 +589,8 @@ const errors: Record<string, string> = {
   chain_upstream_unavailable: "Не запустился предыдущий узел цепочки.",
   awg_upstream_failed: "Для AmneziaWG в цепочке нужен рабочий UDP через предыдущий узел и IP-адрес сервера.",
   awg_profile_in_use: "Два профиля AWG в SBP используют один ключ. Отключите дубликат или выберите профиль с другим ключом.",
-  awg_handshake_timeout: "AmneziaWG не получила подтверждение от сервера. Проверьте доступность UDP и отключите этот профиль в других клиентах.",
+  awg_handshake_timeout: "AmneziaWG не получила подтверждение от сервера. Проверьте, не подключён ли этот профиль в другом клиенте."
+    + (isAndroid ? "" : " Для Amnezia Premium попробуйте обновить конфигурацию в меню подписки."),
   awg_dns_failed: "Сервер AmneziaWG подтвердил соединение, но DNS внутри туннеля не вернул адрес. Проверьте DNS профиля.",
   awg_https_failed: "AmneziaWG и DNS работают, но проверка HTTPS не прошла. Проверьте адрес теста в настройках.",
   custom_chain_hop_not_supported:

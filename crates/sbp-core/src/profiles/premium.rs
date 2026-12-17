@@ -1,7 +1,10 @@
 //! Decode only the Amnezia Gateway fields SBP needs. Do not retain provider
 //! URLs, display arbitrary configuration data, or surface parser errors.
-use super::{MAX_IMPORT, decode_amnezia_data, trim_import};
-use base64::{Engine as _, engine::general_purpose::STANDARD};
+use super::{MAX_IMPORT, Profile, decode_amnezia_data, trim_import};
+use base64::{
+    Engine as _,
+    engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+};
 use serde::Deserialize;
 use std::net::IpAddr;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
@@ -79,6 +82,7 @@ struct Gateway {
 struct Container {
     container: String,
     awg: Option<Awg>,
+    xray: Option<Xray>,
 }
 
 #[derive(Deserialize)]
@@ -97,6 +101,84 @@ enum LastConfig {
 #[derive(Deserialize, ZeroizeOnDrop)]
 struct Client {
     config: String,
+}
+
+#[derive(Deserialize)]
+struct Xray {
+    last_config: Option<serde_json::Value>,
+}
+
+// Amnezia serializes either Xray's native document or a client object
+// containing that document as JSON under "config". Never run the supplied
+// document. Only one VLESS peer is eligible for SBP's own outbound builder.
+#[derive(Deserialize)]
+struct XrayClient {
+    #[serde(rename = "clientId", default)]
+    client_id: String,
+    config: Option<serde_json::Value>,
+    outbounds: Option<Vec<Outbound>>,
+}
+
+// Gateway documents can append local helper outbounds. Only the leading
+// VLESS peer is imported. Do not retain helper settings or routing rules.
+#[derive(Deserialize)]
+#[serde(tag = "protocol", rename_all = "lowercase")]
+enum Outbound {
+    Vless(Box<VlessOutbound>),
+    Blackhole,
+    Freedom,
+    Dns,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct VlessOutbound {
+    settings: VlessSettings,
+    stream_settings: Stream,
+    proxy_settings: Option<serde::de::IgnoredAny>,
+}
+
+#[derive(Deserialize)]
+struct VlessSettings {
+    vnext: [VlessPeer; 1],
+}
+
+#[derive(Deserialize)]
+struct VlessPeer {
+    address: String,
+    port: u16,
+    users: [VlessUser; 1],
+}
+
+#[derive(Deserialize)]
+struct VlessUser {
+    id: String,
+    encryption: String,
+    #[serde(default)]
+    flow: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Stream {
+    network: String,
+    security: String,
+    reality_settings: Reality,
+    sockopt: Option<serde::de::IgnoredAny>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Reality {
+    server_name: String,
+    #[serde(alias = "password")]
+    public_key: String,
+    #[serde(default)]
+    short_id: String,
+    #[serde(default)]
+    fingerprint: String,
+    #[serde(default)]
+    spider_x: String,
 }
 
 fn gateway(text: &str, error: &'static str) -> Result<Gateway, &'static str> {
@@ -183,6 +265,178 @@ pub fn premium_key(text: &str) -> Result<PremiumKey, &'static str> {
         server_country_code: api.server_country_code,
         countries: api.available_countries,
     })
+}
+
+fn xray_client(value: serde_json::Value, id: &str) -> Result<XrayClient, &'static str> {
+    let client: XrayClient = match value {
+        serde_json::Value::String(raw) => {
+            let raw = Zeroizing::new(raw);
+            if raw.len() > MAX_INI {
+                return Err(BAD_CONFIG);
+            }
+            serde_json::from_str(trim_import(&raw))
+        }
+        object => serde_json::from_value(object),
+    }
+    .map_err(|_| BAD_CONFIG)?;
+    if !client.client_id.is_empty() && !client.client_id.eq_ignore_ascii_case(id) {
+        return Err(BAD_CONFIG);
+    }
+    Ok(client)
+}
+
+fn domain(host: &str) -> bool {
+    let host = host.strip_suffix('.').unwrap_or(host);
+    host.len() <= 253
+        && host.contains('.')
+        && !host.to_ascii_lowercase().ends_with(".localhost")
+        && host.split('.').all(|label| {
+            (1..=63).contains(&label.len())
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || c == b'-')
+        })
+        && matches!(url::Host::parse(host), Ok(url::Host::Domain(_)))
+}
+
+fn vless_peer(host: &str) -> Result<String, &'static str> {
+    let bare = host
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(host);
+    if let Ok(ip) = bare.parse::<IpAddr>() {
+        let ip = ip.to_canonical();
+        if ip.is_loopback() || ip.is_unspecified() || ip.is_multicast() {
+            return Err("premium_local_endpoint");
+        }
+        Ok(ip.to_string())
+    } else if domain(host) {
+        Ok(host.to_owned())
+    } else {
+        Err(BAD_CONFIG)
+    }
+}
+
+/// Parse a v1/config reply for the VLESS UUID sent as public_key. Unlike AWG,
+/// VLESS echoes the requested UUID directly, with no private-key substitution.
+pub fn premium_vless_profile(encoded: &str, client_id: &str) -> Result<Profile, &'static str> {
+    let id = uuid::Uuid::parse_str(client_id).map_err(|_| BAD_CONFIG)?;
+    if id.is_nil() || client_id.len() != 36 {
+        return Err(BAD_CONFIG);
+    }
+    let data = gateway(encoded, BAD_CONFIG)?;
+    let mut containers = data
+        .containers
+        .into_iter()
+        .filter(|c| c.container == "amnezia-xray");
+    let last = containers
+        .next()
+        .and_then(|c| c.xray)
+        .and_then(|x| x.last_config)
+        .ok_or(BAD_CONFIG)?;
+    if containers.next().is_some() {
+        return Err(BAD_CONFIG);
+    }
+    let mut client = xray_client(last, client_id)?;
+    if let Some(raw) = client.config.take() {
+        if client.outbounds.is_some() {
+            return Err(BAD_CONFIG);
+        }
+        client = xray_client(raw, client_id)?;
+    }
+    if client.config.is_some() {
+        return Err(BAD_CONFIG);
+    }
+    let mut outbounds = client.outbounds.ok_or(BAD_CONFIG)?.into_iter();
+    let Some(Outbound::Vless(outbound)) = outbounds.next() else {
+        return Err(BAD_CONFIG);
+    };
+    if !outbounds.all(|item| {
+        matches!(
+            item,
+            Outbound::Blackhole | Outbound::Freedom | Outbound::Dns
+        )
+    }) {
+        return Err(BAD_CONFIG);
+    }
+    let [peer] = outbound.settings.vnext;
+    let [user] = peer.users;
+    let stream = outbound.stream_settings;
+    let reality = stream.reality_settings;
+    let mut public = [0; 32];
+    if outbound.proxy_settings.is_some()
+        || stream.sockopt.is_some()
+        || stream.security != "reality"
+        || !matches!(stream.network.as_str(), "tcp" | "raw")
+        || !user.id.eq_ignore_ascii_case(client_id)
+        || user.encryption != "none"
+        || !matches!(
+            user.flow.as_str(),
+            "" | "xtls-rprx-vision" | "xtls-rprx-vision-udp443"
+        )
+        || !domain(&reality.server_name)
+        || URL_SAFE_NO_PAD.decode_slice(&reality.public_key, &mut public) != Ok(32)
+        || public == [0; 32]
+        || reality.short_id.len() > 16
+        || reality.short_id.len() % 2 != 0
+        || !reality.short_id.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return Err(BAD_CONFIG);
+    }
+    // Older Amnezia documents can contain a browser UA instead of a uTLS name.
+    let fp = reality.fingerprint;
+    let fp = if fp.is_empty() || fp.starts_with("Mozilla/5.0") {
+        "firefox".to_owned()
+    } else if identifier(&fp) {
+        fp
+    } else {
+        return Err(BAD_CONFIG);
+    };
+    let path = reality.spider_x;
+    if !path.is_empty()
+        && (!path.starts_with('/')
+            || path.starts_with("//")
+            || path.len() > 2048
+            || path.contains("://")
+            || path.contains(['$', '\\'])
+            || path.bytes().any(|b| !b.is_ascii_graphic()))
+    {
+        return Err(BAD_CONFIG);
+    }
+    let mut profile = crate::editor::Draft {
+        name: "Amnezia Premium VLESS".into(),
+        group: "Amnezia Premium".into(),
+        protocol: "vless".into(),
+        server: vless_peer(&peer.address)?,
+        port: peer.port,
+        fields: [
+            ("id", id.to_string()),
+            ("flow", user.flow),
+            ("type", stream.network),
+            ("security", stream.security),
+            ("sni", reality.server_name),
+            ("pbk", reality.public_key),
+            ("sid", reality.short_id),
+            ("fp", fp),
+            ("spx", path),
+        ]
+        .into_iter()
+        .map(|(key, value)| (key.to_owned(), value))
+        .collect(),
+        ..Default::default()
+    }
+    .build()
+    .map_err(|_| BAD_CONFIG)?;
+    // The account envelope and the provider's JSON must never be recoverable
+    // from a profile, its editable copy, or an export.
+    profile.editor = None;
+    let owner = &data.auth_data.api_key;
+    if !owner.is_empty() && profile.original.contains(owner) {
+        return Err(BAD_CONFIG);
+    }
+    Ok(profile)
 }
 
 // DNS tokens in a template refer to the top-level DNS pair. Use the provider
@@ -340,13 +594,215 @@ fn device_template(
 mod tests {
     use super::{
         BAD_CONFIG, MAX_INI, PRIVATE, device_template, premium_awg_config, premium_key,
-        premium_key_expiry,
+        premium_key_expiry, premium_vless_profile,
     };
     use base64::{
         Engine as _,
         engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
     };
     use serde_json::json;
+
+    const VLESS_ID: &str = "c57d4797-91f7-4624-85b4-374586bb6d99";
+
+    fn xray_document() -> serde_json::Value {
+        json!({
+            "inbounds": [{"listen": "0.0.0.0", "protocol": "http"}],
+            "routing": {"rules": [{"outboundTag":"external"}]},
+            "outbounds": [{
+                "protocol": "vless",
+                "settings": {"vnext": [{
+                    "address":"node.example", "port":443,
+                    "users":[{"id":VLESS_ID, "flow":"xtls-rprx-vision", "encryption":"none"}]
+                }]},
+                "streamSettings": {
+                    "network":"tcp", "security":"reality",
+                    "realitySettings":{
+                        "serverName":"example.org", "fingerprint":"chrome",
+                        "publicKey":URL_SAFE_NO_PAD.encode([13u8;32]),
+                        "spiderX":"/index", "shortId":"f0cc",
+                        "extra":"owner-only"
+                    }
+                }
+            }]
+        })
+    }
+
+    fn xray_response(last_config: serde_json::Value) -> String {
+        let data = json!({
+            "config_version":2, "format_version":1,
+            "auth_data":{"api_key":"owner-only"},
+            "api_config":{"service_type":"amnezia-premium","service_protocol":"vless"},
+            "containers":[{"container":"amnezia-xray","xray":{"last_config":last_config}}]
+        });
+        format!("vpn://{}", URL_SAFE_NO_PAD.encode(data.to_string()))
+    }
+
+    #[test]
+    fn premium_vless_imports_only_the_validated_outbound() {
+        let doc = xray_document();
+        let wrapped =
+            json!({"config":doc.to_string(), "clientId":VLESS_ID, "api_key":"owner-only"});
+        for value in [
+            doc.clone(),
+            json!(doc.to_string()),
+            wrapped.clone(),
+            json!(wrapped.to_string()),
+        ] {
+            let profile = premium_vless_profile(&xray_response(value), VLESS_ID).unwrap();
+            assert_eq!(profile.protocol, "vless");
+            assert_eq!(profile.engine, super::super::Engine::Xray);
+            assert_eq!(profile.server, "node.example");
+            assert_eq!(profile.port, 443);
+            let mut expected = doc["outbounds"][0].clone();
+            expected["streamSettings"]["network"] = json!("raw");
+            expected["streamSettings"]["realitySettings"]
+                .as_object_mut()
+                .unwrap()
+                .remove("extra");
+            assert_eq!(profile.config, expected);
+            let stored = serde_json::to_string(&profile).unwrap();
+            for forbidden in [
+                "owner-only",
+                "api_key",
+                "vpn://",
+                "inbounds",
+                "routing",
+                "outbounds",
+            ] {
+                assert!(!stored.contains(forbidden));
+            }
+            assert!(
+                !serde_json::to_string(&profile.summary())
+                    .unwrap()
+                    .contains(VLESS_ID)
+            );
+        }
+    }
+
+    #[test]
+    fn premium_vless_accepts_gateway_helpers_but_only_imports_the_peer() {
+        let mut doc = xray_document();
+        doc["outbounds"][0]["streamSettings"]["realitySettings"]["shortId"] = json!("");
+        let expected = premium_vless_profile(&xray_response(doc.clone()), VLESS_ID).unwrap();
+        for protocol in ["blackhole", "freedom", "dns"] {
+            doc["outbounds"].as_array_mut().unwrap().push(json!({
+                "tag": "discard-me", "protocol": protocol, "settings": {"extra": "owner-only"}
+            }));
+            let config = xray_response(json!(doc.to_string()));
+            let profile = premium_vless_profile(&config, VLESS_ID).unwrap();
+            assert_eq!(profile.config, expected.config);
+            assert_eq!(profile.original, expected.original);
+            let serialized = serde_json::to_string(&profile).unwrap();
+            assert!(!serialized.contains("discard-me"));
+            assert!(!serialized.contains("owner-only"));
+        }
+    }
+
+    #[test]
+    fn premium_vless_rejects_non_primary_or_additional_tunnels() {
+        let peer = xray_document()["outbounds"][0].clone();
+        let block = json!({"protocol": "blackhole"});
+        for routes in [
+            json!([]),
+            json!([block]),
+            json!([block, peer]),
+            json!([peer, block, peer]),
+            json!([peer, {"protocol":"socks","settings":{}}]),
+            json!([peer, {"protocol":"vmess","settings":{}}]),
+            json!([peer, {"protocol":"unknown"}]),
+            json!([peer, {}]),
+        ] {
+            let config = xray_response(json!({"outbounds": routes}));
+            assert_eq!(
+                premium_vless_profile(&config, VLESS_ID).err(),
+                Some(BAD_CONFIG)
+            );
+        }
+    }
+
+    #[test]
+    fn premium_vless_rejects_mismatched_credentials_and_ambiguous_routes() {
+        let doc = xray_document();
+        let other = "bbd4c181-ec0a-4a65-a269-48c60dccd4d8";
+        for id in [
+            "",
+            other,
+            "00000000-0000-0000-0000-000000000000",
+            "$XRAY_CLIENT_ID",
+        ] {
+            assert_eq!(
+                premium_vless_profile(&xray_response(doc.clone()), id).err(),
+                Some(BAD_CONFIG)
+            );
+        }
+        let wrong_id = json!({"clientId":other, "config":doc.to_string()});
+        assert_eq!(
+            premium_vless_profile(&xray_response(wrong_id), VLESS_ID).err(),
+            Some(BAD_CONFIG)
+        );
+        for (field, invalid) in [
+            ("/protocol", json!("vmess")),
+            ("/settings/vnext/0/users/0/id", json!(other)),
+            ("/settings/vnext/0/users/0/encryption", json!("unknown")),
+            (
+                "/settings/vnext/0/address",
+                json!("node.example@evil.example"),
+            ),
+            ("/settings/vnext/0/port", json!(0)),
+            ("/streamSettings/security", json!("tls")),
+            ("/streamSettings/realitySettings/publicKey", json!("bad")),
+            ("/streamSettings/realitySettings/shortId", json!("bad")),
+            (
+                "/streamSettings/realitySettings/serverName",
+                json!("example.org\nx"),
+            ),
+            (
+                "/streamSettings/realitySettings/spiderX",
+                json!("/owner-only"),
+            ),
+            (
+                "/streamSettings/realitySettings/spiderX",
+                json!("//evil.example"),
+            ),
+        ] {
+            let mut changed = doc.clone();
+            *changed["outbounds"][0].pointer_mut(field).unwrap() = invalid;
+            assert_eq!(
+                premium_vless_profile(&xray_response(changed), VLESS_ID).err(),
+                Some(BAD_CONFIG),
+                "{field}"
+            );
+        }
+        let mut duplicate = doc.clone();
+        duplicate["outbounds"]
+            .as_array_mut()
+            .unwrap()
+            .push(doc["outbounds"][0].clone());
+        let mut chained = doc.clone();
+        chained["outbounds"][0]["streamSettings"]["sockopt"] = json!({"dialerProxy":"external"});
+        for value in [
+            duplicate,
+            chained,
+            json!({"config":doc.to_string(),"outbounds":doc["outbounds"]}),
+        ] {
+            assert_eq!(
+                premium_vless_profile(&xray_response(value), VLESS_ID).err(),
+                Some(BAD_CONFIG)
+            );
+        }
+    }
+
+    #[test]
+    fn premium_vless_local_endpoints_are_never_installed() {
+        for address in ["127.0.0.1", "0.0.0.0", "[::1]", "::ffff:127.0.0.1"] {
+            let mut doc = xray_document();
+            doc["outbounds"][0]["settings"]["vnext"][0]["address"] = json!(address);
+            assert_eq!(
+                premium_vless_profile(&xray_response(doc), VLESS_ID).err(),
+                Some("premium_local_endpoint")
+            );
+        }
+    }
 
     fn native_template() -> String {
         let public = STANDARD.encode([1u8; 32]);

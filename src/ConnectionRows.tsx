@@ -536,7 +536,7 @@ export function ConnectionRows({
               {open && !count && (
                 <tr className="server-empty">
                   <td colSpan={columns}>{account
-                    ? account.status.issue ? errorText(account.status.issue) : "Нет доступных локаций AmneziaWG"
+                    ? account.status.issue ? errorText(account.status.issue) : "Нет доступных локаций AWG или VLESS"
                     : "Нет подключений"}</td>
                 </tr>
               )}

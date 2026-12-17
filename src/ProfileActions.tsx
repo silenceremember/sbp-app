@@ -10,7 +10,7 @@ import { connectionSections, profileGroup, type ConnectionSection } from "./conn
 import { invoke } from "@tauri-apps/api/core";
 import {
   ArrowUpDown, CheckCheck, CircleCheck, ClipboardPaste, Copy, CopyCheck,
-  Download, FileJson, Files, FileText, FileUp, FolderInput, Gauge, GitFork, Link2, ListFilter,
+  Download, FileDown, FileJson, Files, FileText, FileUp, FolderInput, Gauge, GitFork, Link2, ListFilter,
   ListChecks, Network, Pencil, Plus, RefreshCw, ScanQrCode, Settings2, Square, Timer,
   PanelTopClose, PanelTopOpen, ExternalLink, Share2, MonitorSmartphone, Power, KeyRound,
   Trash2, X, type LucideIcon,
@@ -54,7 +54,7 @@ const actionIcons: Record<string, LucideIcon> = {
 };
 
 function tcpServer(profile: Profile) {
-  return !!profile.server && profile.port > 0 && profile.engine !== "bypass" && profile.engine !== "awg" &&
+  return !profile.premium_country && !!profile.server && profile.port > 0 && profile.engine !== "bypass" && profile.engine !== "awg" &&
     !profile.protocol.startsWith("bypass-") &&
     !["chain", "policy", "custom", "amneziawg", "wireguard", "hysteria2", "tuic"].includes(profile.protocol);
 }
@@ -455,6 +455,7 @@ export function ProfileActions(p: Props) {
   );
   const testingCountries = target.filter(id => p.premium?.locations.has(id));
   const pending = target.some(pendingLocation);
+  const testLocation = testingCountries.length === 1 ? p.premium?.locations.get(testingCountries[0]) : undefined;
   const blocked = p.premium?.active && pending;
   const speedLimit = p.library.settings.advanced?.network?.speed_test_mib ?? defaultNetwork.speed_test_mib;
   const dialogTitle = dialog === "countries" ? "Проверка HTTPS Amnezia Premium"
@@ -567,6 +568,12 @@ export function ProfileActions(p: Props) {
                 <button role="menuitem" disabled={disabled} onClick={() => { close(); account.refresh(); }}>
                   <RefreshCw size={14} />Обновить подписку
                 </button>
+                {section && account.status.country && account.status.profile_id && (
+                  <button role="menuitem" disabled={disabled || account.active || p.connecting}
+                    onClick={() => { close(); account.renew(); }}>
+                    <FileDown size={14} />Обновить конфигурацию
+                  </button>
+                )}
                 <button role="menuitem" disabled={disabled} onClick={() => account.open("dashboard")}>
                   <ExternalLink size={14} />Открыть кабинет
                 </button>
@@ -764,7 +771,7 @@ export function ProfileActions(p: Props) {
             {dialog === "countries" || dialog === "speed" ? (
               <>
                 {blocked ? (
-                  <p>Сейчас можно проверить только подключённую страну. Чтобы проверить другие страны, сначала отключите Amnezia Premium.</p>
+                  <p>Сейчас можно проверить только активный профиль. Чтобы проверить другие страны или протоколы, сначала отключите Amnezia Premium.</p>
                 ) : dialog === "speed" ? (
                   <div className="speed-check-summary">
                     <p>{target.length > 1
@@ -777,9 +784,9 @@ export function ProfileActions(p: Props) {
                     {pending && <p>Для проверки стран Amnezia Premium может потребоваться одно место в подписке.</p>}
                   </div>
                 ) : (
-                  <p>{testingCountries.length === 1
-                    ? "SBP проверит доступ в интернет через сервер «" + p.premium?.locations.get(testingCountries[0])?.name + "»."
-                    : "SBP по очереди проверит доступ в интернет через серверы Amnezia."} Для этого ПК может потребоваться одно место в подписке.</p>
+                  <p>{testLocation
+                    ? "SBP проверит доступ в интернет через сервер «" + testLocation.name + "» по протоколу " + testLocation.protocol.toUpperCase() + "."
+                    : "SBP по очереди проверит выбранные профили Amnezia."} Для этого ПК может потребоваться одно место в подписке.</p>
                 )}
                 <div className="modal-actions">
                   <button className="button" onClick={() => setDialog(null)}>{blocked ? "Понятно" : "Отмена"}</button>

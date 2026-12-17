@@ -36,7 +36,7 @@ const (
 )
 
 // The Premium adapter implements the Amnezia 5.1.1.10 gateway payload and
-// AWG template schema. Keep this compatibility version separate from the
+// AWG and VLESS schemas. Keep this compatibility version separate from the
 // SBP client version. The caller is always identified as SBP App.
 const premiumAdapterVersion = "5.1.1.10"
 
@@ -98,6 +98,7 @@ func premiumPublicKey(data []byte) bool {
 type premiumInput struct {
 	Action, Version, Installation, GatewayKey string
 	APIKey, UserCountry, Location, Target     string
+	Protocol                                  string
 	SubscriptionStatus, GatewayState          string
 	LocalProxyPort                            uint16
 }
@@ -136,6 +137,7 @@ func readPremiumInput(in io.Reader) (premiumInput, bool) {
 		"user_country_code": &req.UserCountry, "server_country_code": &req.Location,
 		"target_uuid": &req.Target, "version": &req.Version, "gateway_key": &req.GatewayKey,
 		"subscription_status": &req.SubscriptionStatus, "gateway_state": &req.GatewayState,
+		"service_protocol": &req.Protocol,
 	}
 	for name, value := range premiumObject(raw) {
 		if name == "local_proxy_port" {
@@ -148,11 +150,15 @@ func readPremiumInput(in io.Reader) (premiumInput, bool) {
 		if field == nil || value[0] != '"' || json.Unmarshal(value, field) != nil {
 			return req, false
 		}
+		if name == "service_protocol" && req.Protocol != "awg" && req.Protocol != "vless" {
+			return req, false
+		}
 		clear(value)
 	}
 	if len(req.GatewayState) > base64.StdEncoding.EncodedLen(premiumStateLimit) || !premiumUUID(req.Installation) || !premiumVersion.MatchString(req.Version) ||
 		(req.Action != "account" && req.SubscriptionStatus != "") ||
-		(req.Action != "revoke" && req.Target != "") {
+		(req.Action != "revoke" && req.Target != "") ||
+		(req.Action != "config" && req.Protocol != "") {
 		return req, false
 	}
 	if req.Action == "catalog" {
@@ -237,6 +243,7 @@ func postPremium(req premiumInput, transport http.RoundTripper, base string) pre
 	}
 	var endpoint string
 	var private [32]byte
+	var vlessID string
 	switch req.Action {
 	case "catalog":
 		endpoint = "v1/services"
@@ -248,20 +255,35 @@ func postPremium(req premiumInput, transport http.RoundTripper, base string) pre
 		endpoint = "v1/config"
 		payload["app_version"] = premiumAdapterVersion
 		payload["is_connect_event"] = true
-		if _, err := rand.Read(private[:]); err != nil {
-			return premiumReply{Error: "premium_rejected"}
+		switch req.Protocol {
+		case "vless":
+			// Amnezia registers the Xray UUID in public_key. There is no
+			// WireGuard key pair or private-key substitution for this grant.
+			id, err := uuid.NewRandom()
+			if err != nil {
+				return premiumReply{Error: "premium_rejected"}
+			}
+			vlessID = id.String()
+			payload["public_key"] = vlessID
+			payload["service_protocol"] = "vless"
+		case "", "awg":
+			if _, err := rand.Read(private[:]); err != nil {
+				return premiumReply{Error: "premium_rejected"}
+			}
+			defer clear(private[:])
+			// WireGuard stores the clamped X25519 scalar.
+			private[0] &= 248
+			private[31] &= 127
+			private[31] |= 64
+			device, err := ecdh.X25519().NewPrivateKey(private[:])
+			if err != nil {
+				return premiumReply{Error: "premium_rejected"}
+			}
+			payload["public_key"] = base64.StdEncoding.EncodeToString(device.PublicKey().Bytes())
+			payload["service_protocol"] = "awg"
+		default:
+			return premiumReply{Error: "premium_input"}
 		}
-		defer clear(private[:])
-		// WireGuard stores the clamped X25519 scalar.
-		private[0] &= 248
-		private[31] &= 127
-		private[31] |= 64
-		device, err := ecdh.X25519().NewPrivateKey(private[:])
-		if err != nil {
-			return premiumReply{Error: "premium_rejected"}
-		}
-		payload["public_key"] = base64.StdEncoding.EncodeToString(device.PublicKey().Bytes())
-		payload["service_protocol"] = "awg"
 		payload["server_country_code"] = req.Location
 	case "revoke":
 		endpoint = "v1/revoke_config"
@@ -314,7 +336,9 @@ func postPremium(req premiumInput, transport http.RoundTripper, base string) pre
 		return premiumReply{Data: summary}
 	}
 	reply := premiumReply{Data: res.Body}
-	if req.Action == "config" {
+	if vlessID != "" {
+		reply.PrivateKey = vlessID
+	} else if req.Action == "config" {
 		reply.PrivateKey = base64.StdEncoding.EncodeToString(private[:])
 	}
 	return reply

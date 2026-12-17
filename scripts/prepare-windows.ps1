@@ -12,7 +12,14 @@ foreach ($item in $downloads) {
     $installedBinary = Join-Path $engineDir $item.Binary
     if ((Test-Path -LiteralPath $receiptPath) -and (Test-Path -LiteralPath $installedBinary)) {
         $receipt = Get-Content -LiteralPath $receiptPath -Raw | ConvertFrom-Json
-        if ($receipt.version -eq 2 -and $receipt.archive -eq $item.SHA256 -and $receipt.binary -eq (Get-FileHash -LiteralPath $installedBinary -Algorithm SHA256).Hash -and ($item.Name -ne 'sing-box' -or (Test-Path (Join-Path $engineDir 'libcronet.dll')))) {
+        $geoReady = $true
+        if ($item.Name -eq 'xray') {
+            foreach ($name in 'geoip.dat', 'geosite.dat') {
+                $file = Join-Path $engineDir $name
+                if (!(Test-Path -LiteralPath $file) -or $receipt.assets.$name -ne (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash) { $geoReady = $false }
+            }
+        }
+        if ($geoReady -and $receipt.version -eq 2 -and $receipt.archive -eq $item.SHA256 -and $receipt.binary -eq (Get-FileHash -LiteralPath $installedBinary -Algorithm SHA256).Hash -and ($item.Name -ne 'sing-box' -or (Test-Path (Join-Path $engineDir 'libcronet.dll')))) {
             Write-Host "$($item.Name): cached"
             continue
         }
@@ -27,7 +34,16 @@ foreach ($item in $downloads) {
     Copy-Item -LiteralPath $binary[0].FullName -Destination (Join-Path $engineDir $item.Binary) -Force
     Get-ChildItem -LiteralPath $expanded -Filter '*.dll' -Recurse -File | ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $engineDir $_.Name) -Force }
     Get-ChildItem -LiteralPath $expanded -File -Recurse | Where-Object { $_.Name -match '^(LICENSE|COPYING|NOTICE)' } | ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $engineDir ($item.Name + '-' + $_.Name)) -Force }
-    @{ version = 2; archive = $item.SHA256; binary = (Get-FileHash -LiteralPath $installedBinary -Algorithm SHA256).Hash } | ConvertTo-Json | Set-Content -LiteralPath $receiptPath
+    $assets = @{}
+    if ($item.Name -eq 'xray') {
+        # Use the geodata bundled in the same pinned upstream archive as Xray.
+        foreach ($name in 'geoip.dat', 'geosite.dat') {
+            $source = Join-Path $binary[0].DirectoryName $name
+            Copy-Item -LiteralPath $source -Destination (Join-Path $engineDir $name) -Force
+            $assets[$name] = (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash
+        }
+    }
+    @{ version = 2; assets = $assets; archive = $item.SHA256; binary = (Get-FileHash -LiteralPath $installedBinary -Algorithm SHA256).Hash } | ConvertTo-Json | Set-Content -LiteralPath $receiptPath
 }
 Push-Location (Join-Path $projectRoot 'engines/transport')
 try {

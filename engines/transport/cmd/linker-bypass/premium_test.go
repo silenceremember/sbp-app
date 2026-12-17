@@ -20,6 +20,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 const (
@@ -251,6 +253,67 @@ func TestPremiumActions(t *testing.T) {
 	}
 }
 
+func TestPremiumConfigProtocols(t *testing.T) {
+	key, public := testRSA(t)
+	var previous uuid.UUID
+	for _, protocol := range []string{"vless", "vless", "awg"} {
+		t.Run(protocol, func(t *testing.T) {
+			request := testRequest(public, "config")
+			request["service_protocol"] = protocol
+			request["server_country_code"] = "GL"
+			const body = `{"config":"vpn://synthetic"}`
+			var sent string
+			calls := 0
+			transport := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				calls++
+				payload, response := testEnvelope(t, r, key, body)
+				if r.URL.String() != premiumBase+"v1/config" || payload["service_protocol"] != protocol ||
+					payload["server_country_code"] != "GL" || payload["user_country_code"] != "RU" ||
+					payload["installation_uuid"] != testInstall || payload["private_key"] != nil {
+					t.Fatal("wrong protocol, country or grant fields")
+				}
+				sent, _ = payload["public_key"].(string)
+				return response, nil
+			})
+			reply := premiumRequest(strings.NewReader(testJSON(t, request)), transport)
+			if calls != 1 || reply.Error != "" || string(reply.Data) != body || sent == "" {
+				t.Fatal("expected exactly one successful device grant")
+			}
+			if protocol == "vless" {
+				id, err := uuid.Parse(sent)
+				if err != nil || sent != id.String() || sent != reply.PrivateKey ||
+					id.Version() != 4 || id.Variant() != uuid.RFC4122 || id == previous {
+					t.Fatal("expected a fresh UUID v4 shared between the gateway and the client")
+				}
+				previous = id
+			} else {
+				raw, err := base64.StdEncoding.DecodeString(reply.PrivateKey)
+				if err != nil {
+					t.Fatal("missing AWG private key")
+				}
+				device, err := ecdh.X25519().NewPrivateKey(raw)
+				if err != nil || base64.StdEncoding.EncodeToString(device.PublicKey().Bytes()) != sent {
+					t.Fatal("AWG key pair mismatch")
+				}
+			}
+		})
+	}
+}
+
+func TestPremiumVlessRejectedGrantDoesNotReturnUUID(t *testing.T) {
+	key, public := testRSA(t)
+	req := testRequest(public, "config")
+	req["service_protocol"] = "vless"
+	transport := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		_, response := testEnvelope(t, r, key, `{"http_status":409}`)
+		return response, nil
+	})
+	result := premiumRequest(strings.NewReader(testJSON(t, req)), transport)
+	if result.Error != "premium_limit" || result.Data != nil || result.PrivateKey != "" {
+		t.Fatal("rejected VLESS grant returned device data or incorrect error")
+	}
+}
+
 func TestPremiumConfigAndRevocationResponses(t *testing.T) {
 	key, public := testRSA(t)
 	for _, test := range []struct {
@@ -329,6 +392,16 @@ func TestPremiumRejectsInvalidInputBeforeNetwork(t *testing.T) {
 	}
 	// Obsolete .conf issuance must never reach the provider or reserve a slot.
 	assertFailure(testJSON(t, testRequest(public, "native_config")), "premium_input")
+	for _, value := range []string{"", "VLESS", "awg ", "vless\n", "xray", "openvpn"} {
+		req := testRequest(public, "config")
+		req["service_protocol"] = value
+		assertFailure(testJSON(t, req), "premium_input")
+	}
+	for _, action := range []string{"account", "catalog", "revoke", "revoke_native_config"} {
+		req := testRequest(public, action)
+		req["service_protocol"] = "vless"
+		assertFailure(testJSON(t, req), "premium_input")
+	}
 	for _, action := range []string{"config", "revoke", "revoke_native_config"} {
 		req := testRequest(public, action)
 		req["subscription_status"] = "active"

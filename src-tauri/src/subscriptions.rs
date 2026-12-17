@@ -95,10 +95,9 @@ async fn download(
     pin: &str,
     mirrors: &[PanelMirror],
     old: Option<&SavedSubscription>,
-    proxy_override: Option<bool>,
+    preferences: &subscription::SubscriptionPreferences,
 ) -> Result<SubscriptionData, &'static str> {
-    let use_proxy = proxy_override.unwrap_or_else(|| old.is_some_and(|s| s.preferences.use_proxy));
-    let proxy_port = if use_proxy {
+    let proxy_port = if preferences.use_proxy {
         let status = state.runtime.status().await;
         if status.state != "connected" {
             return Err("subscription_proxy_not_connected");
@@ -109,13 +108,14 @@ async fn download(
     };
     tokio::time::timeout(
         std::time::Duration::from_secs(90),
-        sbp_runtime::subscriptions::refresh_replicated(
+        sbp_runtime::subscriptions::refresh_replicated_as(
             id,
             url,
             pin,
             old.map(|s| &s.manifest),
             proxy_port,
             mirrors,
+            preferences.happ,
         ),
     )
     .await
@@ -165,7 +165,11 @@ async fn update(
     route: RefreshRoute,
 ) -> Result<(), String> {
     let id = old.id.as_str();
-    let fetch = |proxy| {
+    let fetch = |proxy| async move {
+        let options = subscription::SubscriptionPreferences {
+            use_proxy: proxy,
+            ..old.preferences.clone()
+        };
         download(
             state,
             id,
@@ -173,8 +177,9 @@ async fn update(
             &old.certificate_sha256,
             &old.mirrors,
             Some(old),
-            Some(proxy),
+            &options,
         )
+        .await
     };
     let mut result = fetch(route != RefreshRoute::Direct).await;
     if route == RefreshRoute::ConnectedFirst && result.as_ref().is_err_and(|e| transient(e)) {
@@ -571,9 +576,10 @@ async fn import_subscription(
     pin: &str,
     replace_id: Option<&str>,
     file: Option<&str>,
+    happ: Option<bool>,
 ) -> Result<LibraryView, String> {
     let _operation = state.subscriptions.lock().await;
-    let (url, pin, old, mirrors) = {
+    let (url, pin, mut old, mirrors) = {
         let guard = state.store.lock().map_err(|_| "state_unavailable")?;
         let saved = &guard
             .as_ref()
@@ -584,14 +590,33 @@ async fn import_subscription(
             import_target(input, pin, replace_id, saved, file.is_some())?;
         (url, pin, existing.cloned(), mirrors)
     };
+    let mut preferences = old
+        .as_ref()
+        .map(|s| s.preferences.clone())
+        .unwrap_or_default();
+    if let Some(mode) = happ {
+        preferences.happ = mode && SubscriptionSource::parse(url).is_err();
+        if let Some(entry) = old.as_mut() {
+            entry.preferences.happ = preferences.happ;
+        }
+    }
     let old = old.as_ref();
     let id = old
         .map(|s| s.id.clone())
         .unwrap_or_else(subscription::new_id);
     let candidate = match file {
         Some(text) => bundle::import(text, &id, url, &pin, &mirrors, old.map(|s| &s.manifest)),
-        None => download(state, &id, url, &pin, &mirrors, old, None).await,
+        None => download(state, &id, url, &pin, &mirrors, old, &preferences).await,
     };
+    commit_import(state, old, candidate, file.is_some()).await
+}
+
+async fn commit_import(
+    state: &AppState,
+    old: Option<&SavedSubscription>,
+    candidate: Result<SubscriptionData, &'static str>,
+    offline: bool,
+) -> Result<LibraryView, String> {
     let (mut saved, mut profiles) = match candidate {
         Err("subscription_access_denied") if old.is_some() => {
             return Err("subscription_replacement_denied".into());
@@ -602,11 +627,11 @@ async fn import_subscription(
     let changed = {
         let guard = state.store.lock().map_err(|_| "state_unavailable")?;
         let library = &guard.as_ref().ok_or("settings_loading")?.library;
-        validate_candidate(library, old, &saved, &profiles, file.is_some())?;
+        validate_candidate(library, old, &saved, &profiles, offline)?;
         if let Some(old) = old {
             retain_preferences(library, old, &mut saved, &mut profiles);
         }
-        changed_profiles(library, &id, &profiles)
+        changed_profiles(library, &saved.id, &profiles)
     };
     if session_uses(state, &changed).await {
         return Err("subscription_in_use".into());
@@ -622,9 +647,10 @@ pub async fn add_subscription(
     url: String,
     pin: String,
     replace_id: Option<String>,
+    happ: Option<bool>,
     state: State<'_, AppState>,
 ) -> Result<LibraryView, String> {
-    import_subscription(&state, &url, &pin, replace_id.as_deref(), None).await
+    import_subscription(&state, &url, &pin, replace_id.as_deref(), None, happ).await
 }
 
 #[tauri::command]
@@ -634,7 +660,7 @@ pub async fn import_subscription_file(
     state: State<'_, AppState>,
 ) -> Result<LibraryView, String> {
     let link = bundle::link(&text)?;
-    import_subscription(&state, &link, "", replace_id.as_deref(), Some(&text)).await
+    import_subscription(&state, &link, "", replace_id.as_deref(), Some(&text), None).await
 }
 
 #[tauri::command]
@@ -899,6 +925,37 @@ pub async fn update_subscription_preferences(
         return Err("invalid_subscription_preferences".into());
     }
     let _operation = state.subscriptions.lock().await;
+    // Test a change of format atomically. An incompatible response (including
+    // a denial for this User-Agent) must not withdraw the last working feed.
+    let change = {
+        let guard = state.store.lock().map_err(|_| "state_unavailable")?;
+        let saved = guard
+            .as_ref()
+            .ok_or("settings_loading")?
+            .library
+            .subscriptions
+            .iter()
+            .find(|s| s.id == id)
+            .ok_or("subscription_not_found")?;
+        if preferences.happ && saved.manifest.schema != "sbp.external.v1" {
+            return Err("invalid_subscription_preferences".into());
+        }
+        (saved.preferences.happ != preferences.happ).then(|| saved.clone())
+    };
+    if let Some(mut old) = change {
+        old.preferences = preferences;
+        let candidate = download(
+            &state,
+            &id,
+            &old.url,
+            &old.certificate_sha256,
+            &old.mirrors,
+            Some(&old),
+            &old.preferences,
+        )
+        .await;
+        return commit_import(&state, Some(&old), candidate, false).await;
+    }
     let mut guard = state.store.lock().map_err(|_| "state_unavailable")?;
     let store = guard.as_mut().ok_or("settings_loading")?;
     store.transaction(|lib| {

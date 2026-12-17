@@ -10,6 +10,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use sbp_core::{
     profiles::{
         PremiumCountry, PremiumKey, Profile, premium_awg_config, premium_key, premium_key_expiry,
+        premium_vless_profile,
     },
     storage::{Library, LibraryView},
 };
@@ -55,6 +56,7 @@ struct Record {
     profile_id: String,
     #[serde(default)]
     profile_digest: String,
+    // Stable target key. A bare country is the original AWG format.
     #[serde(default)]
     country: String,
     #[serde(default)]
@@ -135,6 +137,19 @@ struct Country {
     protocols: Vec<String>,
 }
 
+// Provider codes cannot contain a colon. Never pass the UI suffix to the API.
+fn split_target(target: &str) -> (&str, &'static str) {
+    match target.strip_suffix(":vless") {
+        Some(code) => (code, "vless"),
+        None => (target, "awg"),
+    }
+}
+
+struct SelectedCountry {
+    code: String,
+    name: String,
+}
+
 fn countries(items: &[PremiumCountry], secret: &str) -> Vec<Country> {
     let mut seen = HashSet::new();
     items
@@ -203,6 +218,8 @@ pub struct Status {
     #[serde(skip_serializing_if = "Option::is_none")]
     country: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    protocol: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     active: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     limit: Option<u32>,
@@ -218,7 +235,9 @@ impl Status {
     fn link_profile(&mut self, lib: &Library, record: &Record) {
         if managed_index(lib, record).is_some() {
             self.profile_id = Some(record.profile_id.clone());
-            self.country = (!record.country.is_empty()).then(|| record.country.clone());
+            let (country, protocol) = split_target(&record.country);
+            self.country = (!country.is_empty()).then(|| country.to_owned());
+            self.protocol = (!country.is_empty()).then_some(protocol);
         }
     }
 }
@@ -519,16 +538,22 @@ impl Account {
         Ok(status)
     }
 
-    fn country(&self, code: &str) -> Result<&Country> {
-        self.view
+    fn country(&self, target: &str) -> Result<SelectedCountry> {
+        let (code, protocol) = split_target(target);
+        let country = self
+            .view
             .countries
             .iter()
             .find(|c| {
                 c.code == code
-                    && (c.protocols.is_empty()
-                        || c.protocols.iter().any(|p| p.eq_ignore_ascii_case("awg")))
+                    && ((c.protocols.is_empty() && protocol == "awg")
+                        || c.protocols.iter().any(|p| p.eq_ignore_ascii_case(protocol)))
             })
-            .ok_or("premium_location")
+            .ok_or("premium_location")?;
+        Ok(SelectedCountry {
+            code: target.to_owned(),
+            name: country.name.clone(),
+        })
     }
 }
 
@@ -586,6 +611,8 @@ struct Request<'a> {
     user_country_code: &'a str,
     server_country_code: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
+    service_protocol: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     target_uuid: Option<&'a str>,
     version: &'static str,
     gateway_key: &'static str,
@@ -609,6 +636,12 @@ async fn send(
             None => ("revoke_native_config", dev.code.as_str(), None),
         },
     };
+    let (code, service_protocol) = if action == "config" {
+        let (country, protocol) = split_target(code);
+        (country, Some(protocol))
+    } else {
+        (code, None)
+    };
     let local_proxy_port = sbp_runtime::local_http_proxy_port("gw.amnezia.org");
     // Never use another path when the user explicitly configured a proxy.
     let route_file = if local_proxy_port.is_none() {
@@ -625,6 +658,7 @@ async fn send(
         installation_uuid: installation,
         user_country_code: &key.user_country_code,
         server_country_code: code,
+        service_protocol,
         target_uuid: target,
         version: env!("CARGO_PKG_VERSION"),
         gateway_key: GATEWAY_PUBLIC_KEY,
@@ -850,6 +884,55 @@ pub async fn premium_forget(
     Ok(Status::default())
 }
 
+/// Explicitly replace only the current, disconnected device's configuration.
+/// A catalogue refresh must never issue a configuration or change locations.
+#[tauri::command]
+pub async fn premium_renew(
+    app: AppHandle,
+    session: State<'_, Session>,
+    state: State<'_, AppState>,
+) -> Result<LibraryView> {
+    let _operation = state.connection.try_lock().map_err(|_| "premium_busy")?;
+    let _slot = state
+        .profile_testing
+        .try_lock()
+        .map_err(|_| "profile_test_busy")?;
+    let _gateway = session.1.try_lock().map_err(|_| "premium_busy")?;
+    let mut cached = session.0.lock().await;
+    let path = Record::location(&app)?;
+    let mut record = Record::read(&path)?;
+    let key = record.credentials()?;
+    if !cached.same_account(&key) || record.country.is_empty() {
+        return Err(CHANGED);
+    }
+    if is_active(&state, &record).await {
+        return Err("premium_active");
+    }
+    let aliases = {
+        let guard = state.store.lock().map_err(|_| "state_unavailable")?;
+        let lib = &guard.as_ref().ok_or("settings_loading")?.library;
+        let index = managed_index(lib, &record).ok_or(CHANGED)?;
+        checks::device_aliases(lib, Some(&lib.profiles[index]))
+    };
+    for alias in aliases {
+        if state.runtime.uses_profile(&alias).await {
+            return Err("premium_active");
+        }
+    }
+    cached.remember(lookup(&app, &record, &key).await);
+    if let Some(error) = cached.view.issue {
+        return Err(error);
+    }
+    if !cached.view.devices.iter().any(|d| d.current) {
+        return Err("premium_inactive");
+    }
+    let country = cached.country(&record.country)?;
+    cached.grant_result(
+        &key,
+        provision(&app, &state, &mut record, &key, &country, false).await,
+    )
+}
+
 #[tauri::command]
 pub async fn premium_revoke(
     app: AppHandle,
@@ -917,7 +1000,7 @@ fn install(
     lib: &mut Library,
     record: &mut Record,
     mut profile: Profile,
-    country: &Country,
+    country: &SelectedCountry,
 ) -> Result<()> {
     // Replace only our own unchanged profile. Preserve its ID for shortcuts,
     // settings and routing rules. A manually edited copy is never overwritten.
@@ -947,7 +1030,7 @@ fn managed_index(lib: &Library, record: &Record) -> Option<usize> {
     lib.profiles.iter().position(|p| {
         p.id == record.profile_id
             && p.source.is_none()
-            && p.protocol == "amneziawg"
+            && matches!(p.protocol.as_str(), "amneziawg" | "vless")
             && digest(p) == record.profile_digest
     })
 }
@@ -964,7 +1047,7 @@ fn full(view: &Status) -> bool {
         .is_some_and(|limit| view.active.unwrap_or(view.devices.len() as u32) >= limit)
 }
 
-// Premium profiles have a remote AWG peer. A local address can appear in
+// Premium profiles must point to a remote peer. A local address can appear in
 // the response even when the account request succeeded. Never install it,
 // or retry it as a cached peer. Manually configured tunnels are unaffected.
 fn remote_peer(server: &str) -> bool {
@@ -981,7 +1064,7 @@ async fn request_profile(
     app: &AppHandle,
     record: &Record,
     key: &PremiumKey,
-    country: &Country,
+    country: &SelectedCountry,
 ) -> Result<(Profile, Option<i64>)> {
     let reply = send(
         app,
@@ -990,14 +1073,31 @@ async fn request_profile(
         Action::Config(&country.code),
     )
     .await?;
+    parse_grant(reply, key, country)
+}
+
+fn parse_grant(
+    reply: Reply,
+    key: &PremiumKey,
+    country: &SelectedCountry,
+) -> Result<(Profile, Option<i64>)> {
     let private = Zeroizing::new(reply.private_key);
     let data = reply.data.ok_or(INVALID)?;
     let encoded = data["config"].as_str().ok_or(INVALID)?;
-    let ini = Zeroizing::new(premium_awg_config(encoded, &private)?);
-    if ini.contains(&key.api_key) {
-        return Err(INVALID);
-    }
-    let profile = premium_device_config(&ini)?;
+    let profile = if split_target(&country.code).1 == "vless" {
+        let profile = premium_vless_profile(encoded, &private)?;
+        let exported = Zeroizing::new(serde_json::to_string(&profile).map_err(|_| INVALID)?);
+        if exported.contains(&key.api_key) {
+            return Err(INVALID);
+        }
+        profile
+    } else {
+        let ini = Zeroizing::new(premium_awg_config(encoded, &private)?);
+        if ini.contains(&key.api_key) {
+            return Err(INVALID);
+        }
+        premium_device_config(&ini)?
+    };
     if !remote_peer(&profile.server) {
         return Err("premium_local_endpoint");
     }
@@ -1009,7 +1109,7 @@ async fn provision(
     state: &AppState,
     record: &mut Record,
     key: &PremiumKey,
-    country: &Country,
+    country: &SelectedCountry,
     use_selected: bool,
 ) -> Result<LibraryView> {
     let path = Record::location(app)?;
@@ -1125,7 +1225,7 @@ async fn prepare_country(
         }
         Err(other) => return Err(other),
     }
-    let country = cached.country(code)?.clone();
+    let country = cached.country(code)?;
     let current = cached.view.devices.iter().any(|d| d.current);
     if cached.fresh() && !current && full(&cached.view) {
         return Err("premium_limit");
@@ -1153,10 +1253,11 @@ pub(super) async fn renew_if_due(app: &AppHandle, state: &AppState, id: &str) ->
     {
         let guard = state.store.lock().map_err(|_| "state_unavailable")?;
         if !guard.as_ref().is_some_and(|s| {
-            s.library
-                .profiles
-                .iter()
-                .any(|p| p.id == id && p.protocol == "amneziawg" && p.source.is_none())
+            s.library.profiles.iter().any(|p| {
+                p.id == id
+                    && matches!(p.protocol.as_str(), "amneziawg" | "vless")
+                    && p.source.is_none()
+            })
         }) {
             return Ok(());
         }
@@ -1206,7 +1307,7 @@ pub(super) async fn renew_if_due(app: &AppHandle, state: &AppState, id: &str) ->
     if !cached.view.devices.iter().any(|d| d.current) {
         return Err("premium_inactive");
     }
-    let country = cached.country(&record.country)?.clone();
+    let country = cached.country(&record.country)?;
     cached.grant_result(
         &key,
         provision(app, state, &mut record, &key, &country, false).await,
@@ -1253,6 +1354,7 @@ mod tests {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("engines/sbp-transport.exe");
         let body = serde_json::to_vec(&Request {
             action: "catalog",
+            service_protocol: None,
             api_key: "",
             installation_uuid: &Uuid::new_v4().to_string(),
             user_country_code: "",
@@ -1550,6 +1652,53 @@ mod tests {
     }
 
     #[test]
+    fn protocol_changes_replace_the_managed_profile_but_keep_the_stable_id() {
+        let mut lib = Library::default();
+        let mut record = Record::new();
+        let mut status = Status::default();
+        let vless = sbp_core::profiles::import(
+            "vless://ac59c13d-3e51-46ce-a93f-e6f0e700cacc@v.example.org:443?security=tls&type=tcp",
+        )
+        .unwrap()
+        .remove(0);
+        let location = SelectedCountry {
+            code: "GL:vless".into(),
+            name: "Greenland".into(),
+        };
+        install(&mut lib, &mut record, vless, &location).unwrap();
+        let id = record.profile_id.clone();
+        assert_eq!(managed_index(&lib, &record), Some(0));
+        status.link_profile(&lib, &record);
+        assert_eq!(status.country.as_deref(), Some("GL"));
+        assert_eq!(status.protocol, Some("vless"));
+        let public = STANDARD.encode([1u8; 32]);
+        let private = STANDARD.encode([2u8; 32]);
+        let profile = premium_device_config(&format!(
+            "[Interface]
+PrivateKey = {private}
+Address = 10.1.1.2/32
+Jc = 5
+[Peer]
+PublicKey = {public}
+AllowedIPs = 0.0.0.0/0
+Endpoint = example.org:443
+"
+        ))
+        .unwrap();
+        let awg = SelectedCountry {
+            code: "GL".into(),
+            name: "Greenland".into(),
+        };
+        install(&mut lib, &mut record, profile, &awg).unwrap();
+        status.link_profile(&lib, &record);
+        assert_eq!(status.protocol, Some("awg"));
+        assert_eq!(lib.profiles.len(), 1);
+        assert_eq!(record.profile_id, id);
+        assert_eq!(record.country, "GL");
+        assert_eq!(managed_index(&lib, &record), Some(0));
+    }
+
+    #[test]
     fn importing_a_location_updates_only_the_managed_device() {
         let key = premium_key(&example()).unwrap();
         let mut record = Record::new();
@@ -1567,7 +1716,7 @@ mod tests {
             let encoded = URL_SAFE_NO_PAD.encode(item.to_string());
             let ini = premium_awg_config(&encoded, &private).unwrap();
             let device = premium_device_config(&ini).unwrap();
-            install(&mut lib, &mut record, device, country).unwrap();
+            install(&mut lib, &mut record, device, &country).unwrap();
             let mut view = location.view.clone();
             view.link_profile(&lib, &record);
             assert_eq!(view.profile_id.as_ref(), lib.selected.as_ref());

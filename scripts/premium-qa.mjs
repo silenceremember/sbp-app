@@ -43,7 +43,10 @@ const server = await createServer({
         mockWindows("main");
         const profile = { id: "qa-device", server: "de.example.invalid", port: 443 };
         const empty = { saved: false, native: false, countries: [], devices: [] };
-        const countries = [
+        const countries = sessionStorage.getItem("qa-account") === "dual" ? [
+          { code: "GL", name: "Greenland", protocols: ["vless"] },
+          { code: "nl", name: "Netherlands", protocols: ["awg", "vless"] },
+        ] : [
           { code: "de", name: "Германия", protocols: ["awg", "OpenVPN"] },
           { code: "nl", name: "Нидерланды", protocols: ["AWG"] },
           { code: "fr", name: "Франция", protocols: ["OpenVPN"] },
@@ -68,6 +71,14 @@ const server = await createServer({
         });
         const restore = sessionStorage.getItem("qa-account");
         let account = restore ? fixture(restore) : empty;
+        const libraryView = async () => {
+          const library = await demo.call("library");
+          const installed = library.profiles.find(p => p.id === account.profile_id);
+          if (installed && account.protocol === "vless") {
+            Object.assign(installed, { protocol: "vless", engine: "xray", tls: "reality", transport: "tcp" });
+          }
+          return library;
+        };
         mockIPC(async (command, args) => {
           if (command === "premium_share") {
             if (!account.saved || Object.keys(args ?? {}).length !== 1 || !["copy", "qr", "file"].includes(args?.format)) {
@@ -89,7 +100,8 @@ const server = await createServer({
             window.actions.push(command + (detail === undefined ? "" : ":" + detail));
           }
           switch (command) {
-            case "library": window.libraryReads++; return demo.call(command, args);
+            case "library": window.libraryReads++; return libraryView();
+            case "premium_renew": return libraryView();
             case "active_connections":
             case "engine_events":
             case "traffic_events": return [];
@@ -123,7 +135,7 @@ const server = await createServer({
                 const speed = kind === "speed" && !failed;
                 args.events.onmessage({ code, result: {
                   kind, ok: !failed, error: failed ? "test_timeout" : null,
-                  latency_ms: failed ? null : code === "de" ? 61 : 73,
+                  latency_ms: failed ? null : code.endsWith(":vless") ? 34 : code === "de" ? 61 : 73,
                   bytes: speed ? 10 * 1024 * 1024 : 0,
                   mbps: speed ? code === "de" ? 45.5 : 63.2 : null,
                   tested_at: Math.floor(Date.now() / 1000),
@@ -137,7 +149,7 @@ const server = await createServer({
               return account = { ...account, active: account.active - 1, devices: account.devices.filter(d => d.id !== args.id) };
             case "premium_connect": {
               if (window.failPrepare) throw "premium_limit";
-              if (!["nl", "de"].includes(args.code) || !account.native) throw "premium_location";
+              if (!["nl", "de", "nl:vless", "GL:vless"].includes(args.code) || !account.native) throw "premium_location";
               // Premium uses one stable local profile ID, even across country switches.
               if (!window.realId) {
                 const library = await demo.call("import_profiles", {
@@ -145,9 +157,10 @@ const server = await createServer({
                 });
                 window.realId = library.profiles.at(-1).id;
               }
-              account = { ...account, country: args.code, profile_id: window.realId };
+              const [country, protocol = "awg"] = args.code.split(":");
+              account = { ...account, country, protocol, profile_id: window.realId };
               await demo.call("connect_profile", { id: window.realId, preview: args.preview });
-              return demo.call("library");
+              return libraryView();
             }
             case "open_premium":
               if (args.useSaved !== account.saved) throw "premium_dashboard_unavailable";
@@ -766,6 +779,62 @@ try {
   await expect(row("bg")).not.toContainText("Ошибка");
   assert.deepEqual(await sweeps(), []);
   assert.deepEqual(await sweeps("speed"), []);
+  await page.evaluate(() => sessionStorage.setItem("qa-account", "dual"));
+  await page.reload();
+  const renewal = "Обновить конфигурацию";
+  const greenland = row("GL:vless");
+  await expect(greenland).toContainText("Гренландия");
+  await expect(greenland.locator("[data-protocol-id]")).toHaveText(["VLESS"]);
+  await expect(row("nl").locator("[data-protocol-id]")).toHaveText(["AWG", "VLESS"]);
+  await openContext(group);
+  await expect(item(renewal)).toHaveCount(0);
+  await esc();
+  await search.fill("Greenland");
+  await expect(greenland).toBeVisible();
+  await expect(row("nl")).toHaveCount(0);
+  await search.fill("");
+  await runMethod("HTTPS через профиль");
+  await btn("Проверить (3)").click();
+  await expect(row("nl")).toContainText("73 мс");
+  assert.deepEqual(await sweeps(), [["GL:vless", "nl", "nl:vless"]]);
+  await check("dual-protocol", group);
+  const target = page.locator('[data-protocol-id="amnezia:premium:nl:vless"]');
+  await target.dblclick();
+  await expect(row("nl:vless")).toContainText("34 мс");
+  await orb.click();
+  const activeProfile = page.locator(".server-entry.connected");
+  await expect(activeProfile.locator(".protocol-block.live")).toHaveText("VLESS");
+  await expect(caption).toContainText("VLESS");
+  await expect(activeProfile.locator(".tls-column")).toContainText("reality");
+  await openContext(group);
+  await expect(item(renewal)).toBeDisabled();
+  await esc();
+  await activeProfile.locator('[data-protocol-id="amnezia:premium:nl"]').dblclick();
+  await expect(activeProfile.locator(".protocol-block.live")).toHaveText("AWG");
+  await expect(caption).toContainText("AWG");
+  await target.dblclick();
+  await expect(activeProfile.locator(".protocol-block.live")).toHaveText("VLESS");
+  await expect(caption).toContainText("VLESS");
+  assert.deepEqual((await calls()).filter(c => c.startsWith("premium_connect:")),
+    ["premium_connect:nl:vless", "premium_connect:nl", "premium_connect:nl:vless"]);
+  await orb.click();
+  await expect(orb).toHaveAccessibleName("Подключить");
+  await openContext(group);
+  await expect(item(renewal)).toBeEnabled();
+  await check("renew-config", context);
+  const beforeRenew = (await calls()).length;
+  await item(renewal).click();
+  await expect.poll(() => count("premium_renew")).toBe(1);
+  await expect.poll(async () => (await calls()).slice(beforeRenew)).toContain("premium_status");
+  assert(!(await calls()).slice(beforeRenew).some(c => c.startsWith("connect_profile") || c.startsWith("premium_connect")));
+  await expect(orb).toHaveAccessibleName("Подключить");
+  await expect(caption).toContainText("VLESS");
+  await expect(page.locator(".server-entry").filter({hasText:"Нидерланды"})).toContainText("34 мс");
+  await page.reload();
+  await expect(row("nl:vless")).toContainText("34 мс");
+  await row("nl:vless").locator('[data-protocol-id="amnezia:premium:nl"]').dblclick();
+  await expect(row("nl")).toContainText("73 мс");
+  assert.deepEqual(await sweeps(), []);
   assert.deepEqual(errors, []);
   console.log("Premium library, sharing, QR, devices, switching, HTTPS, download checks and cached results passed at 1180, 360 and 320 px");
 } finally {

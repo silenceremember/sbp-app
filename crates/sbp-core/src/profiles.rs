@@ -8,6 +8,7 @@ use uuid::Uuid;
 mod premium;
 pub use premium::{
     PremiumCountry, PremiumKey, premium_awg_config, premium_key, premium_key_expiry,
+    premium_vless_profile,
 };
 
 const MAX_IMPORT: usize = 8 * 1024 * 1024;
@@ -40,6 +41,10 @@ pub struct Profile {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ProfileSummary {
+    // Metadata only. A complete Xray document must still run as a custom
+    // profile so its routing, balancer and DNS remain intact.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protocol_hint: Option<String>,
     pub server_label: String,
     pub transport: String,
     pub tls: String,
@@ -137,7 +142,8 @@ impl Profile {
             ),
             _ => ("", ""),
         };
-        ProfileSummary {
+        let mut summary = ProfileSummary {
+            protocol_hint: None,
             server_label: self.server.clone(),
             transport: if [
                 "tcp",
@@ -172,8 +178,60 @@ impl Profile {
             group: self.group.clone(),
             source: self.source.clone(),
             warnings: self.warnings.clone(),
+        };
+        if self.engine == Engine::Xray && self.protocol == "custom" && self.source.is_some() {
+            describe_xray(&self.config, &mut summary);
         }
+        summary
     }
+}
+
+fn describe_xray(config: &Value, summary: &mut ProfileSummary) {
+    if config["routing"]["balancers"]
+        .as_array()
+        .is_some_and(|b| !b.is_empty())
+    {
+        summary.protocol_hint = Some("auto".into());
+        return;
+    }
+    let mut peers = config["outbounds"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|o| {
+            !matches!(
+                o["protocol"].as_str(),
+                Some("dns" | "freedom" | "blackhole")
+            )
+        });
+    let Some(o) = peers.next() else { return };
+    if peers.next().is_some() {
+        return;
+    }
+    let (label, peer) = match o["protocol"].as_str() {
+        Some(p @ ("vless" | "vmess")) => (p, &o["settings"]["vnext"][0]),
+        Some(p @ ("shadowsocks" | "trojan")) => (p, &o["settings"]["servers"][0]),
+        Some("hysteria") if o["settings"]["version"] == 2 => ("hysteria2", &o["settings"]),
+        _ => return,
+    };
+    let stream = &o["streamSettings"];
+    summary.protocol_hint = Some(label.to_owned());
+    summary.port = peer["port"]
+        .as_u64()
+        .and_then(|n| u16::try_from(n).ok())
+        .unwrap_or_default();
+    summary.transport = match stream["network"].as_str() {
+        Some("hysteria") => "udp",
+        Some(s @ ("ws" | "grpc" | "xhttp" | "kcp" | "httpupgrade" | "http" | "quic")) => s,
+        Some("tcp" | "raw") | None => "tcp",
+        _ => "",
+    }
+    .into();
+    summary.tls = match stream["security"].as_str() {
+        Some(s @ ("tls" | "reality")) => s,
+        _ => "none",
+    }
+    .into();
 }
 
 fn decode64_bytes(value: &str) -> Result<Vec<u8>, &'static str> {

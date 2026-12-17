@@ -678,6 +678,7 @@ export class DemoBackend {
           : "external";
         this.library.subscriptions.push({
           kind,
+          ...(kind === "external" && { preferences: { name: "", refresh_seconds: 0, use_proxy: false, happ: !!args.happ } }),
           id,
           name: "Новая подписка",
           server: "subscription.example.invalid",

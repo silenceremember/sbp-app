@@ -126,8 +126,8 @@ function premiumChecks(): PremiumActions {
     { code: "nl", name: "Нидерланды", protocols: ["awg"] }];
   return {
     status: { saved: true, native: true, countries, profile_id: "a", country: "de", devices: [] },
-    locations: new Map([["a", countries[0]], [locationKey("nl"), countries[1]]]),
-    active: false, refresh: vi.fn(), reload: vi.fn().mockResolvedValue(null),
+    locations: new Map([["a", { ...countries[0], protocol: "awg" }], [locationKey("nl"), { ...countries[1], protocol: "awg" }]]),
+    active: false, refresh: vi.fn(), renew: vi.fn(), reload: vi.fn().mockResolvedValue(null),
     connect: vi.fn(), open: vi.fn(),
   };
 }
@@ -167,9 +167,9 @@ test("manual country checks consume a single ordered batch and ignore late resul
     expect(premium.reload).toHaveBeenCalledTimes(1);
     expect(result).toHaveBeenCalledTimes(1);
     expect(result).toHaveBeenCalledWith("a", expect.objectContaining({ latency_ms: 87 }));
-    expect(progress).toHaveBeenLastCalledWith({ done: 1, total: 2, name: "Amnezia Premium (Нидерланды)" });
+    expect(progress).toHaveBeenLastCalledWith({ done: 1, total: 2, name: "Amnezia Premium (Нидерланды) AWG" });
     expect(append.mock.calls.map(args => args[0])).toEqual([
-      "HTTPS  Amnezia Premium (Германия)  87 мс", "Проверка HTTPS остановлена, завершено 1 из 2",
+      "HTTPS  Amnezia Premium (Германия) AWG  87 мс", "Проверка HTTPS остановлена, завершено 1 из 2",
     ]);
   } finally { vi.unstubAllGlobals(); }
 });
@@ -303,6 +303,44 @@ test.each([
   await runProfileTests({ library, result: vi.fn() }, [...ids], kind, vi.fn(), { current: false }, vi.fn());
   expect(vi.mocked(call).mock.calls).toEqual(ids.map(id => ["test_profile", { id, kind }]));
 });
+
+test.each(["delay", "speed"] as const)("keeps %s readings separate for AWG and VLESS on the same Premium server", async kind => {
+  windows();
+  const premium = premiumChecks(), result = vi.fn(), append = vi.fn();
+  const id = locationKey("de:vless");
+  const country = premium.locations.get("a")!;
+  premium.locations = new Map([...premium.locations, [id, { ...country, protocol: "vless" }]]);
+  vi.mocked(call).mockImplementationOnce(async (command, args) => {
+    expect(command).toBe("premium_test_countries");
+    expect(args?.codes).toEqual(["de", "de:vless"]);
+    const events = args?.events as Events;
+    for (const [code, ms] of [["de", 25], ["de:vless", 36]] as const) {
+      events.onmessage({code, result:{kind, ok:true, latency_ms:ms, mbps:ms}});
+    }
+  });
+  await runProfileTests({ library, result, premium }, ["a", id], kind, append, { current: false }, vi.fn());
+  expect(result.mock.calls.map(([id, value]) => [id, value.latency_ms])).toEqual([["a",25], [id,36]]);
+  expect(append.mock.calls[0][0]).toContain("AWG");
+  expect(append.mock.calls[1][0]).toContain("VLESS");
+});
+
+test.each(["premium_local_endpoint", "invalid_premium_profile", "premium_not_found", "premium_location"])(
+  "skips %s before the measurement and preserves prior readings", async error => {
+    windows();
+    const premium = premiumChecks(), result = vi.fn(), clearResult = vi.fn(), append = vi.fn();
+    vi.mocked(call).mockImplementationOnce(async (_command, args) => {
+      (args?.events as Events).onmessage({ code:"nl", result:{kind:"delay", ok:false, error} });
+      (args?.events as Events).onmessage({ code:"de", result:delay });
+    });
+    await runProfileTests({library, result, clearResult, premium}, [...premium.locations.keys()],
+      "delay", append, { current:false }, vi.fn());
+    expect(result.mock.calls).toEqual([["a", delay]]);
+    expect(clearResult).not.toHaveBeenCalled();
+    expect(append.mock.calls[0][0]).toContain("Проверка пропущена");
+    expect(append.mock.calls[0][0]).not.toContain(error);
+    expect(append).toHaveBeenLastCalledWith("Проверка HTTPS завершена, успешно 1 из 2, пропущено 1", "warn");
+  },
+);
 
 test("manual speed checks reach the Premium transport without modifying HTTPS", async () => {
   const premium = premiumChecks(), result = vi.fn(), append = vi.fn();

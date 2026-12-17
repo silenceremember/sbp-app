@@ -16,8 +16,8 @@ fn plan(
     codes: &[String],
     active: bool,
     installed: &str,
-) -> Result<Vec<Country>> {
-    if codes.is_empty() || codes.len() > 1024 {
+) -> Result<Vec<SelectedCountry>> {
+    if codes.is_empty() || codes.len() > 2048 {
         return Err("premium_location");
     }
     let mut seen = HashSet::new();
@@ -27,7 +27,7 @@ fn plan(
             return Err("premium_test_active");
         }
         if seen.insert(code) {
-            countries.push(account.country(code)?.clone());
+            countries.push(account.country(code)?);
         }
     }
     Ok(countries)
@@ -43,7 +43,7 @@ fn test_kind(kind: Option<&str>) -> Result<&'static str> {
 
 // A cloned AWG profile may hold the same device under a different id.
 // Check before requesting a new country, which rotates the grant.
-fn device_aliases(lib: &Library, installed: Option<&Profile>) -> Vec<String> {
+pub(super) fn device_aliases(lib: &Library, installed: Option<&Profile>) -> Vec<String> {
     let Some(device) = installed else {
         return Vec::new();
     };
@@ -156,7 +156,7 @@ pub async fn premium_test_countries(
         plan(&account, &codes, false, &record.country)?;
     }
     let restore = if !active && installed.is_some() && !record.country.is_empty() && needs_grant {
-        Some(account.country(&record.country)?.clone())
+        Some(account.country(&record.country)?)
     } else {
         None
     };
@@ -258,6 +258,53 @@ mod tests {
         }
         a
     }
+    #[test]
+    fn country_and_protocol_together_identify_a_grant_and_a_check() {
+        let mut a = account();
+        a.view.countries.extend([
+            Country {
+                code: "GL".into(),
+                name: "Greenland".into(),
+                protocols: vec!["awg".into(), "VLESS".into()],
+            },
+            Country {
+                code: "only".into(),
+                name: "VLESS".into(),
+                protocols: vec!["vless".into()],
+            },
+        ]);
+        let ids = vec![
+            "GL".into(),
+            "GL:vless".into(),
+            "GL".into(),
+            "only:vless".into(),
+        ];
+        let order = plan(&a, &ids, false, "GL").unwrap();
+        assert_eq!(
+            order
+                .iter()
+                .map(|c| split_target(&c.code))
+                .collect::<Vec<_>>(),
+            [("GL", "awg"), ("GL", "vless"), ("only", "vless")]
+        );
+        assert_eq!(
+            plan(&a, &ids, true, "GL").err(),
+            Some("premium_test_active")
+        );
+        assert!(plan(&a, &ids[1..2], true, "GL:vless").is_ok());
+        for invalid in [
+            "GL:awg",
+            "GL:vless:vless",
+            "gl:vless",
+            "only",
+            "nl:vless",
+            "GL:proxy",
+            "",
+        ] {
+            assert_eq!(a.country(invalid).err(), Some("premium_location"));
+        }
+    }
+
     #[test]
     fn active_device_may_have_a_second_profile_id() {
         let private = STANDARD.encode([1u8; 32]);

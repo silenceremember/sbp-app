@@ -78,6 +78,7 @@ export type ProtocolPicks = Record<string, ProtocolPick>;
 export const PICKS_STORAGE = "sbp.protocol-picks.v1";
 
 function protocolRank(p: Profile) {
+  if (p.premium_country) return p.protocol === "amneziawg" ? 0 : 1;
   if (p.protocol === "vless" && p.transport?.toLowerCase() === "xhttp") return 0;
   if (p.protocol === "amneziawg") return 1;
   if (p.protocol === "bypass-bitrix") return 2;
@@ -116,7 +117,8 @@ export function rememberProtocol(picks: ProtocolPicks, server: ServerNode, profi
 export function preferredProtocol(server: ServerNode, picks: ProtocolPicks, selected?: string | null, active?: string | null) {
   const pick = picks[pickKey(server)];
   return server.profiles.find((p) => p.id === selected)
-    ?? server.profiles.find((p) => p.id === pick?.id)
+    // A managed Premium ID moves to the currently issued protocol.
+    ?? server.profiles.find((p) => p.id === pick?.id && (!p.premium_country || p.protocol === pick.protocol))
     ?? server.profiles.find((p) => p.id === active)
     ?? matchingProtocol(server, pick);
 }
@@ -135,9 +137,11 @@ export function protocolLabels(sections: ConnectionSection[]) {
     for (const server of section.servers) {
       const counts = new Map<string, number>();
       for (const p of server.profiles) {
-        const transport = p.transport?.toLowerCase();
-        let label = p.protocol === "amneziawg" ? "AWG" : p.protocol.replace(/^bypass-/, "").toUpperCase();
-        if (p.protocol === "vless" && transport === "xhttp") label = "XHTTP";
+        // Country chips must not change their names when a profile is issued.
+        const transport = p.premium_country ? undefined : p.transport?.toLowerCase();
+        const protocol = p.protocol_hint ?? p.protocol;
+        let label = protocol === "amneziawg" ? "AWG" : protocol.replace(/^bypass-/, "").toUpperCase();
+        if (protocol === "vless" && transport === "xhttp") label = "XHTTP";
         else if (transport && !["tcp", "udp", "webrtc"].includes(transport) && transport.toUpperCase() !== label)
           label += " " + transport.toUpperCase();
         const sequence = (counts.get(label) ?? 0) + 1;
@@ -201,7 +205,7 @@ export function connectionSections(
     const label = profile.server_label || profile.server || profile.name;
     const key = JSON.stringify([
       section.key,
-      profile.server_label || profile.server || profile.id,
+      profile.premium_country || profile.server_label || profile.server || profile.id,
     ]);
     let server = section.servers.find((s) => s.key === key);
     if (!server) {

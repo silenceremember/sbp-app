@@ -12,6 +12,7 @@ import "./premium.css";
 
 type Preview = { id: string; server: string; port: number };
 type DownloadResult = { Ok: Preview } | { Err: string };
+export type PremiumProtocol = "awg" | "vless";
 export type PremiumCountry = { code: string; name: string; protocols: string[] };
 type Device = { id: string; name: string; location: string; last_seen: string; current: boolean; file: boolean };
 export type PremiumStatus = {
@@ -26,6 +27,7 @@ export type PremiumStatus = {
   issue?: string;
   profile_id?: string;
   country?: string;
+  protocol?: PremiumProtocol;
 };
 export type PremiumAction = "devices" | "forget" | "dashboard" | "share";
 type Confirmation = "forget" | "discard" | { device: Device };

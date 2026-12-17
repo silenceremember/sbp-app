@@ -1,5 +1,5 @@
 import { ToggleSwitch } from "./ToggleSwitch";
-import { isAmneziaInput, subscriptionTarget, unwrapLink } from "./subscriptionLink";
+import { happDefault, isAmneziaInput, isSubscriptionLink, subscriptionTarget, unwrapLink } from "./subscriptionLink";
 import { useDialogFocus } from "./useDialogFocus";
 import { ServerDisclosure } from "./ServerChevron";
 import { ruleConditions, ruleKinds } from "./RoutingRules";
@@ -115,17 +115,52 @@ function SubscriptionFileButton({
   );
 }
 
+function HappMode({ value, onChange, disabled, pendingChange = false }: {
+  value: boolean;
+  onChange: (enabled: boolean) => void;
+  disabled: boolean;
+  pendingChange?: boolean;
+}) {
+  const title = useId();
+  const help = useId();
+  return (
+    <div className="setting-row">
+      <span>
+        <span id={title}>Совместимость с Happ</span>
+        <small id={help} className="muted">
+          {pendingChange
+            ? "При сохранении SBP загрузит подписку в выбранном формате."
+            : "Запрашивать подписку в формате Happ. Подходит для PlusOne."}
+        </small>
+      </span>
+      <ToggleSwitch
+        aria-labelledby={title}
+        aria-describedby={help}
+        disabled={disabled}
+        checked={value}
+        onChange={(e) => onChange(e.target.checked)}
+      />
+    </div>
+  );
+}
+
 export function useSubscriptionTrust(
   task: Task,
+  input: string,
   onSuccess: (library: Library) => void,
   replaceId: string | null = null,
+  previousHapp = false,
 ) {
   const files = useSubscriptionFiles(task, onSuccess, replaceId);
   const [challenge, setChallenge] = useState<{
     origin: string;
     url: string;
     pin: string | null;
+    happ?: boolean;
   } | null>(null);
+  const [happOverride, setHappOverride] = useState<boolean>();
+  const suggested = happDefault(input, previousHapp);
+  const happ = suggested === undefined ? undefined : happOverride ?? suggested;
   const [providerPin, setProviderPin] = useState("");
   const [importing, setImporting] = useState(false);
   const [error, setError] = useState("");
@@ -135,7 +170,7 @@ export function useSubscriptionTrust(
   };
   const dialogRef = useDialogFocus(!!challenge, cancel);
 
-  const submit = async (url: string, pin: string) => {
+  const submit = async (url: string, pin: string, happ?: boolean) => {
     if (!url || running.current) return;
     files.clearError();
     try {
@@ -152,7 +187,7 @@ export function useSubscriptionTrust(
         try {
           let library: Library;
           try {
-            library = await call<Library>("add_subscription", { url, pin, replaceId });
+            library = await call<Library>("add_subscription", { url, pin, replaceId, happ });
           } catch (failure) {
             const code =
               failure instanceof Error ? failure.message : String(failure);
@@ -162,7 +197,7 @@ export function useSubscriptionTrust(
             if (!address.pathname.endsWith("/manifest.json")) {
               // No network probe or panel trust for external subscriptions.
               setProviderPin("");
-              setChallenge({ origin: address.origin, url, pin: null });
+              setChallenge({ origin: address.origin, url, pin: null, happ });
               return;
             }
             if (url.includes("#")) throw failure;
@@ -240,7 +275,7 @@ export function useSubscriptionTrust(
             disabled={importing || (external && !providerPin.trim())}
             aria-busy={importing}
             onClick={() =>
-              void submit(challenge.url, challenge.pin ?? providerPin.trim())
+              void submit(challenge.url, challenge.pin ?? providerPin.trim(), challenge.happ)
             }
           >
             {importing && (
@@ -258,8 +293,18 @@ export function useSubscriptionTrust(
   );
 
   return {
-    addSubscription: (url: string) =>
-      challenge ? Promise.resolve() : submit(url.trim(), ""),
+    addSubscription: () =>
+      challenge ? Promise.resolve() : submit(input.trim(), "", happ),
+    happToggle: happ !== undefined && (
+      <HappMode
+        value={happ}
+        disabled={importing || !!challenge}
+        onChange={(enabled) => {
+          setHappOverride(enabled);
+          setError("");
+        }}
+      />
+    ),
     trustDialog,
     importing,
     importFile: (file: File) => {
@@ -269,6 +314,7 @@ export function useSubscriptionTrust(
     },
     error: files.error || error,
     clearError: () => {
+      setHappOverride(undefined);
       setError("");
       files.clearError();
     },
@@ -278,6 +324,7 @@ export function useSubscriptionTrust(
 export function SubscriptionAdd({
   initialUrl,
   replaceId,
+  previousHapp,
   onPremium,
   accept,
   task,
@@ -285,6 +332,7 @@ export function SubscriptionAdd({
   close,
 }: {
   initialUrl?: string;
+  previousHapp?: boolean;
   replaceId?: string;
   onPremium?: (key: string) => Promise<void>;
   close: () => void;
@@ -296,11 +344,11 @@ export function SubscriptionAdd({
   const input = useRef<HTMLInputElement>(null);
   const [pasteError, setPasteError] = useState("");
   const [addingKey, setAddingKey] = useState(false);
-  const { addSubscription, importFile, trustDialog, importing: addingLink, error, clearError } =
-    useSubscriptionTrust(task, (library) => {
+  const { addSubscription, importFile, trustDialog, happToggle, importing: addingLink, error, clearError } =
+    useSubscriptionTrust(task, url, (library) => {
       accept(library);
       close();
-    }, replaceId);
+    }, replaceId, previousHapp);
   const importing = addingKey || addingLink;
   const pending = busy || importing || !!trustDialog;
   const key = isAmneziaInput(url);
@@ -314,7 +362,7 @@ export function SubscriptionAdd({
   }
   async function submit() {
     if (pending) return;
-    if (!key) return addSubscription(url);
+    if (!key) return addSubscription();
     if (replaceId || !onPremium) {
       setPasteError(replaceId
         ? "Добавьте ключ Amnezia как новую подписку."
@@ -348,7 +396,7 @@ export function SubscriptionAdd({
       if (!input.current || input.current.value || input.current.readOnly) return;
       const link = unwrapLink(text);
       if (isAmneziaInput(link)) return changeUrl(link);
-      if (!/^(?:https?|sbp):\/\/[^\s<>]+$/i.test(link)) {
+      if (!isSubscriptionLink(link)) {
         setPasteError("Скопируйте одну ссылку на подписку и повторите попытку.");
         return;
       }
@@ -412,7 +460,7 @@ export function SubscriptionAdd({
                 type={key ? "text" : "url"}
                 aria-label="Ссылка подписки"
                 aria-invalid={invalid}
-                aria-describedby={issue ? "subscription-issue" : "subscription-formats"}
+                aria-describedby={issue ? "subscription-issue" : happToggle ? undefined : "subscription-formats"}
                 placeholder={replaceId ? "Вставьте новую ссылку на подписку" : acceptsKey ? "Вставьте ссылку или ключ Amnezia" : "Вставьте ссылку на подписку"}
                 required
                 autoComplete="off"
@@ -446,11 +494,13 @@ export function SubscriptionAdd({
                 </button>
               )}
             </div>
-            <small id="subscription-formats" className="muted">
-              {key && acceptsKey ? "Доступные серверы появятся в списке профилей."
-                : replicas ? "Если основная панель недоступна, SBP проверит резервные адреса."
-                : "SBP, V2Ray, Base64, Clash, Clash Meta, Xray и sing-box JSON"}
-            </small>
+            {happToggle || (
+              <small id="subscription-formats" className="muted">
+                {key && acceptsKey ? "Доступные серверы появятся в списке профилей."
+                  : replicas ? "Если основная панель недоступна, SBP проверит резервные адреса."
+                  : "SBP, PlusOne, Happ, V2Ray, Base64, Clash, Clash Meta, Xray и sing-box JSON"}
+              </small>
+            )}
             {issue && (
               <small role="alert" id="subscription-issue" className="subscription-issue">
                 <CircleAlert size={14} aria-hidden="true" />
@@ -531,6 +581,7 @@ export function SubscriptionOptions({
   const modified = preferences.name !== (subscription.preferences?.name ?? "") ||
     preferences.refresh_seconds !== (subscription.preferences?.refresh_seconds ?? 0) ||
     !!preferences.use_proxy !== !!subscription.preferences?.use_proxy ||
+    !!preferences.happ !== !!subscription.preferences?.happ ||
     !!preferences.ignore_routing !== !!subscription.preferences?.ignore_routing;
   return (
     <details className="subscription-options" open={expanded || undefined}>
@@ -578,6 +629,14 @@ export function SubscriptionOptions({
           onChange={(e) => set({ ...preferences, use_proxy: e.target.checked })}
         />
       </div>
+      {subscription.kind === "external" && (
+        <HappMode
+          pendingChange={!!preferences.happ !== !!subscription.preferences?.happ}
+          value={!!preferences.happ}
+          disabled={busy}
+          onChange={(happ) => set({ ...preferences, happ })}
+        />
+      )}
       {!!subscription.routing?.length && (
         <>
           <div className="setting-row">

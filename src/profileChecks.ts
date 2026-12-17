@@ -5,7 +5,7 @@ import { formatMbps } from "./trafficSize";
 import { call, demoEnabled, errorText, type Library, type TestKind, type TestResult, type TestResults } from "./api";
 import { connectionSections, protocolLabels } from "./connections";
 import { useJournal } from "./journal";
-import { locationKey, pendingLocation, type PremiumActions } from "./premiumCatalog";
+import { locationKey, pendingLocation, premiumPreparationErrors, premiumTarget, type PremiumActions } from "./premiumCatalog";
 
 type Context = {
   library: Library;
@@ -23,7 +23,7 @@ export function useProfileResults(library: Library | null, locations: PremiumAct
   // The installed profile keeps one ID across Premium countries. Store its
   // result with the country that was actually measured, even during a switch.
   const aliases = useMemo(() => new Map(Array.from(locations,
-    ([id, country]) => [id, locationKey(country.code)])), [locations]);
+    ([id, country]) => [id, locationKey(premiumTarget(country))])), [locations]);
   const keys = useMemo(() => {
     // External feeds bump revision on every refresh. Their profile IDs
     // already contain a digest of the connection parameters.
@@ -118,7 +118,7 @@ function testLabels(library: Library) {
   return result;
 }
 
-const unmeasured = new Set(["profile_test_in_use", "test_route_unverified"]);
+const unmeasured = new Set(["profile_test_in_use", "test_route_unverified", ...premiumPreparationErrors.keys()]);
 const skipReasons = new Set([...unmeasured, "profile_not_found", "subscription_expired"]);
 const interrupted = new Set(["test_cancelled", "profile_test_busy", "settings_loading", "state_unavailable"]);
 type CountryEvent = { code: string; result?: TestResult };
@@ -141,7 +141,9 @@ export async function runProfileTests(
     if (!country) return !pendingLocation(id);
     if (!background && kind !== "tcp") {
       const label = /^[\p{L}\d _()-]{1,60}$/u.test(country.name) ? country.name : country.code;
-      countries.set(country.code, { id, name: "Amnezia Premium (" + label + ")" });
+      countries.set(premiumTarget(country), {
+        id, name: "Amnezia Premium (" + label + ") " + country.protocol.toUpperCase(),
+      });
     }
     return false;
   });
@@ -159,12 +161,14 @@ export async function runProfileTests(
         return false;
       }
       const skip = skipReasons.has(code);
-      const message = code === "profile_test_in_use" ? "Профиль занят, проверка пропущена" : errorText(code);
+      const problem = premiumPreparationErrors.get(code);
+      const message = problem ? "Проверка пропущена. " + problem
+        : code === "profile_test_in_use" ? "Профиль занят, проверка пропущена" : errorText(code);
       const reason = message !== code ? message : skip ? "Профиль используется" : "Проверка не удалась";
       append([test, name, reason].join("  "), skip ? "warn" : "error");
       if (skip) {
         skipped++;
-        // A busy profile or an unverified route tells us nothing about the server.
+        // Failures before a measurement must not overwrite earlier results.
         if (!unmeasured.has(code)) p.clearResult?.(id, kind);
         return true;
       }

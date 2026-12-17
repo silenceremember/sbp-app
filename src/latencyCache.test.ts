@@ -112,6 +112,18 @@ describe("measurement persistence", () => {
     expect(storage.size).toBe(0);
   });
 
+  it("ignores old preflight failures and preserves real readings across provider errors", () => {
+    const id = "premium-country";
+    storage.set(httpsKey, JSON.stringify([["b8f151902bc31a78", false, null, 1700000000, "premium_local_endpoint"]]));
+    expect(readLatencyCache(keys)).toEqual({});
+    writeLatencyCache(keys, { [id]: { delay, speed } });
+    writeLatencyCache(keys, { [id]: {
+      delay: { ...failed, error: "premium_not_found" },
+      speed: { ...failed, kind: "speed", error: "invalid_premium_profile" },
+    } });
+    expect(readLatencyCache(keys)).toEqual({ [id]: { delay, speed } });
+  });
+
   it("keeps test URL scopes independent and validates speeds", () => {
     const base = { delay: "https://device@domain.test/probe", speed: "https://speed.test" };
     const scoped = (changes = {}) => new Map([["server", { ...base, ...changes }]]);

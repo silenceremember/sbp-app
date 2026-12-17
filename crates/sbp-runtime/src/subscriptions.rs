@@ -244,10 +244,7 @@ pub async fn refresh_with_proxy(
     previous: Option<&Manifest>,
     proxy_port: Option<u16>,
 ) -> Result<(SavedSubscription, Vec<Profile>), &'static str> {
-    if SubscriptionSource::parse(url).is_err() && !url.contains("/manifest.json") {
-        return refresh_external(id, url, pin, previous, proxy_port).await;
-    }
-    refresh_panels(id, url, pin, previous, proxy_port, &[]).await
+    refresh_replicated(id, url, pin, previous, proxy_port, &[]).await
 }
 
 /// Try only explicitly pinned replicas, one at a time. Never reuse a response,
@@ -260,8 +257,23 @@ pub async fn refresh_replicated(
     proxy_port: Option<u16>,
     mirrors: &[PanelMirror],
 ) -> Result<(SavedSubscription, Vec<Profile>), &'static str> {
+    refresh_replicated_as(id, url, pin, previous, proxy_port, mirrors, false).await
+}
+
+pub async fn refresh_replicated_as(
+    id: &str,
+    url: &str,
+    pin: &str,
+    previous: Option<&Manifest>,
+    proxy_port: Option<u16>,
+    mirrors: &[PanelMirror],
+    happ: bool,
+) -> Result<(SavedSubscription, Vec<Profile>), &'static str> {
     if mirrors.is_empty() {
-        return refresh_with_proxy(id, url, pin, previous, proxy_port).await;
+        if SubscriptionSource::parse(url).is_err() && !url.contains("/manifest.json") {
+            return refresh_external(id, url, pin, previous, proxy_port, happ).await;
+        }
+        return refresh_panels(id, url, pin, previous, proxy_port, &[]).await;
     }
     if pin.trim().is_empty() {
         return Err("invalid_certificate_pin");
@@ -456,12 +468,29 @@ pub fn external_profiles(id: &str, text: &str, name: &str) -> Result<Vec<Profile
     }
     Ok(entries)
 }
+fn decoded_feed(text: &str) -> Option<String> {
+    use base64::{Engine as _, engine::general_purpose};
+    if text.starts_with(['[', '{', '<']) || text.contains("://") {
+        return None;
+    }
+    let compact: String = text.split_ascii_whitespace().collect();
+    let bare = compact.trim_end_matches('=');
+    let bytes = general_purpose::STANDARD_NO_PAD
+        .decode(bare)
+        .or_else(|_| general_purpose::URL_SAFE_NO_PAD.decode(bare))
+        .ok()?;
+    let payload = String::from_utf8(bytes).ok()?;
+    (payload.contains("://") || payload.trim_start().starts_with(['{', '[', '<']))
+        .then_some(payload)
+}
+
 async fn refresh_external(
     id: &str,
     value: &str,
     pin: &str,
     previous: Option<&Manifest>,
     proxy_port: Option<u16>,
+    happ: bool,
 ) -> Result<(SavedSubscription, Vec<Profile>), &'static str> {
     let url = url::Url::parse(value).map_err(|_| "invalid_subscription_url")?;
     if url.scheme() != "https"
@@ -473,10 +502,16 @@ async fn refresh_external(
         return Err("subscription_requires_https");
     }
     let client = client_with_proxy(pin, proxy_port)?;
-    // Ask panels for the broadly compatible V2Ray URI format, not a browser page.
+    // External providers select their response format from the first product token.
+    // No browser cookies or device identifiers are needed for this negotiation.
+    let agent = if happ {
+        concat!("Happ/1.0.0 Windows SBP-App/", env!("CARGO_PKG_VERSION"))
+    } else {
+        "v2rayN/SBP-App"
+    };
     let mut response = client
         .get(url.clone())
-        .header(reqwest::header::USER_AGENT, "v2rayN/SBP-App")
+        .header(reqwest::header::USER_AGENT, agent)
         .send()
         .await
         .map_err(subscription_request_error)?;
@@ -515,7 +550,9 @@ async fn refresh_external(
     let mut routing = response
         .headers()
         .get("routing")
-        .and_then(|v| v.to_str().ok())
+        .map(|v| v.to_str().map_err(|_| "invalid_subscription_routing"))
+        .transpose()?
+        .filter(|s| !s.trim().is_empty())
         .map(sbp_core::advanced::parse_routing)
         .transpose()?
         .unwrap_or_default();
@@ -558,6 +595,24 @@ async fn refresh_external(
         body.extend(chunk);
     }
     let text = std::str::from_utf8(&body).map_err(|_| "invalid_subscription_profile")?;
+    let text = text.trim_start_matches('\u{feff}').trim();
+    // Some panels wrap the URI list and Happ routing directive together.
+    // Decode at most once and keep Qt-compressed Amnezia data on its own path.
+    let decoded = decoded_feed(text);
+    let text = decoded
+        .as_deref()
+        .unwrap_or(text)
+        .trim_start_matches('\u{feff}')
+        .trim();
+    if text.starts_with('<') {
+        return Err("subscription_html_response");
+    }
+    if text
+        .get(..12)
+        .is_some_and(|s| s.eq_ignore_ascii_case("happ://crypt"))
+    {
+        return Err("unsupported_happ_subscription");
+    }
     let mut clean = Vec::new();
     for line in text.lines() {
         if let Some(value) = line.trim().strip_prefix("#routing:") {
@@ -587,7 +642,10 @@ async fn refresh_external(
     }
     Ok((
         SavedSubscription {
-            preferences: Default::default(),
+            preferences: sbp_core::subscription::SubscriptionPreferences {
+                happ,
+                ..Default::default()
+            },
             id: id.into(),
             url: value.into(),
             certificate_sha256: pin.into(),

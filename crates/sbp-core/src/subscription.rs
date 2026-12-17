@@ -141,6 +141,8 @@ pub struct SubscriptionPreferences {
     pub refresh_seconds: u64,
     pub use_proxy: bool,
     pub ignore_routing: bool,
+    /// Negotiate a Happ-compatible response for this external feed only.
+    pub happ: bool,
 }
 #[derive(Serialize)]
 pub struct SubscriptionSummary {

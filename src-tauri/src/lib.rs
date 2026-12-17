@@ -625,6 +625,8 @@ pub fn run() {
             #[cfg(windows)]
             premium_account::premium_refresh,
             #[cfg(windows)]
+            premium_account::premium_renew,
+            #[cfg(windows)]
             premium_account::premium_connect,
             #[cfg(windows)]
             premium_account::checks::premium_test_countries,
