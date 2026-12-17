@@ -7,6 +7,8 @@ mod diagnostics;
 mod mobile;
 #[cfg(windows)]
 mod portable;
+#[cfg(windows)]
+mod premium;
 mod profile_actions;
 mod profile_editor;
 mod protection;
@@ -534,6 +536,12 @@ pub fn run() {
     let builder = tauri::Builder::default();
     #[cfg(windows)]
     let builder = builder
+        .manage(premium::Pending::default())
+        .on_page_load(|view, payload| {
+            if view.label() == "main" && matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
+                let _ = premium::reset(view.app_handle());
+            }
+        })
         .manage(subscription_links::PendingLinks::at_launch())
         .on_window_event(tray::window_event);
     // Handle a second launch before initializing hotkeys or another tray.
@@ -601,6 +609,18 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            #[cfg(windows)]
+            premium::open_premium,
+            #[cfg(windows)]
+            premium::close_premium,
+            #[cfg(windows)]
+            premium::pick_premium_file,
+            #[cfg(windows)]
+            premium::import_premium_profile,
+            #[cfg(windows)]
+            premium::save_premium_profile,
+            #[cfg(windows)]
+            premium::discard_premium_profile,
             profile_actions::profile_action,
             profile_actions::profile_cleanup_candidates,
             profile_actions::test_profile,

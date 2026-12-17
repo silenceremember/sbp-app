@@ -298,7 +298,7 @@ pub struct Store {
 }
 impl Store {
     pub fn open(path: &Path, protector: Arc<dyn SecretProtector>) -> Result<Self, &'static str> {
-        let library = match fs::metadata(path) {
+        let mut library = match fs::metadata(path) {
             Ok(meta) => {
                 if meta.len() > MAX_SETTINGS {
                     return Err("settings_too_large");
@@ -310,6 +310,10 @@ impl Store {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Library::fresh(),
             Err(_) => return Err("settings_read_failed"),
         };
+        // Sanitize in memory. Opening an existing store never rewrites it.
+        for profile in &mut library.profiles {
+            profile.clean_awg_comments();
+        }
         let store = Self {
             path: path.into(),
             protector,
@@ -538,6 +542,37 @@ mod tests {
             Ok(bytes.to_vec())
         }
     }
+    #[test]
+    fn legacy_awg_cleaned_in_memory_without_rewriting_the_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.bin");
+        let ini = "[Interface]\n# vPn://owner\n[Peer]";
+        let mut profile = profiles::fresh(
+            "amneziawg",
+            profiles::Engine::AmneziaWg,
+            "example.org".into(),
+            443,
+            "Device".into(),
+            ini,
+            serde_json::json!({"config":ini}),
+        );
+        profile.editor = Some(crate::editor::draft(&profile));
+        let before = serde_json::to_vec(&Library {
+            profiles: vec![profile],
+            ..Default::default()
+        })
+        .unwrap();
+        fs::write(&path, &before).unwrap();
+        let store = Store::open(&path, Arc::new(TestProtector)).unwrap();
+        assert_eq!(fs::read(path).unwrap(), before);
+        assert_eq!(store.library.profiles[0].original, "[Interface]\n[Peer]");
+        assert!(
+            !serde_json::to_string(&store.library)
+                .unwrap()
+                .contains("owner")
+        );
+    }
+
     #[test]
     fn automatic_settings_preserve_profiles_and_rollback_failed_edits() {
         let dir = tempfile::tempdir().unwrap();

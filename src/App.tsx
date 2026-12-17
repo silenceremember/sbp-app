@@ -42,8 +42,10 @@ import { Services } from "./Services";
 import { localServiceId, needsServiceProfile } from "./serviceRules";
 import { ZapretIndicator, ZapretProvider, useZapretController } from "./ZapretStatus";
 import { ProfileEditor } from "./ProfileEditor";
+import { profilePreview } from "./profilePreview";
 import { defaultImportGroup, groupSuggestions } from "./profileGroups";
 import { ConfigurationMenu } from "./ConfigurationMenu";
+import { PremiumDialog } from "./PremiumDialog";
 import { newDraft, type ProfileDraft } from "./api";
 import {
   Check,
@@ -254,9 +256,10 @@ function AppWindow() {
   }, [compact, layout.automatic, page, windows, settingsTab, query, checked, subscriptionOptions]);
   const [deleteTargets, setDeleteTargets] = useState<Set<string>>(new Set());
   const { results: testResults, result, clearResult } = useProfileResults(library);
-  const [modal, setModal] = useState<"import" | "delete" | null>(null);
+  const [modal, setModal] = useState<"import" | "delete" | "premium" | null>(null);
   const [importText, setImportText] = useState("");
   const [importIssue, setImportIssue] = useState("");
+  const amneziaKey = /^vpn:\/\/\S+$/i.test(importText.trim());
   const importingSubscription = /^(?:https?|sbp):\/\/[^\s]+$/i.test(unwrapLink(importText));
   const [importGroupOverride, setImportGroupOverride] = useState<string | null>(null);
   const suggestedGroup = useMemo(() => defaultImportGroup(importText), [importText]);
@@ -273,6 +276,9 @@ function AppWindow() {
   const [runtime, setRuntime] = useState<Runtime>(offline);
   const traffic = useTrafficHistory(runtime);
   const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    if (modal !== "import") setImportText("");
+  }, [modal]);
   const [startupFailed, setStartupFailed] = useState(false);
   const subscriptionImport = useSubscriptionTrust(task, (value) => {
     accept(value);
@@ -280,7 +286,7 @@ function AppWindow() {
     setImportText("");
     setModal(null);
   });
-  const dialogRef = useDialogFocus(!!modal && !subscriptionImport.trustDialog, () => {
+  const dialogRef = useDialogFocus(!!modal && modal !== "premium" && !subscriptionImport.trustDialog, () => {
     if (!busy) setModal(null);
   });
   const sheetEnabled = !!library && phoneLayout && page === "profiles";
@@ -780,6 +786,12 @@ function AppWindow() {
       setHighlighted(profile.id);
       setEditor(await call<ProfileDraft>("get_profile", { id: profile.id }));
     });
+  const openPremium = windows ? () => {
+    setImportText("");
+    setImportIssue("");
+    setSubscriptionDialog(null);
+    setModal("premium");
+  } : undefined;
   const reviewImport = (text: string) => {
     if (/^(?:https?|sbp):\/\/[^\s]+$/i.test(unwrapLink(text))) {
       try {
@@ -791,7 +803,7 @@ function AppWindow() {
     }
     subscriptionImport.clearError();
     setImportIssue("");
-    setImportText(text);
+    setImportText(profilePreview(text));
     setImportGroupOverride(null);
     setModal("import");
   };
@@ -808,10 +820,15 @@ function AppWindow() {
         group: importGroup,
       }).catch((err) => {
         const code = err instanceof Error ? err.message : String(err);
+        if (code === "amnezia_subscription_key" && openPremium) {
+          openPremium();
+          return null;
+        }
         const problem = errorText(code);
         setImportIssue(problem === code ? "Проверьте ссылку и формат файла. Подробности в журнале." : problem);
         throw err;
       });
+      if (!value) return;
       accept(value);
       setSelected(value.selected);
       setImportText("");
@@ -1019,6 +1036,7 @@ function AppWindow() {
                     )}
                   </div>
                   <ConfigurationMenu
+                    onPremium={openPremium}
                     onSubscription={() => setSubscriptionDialog({ url: "" })}
                     disabled={
                       !showingProfiles || busy || !!modal || !!editor || !!subscriptionDialog
@@ -1132,6 +1150,9 @@ function AppWindow() {
                                 onClick={() => reviewImport("")}>
                                 <FileUp size={14} /> Импортировать профиль
                               </button>
+                              {openPremium && <button className="button" disabled={busy} onClick={openPremium}>
+                                <ShieldCheck size={14} /> Amnezia Premium
+                              </button>}
                               </div>
                             </div>
                           </td>
@@ -1567,6 +1588,7 @@ function AppWindow() {
       </main>
       {subscriptionDialog && (
         <SubscriptionAdd
+          onPremium={openPremium}
           initialUrl={subscriptionDialog.url}
           replaceId={subscriptionDialog.replaceId}
           close={() => setSubscriptionDialog(null)}
@@ -1593,7 +1615,17 @@ function AppWindow() {
           onClose={() => setEditor(null)}
         />
       )}
-      {modal && (
+      {modal === "premium" && (
+        <PremiumDialog
+          close={() => setModal(null)}
+          accept={(value) => {
+            accept(value);
+            setQuery("");
+            setSelected(value.selected);
+          }}
+        />
+      )}
+      {modal && modal !== "premium" && (
         <div
           className="modal-backdrop"
           style={subscriptionImport.trustDialog ? { display: "none" } : undefined}
@@ -1644,11 +1676,13 @@ function AppWindow() {
                   <textarea
                     autoFocus
                     rows={9}
-                    value={importText}
+                    value={amneziaKey ? "Ключ Amnezia" : importText}
+                    readOnly={amneziaKey}
+                    autoComplete="off"
                     onChange={(e) => {
                       setImportIssue("");
                       subscriptionImport.clearError();
-                      setImportText(e.target.value);
+                      setImportText(profilePreview(e.target.value));
                     }}
                     placeholder="Вставьте конфигурацию или ссылки по одной на строку"
                     aria-invalid={!!importIssue}
@@ -1657,10 +1691,16 @@ function AppWindow() {
                     spellCheck={false}
                   />
                 </label>
+                {amneziaKey && <button type="button" className="button" disabled={busy}
+                  onClick={() => { setImportText(""); setImportIssue(""); }}>
+                  <X size={14} />Очистить ключ
+                </button>}
                 {!importIssue && <small id="import-help" className="import-help" role="status">
-                  {importingSubscription
+                  {amneziaKey && openPremium
+                    ? "Профиль устройства будет добавлен в библиотеку. Для подписки откроется раздел Amnezia Premium."
+                    : importingSubscription
                     ? "Похоже на подписку. Профили будут обновляться по этой ссылке."
-                    : "Поддерживаются ссылки, WireGuard, JSON и Clash. Файл SBP можно открыть кнопкой «Из файла»."}
+                    : "Поддерживаются ссылки, файлы .conf для AmneziaWG и WireGuard, JSON и Clash. Файл SBP можно открыть кнопкой «Из файла»."}
                 </small>}
                 {importIssue && <small id="import-issue" className="import-issue" role="status"><CircleAlert size={14} />{importIssue}</small>}
                 {subscriptionImport.error && (
@@ -1690,7 +1730,7 @@ function AppWindow() {
                         setImportIssue("Выберите файл меньше 8 МиБ.");
                         throw new Error("Файл больше 8 МиБ.");
                       }
-                      setImportText(await file.text());
+                      setImportText(profilePreview(await file.text()));
                     });
                   }}
                 />

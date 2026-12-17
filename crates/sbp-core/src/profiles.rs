@@ -54,6 +54,29 @@ pub(crate) fn supports_provider(provider: &str) -> bool {
 }
 
 impl Profile {
+    // Older builds stored the complete device file in several fields. The
+    // native transport only needs the INI, never the provider's account key.
+    pub(crate) fn clean_awg_comments(&mut self) {
+        if self.engine != Engine::AmneziaWg {
+            return;
+        }
+        let Some(raw) = self.config["config"].as_str() else {
+            return;
+        };
+        let ini = clean_wireguard(raw);
+        if contains_vpn_link(&self.original) {
+            self.original = ini.to_string();
+        }
+        if let Some(editor) = &mut self.editor
+            && contains_vpn_link(&editor.configuration)
+        {
+            editor.configuration = ini.to_string();
+        }
+        if let std::borrow::Cow::Owned(clean) = ini {
+            self.config["config"] = Value::String(clean);
+        }
+    }
+
     pub(crate) fn provider_supported(&self) -> bool {
         if let Some(provider) = self.protocol.strip_prefix("bypass-") {
             self.engine == Engine::Bypass
@@ -148,14 +171,96 @@ impl Profile {
     }
 }
 
-fn decode64(value: &str) -> Result<String, &'static str> {
+fn decode64_bytes(value: &str) -> Result<Vec<u8>, &'static str> {
     let clean = value.trim().trim_end_matches('=');
     general_purpose::STANDARD_NO_PAD
         .decode(clean)
         .or_else(|_| general_purpose::URL_SAFE_NO_PAD.decode(clean))
-        .ok()
-        .and_then(|v| String::from_utf8(v).ok())
-        .ok_or("invalid_base64")
+        .map_err(|_| "invalid_base64")
+}
+
+fn decode64(value: &str) -> Result<String, &'static str> {
+    String::from_utf8(decode64_bytes(value)?).map_err(|_| "invalid_base64")
+}
+
+fn trim_import(text: &str) -> &str {
+    text.trim().trim_start_matches('\u{feff}').trim_start()
+}
+
+fn amnezia_subscription(config: &Value) -> bool {
+    config["type"] == "subscription"
+        || config["auth_data"].get("api_key").is_some()
+        || matches!(
+            config["api_config"]["service_type"].as_str(),
+            Some("amnezia-premium" | "amnezia-free" | "external-premium")
+        )
+        || (config.get("api_endpoint").is_some() && config.get("api_key").is_some())
+}
+
+// Amnezia accepts both plain Base64URL and Qt-compressed data, with or
+// without a vpn:// prefix. Bare Base64 may also be a list of profile links.
+fn decode_profile_data(encoded: &str, vpn_link: bool) -> Result<String, &'static str> {
+    use flate2::{Decompress, FlushDecompress, Status};
+
+    if encoded.len() > MAX_IMPORT {
+        return Err("import_too_large");
+    }
+    let bytes = if vpn_link {
+        let engine = if encoded.ends_with('=') {
+            general_purpose::URL_SAFE
+        } else {
+            general_purpose::URL_SAFE_NO_PAD
+        };
+        engine.decode(encoded).map_err(|_| "invalid_profile_link")?
+    } else {
+        decode64_bytes(encoded)?
+    };
+
+    // Every in-bounds Qt length starts with zero. Premium substitutes the
+    // marker 0x000000ff for that length. Only allow a mismatch for a key,
+    // never for an importable device file.
+    let mut length_mismatch = false;
+    let bytes = if bytes.first() == Some(&0) {
+        let (header, compressed) = bytes.split_at_checked(4).ok_or("invalid_profile_link")?;
+        let size = u32::from_be_bytes(header.try_into().unwrap()) as usize;
+        if size == 0 || size > MAX_IMPORT {
+            return Err("invalid_profile_link");
+        }
+        let limit = if size == 0xff { MAX_IMPORT } else { size };
+        let mut output = Vec::with_capacity(limit + 1);
+        let mut decoder = Decompress::new(true);
+        let status = decoder
+            .decompress_vec(compressed, &mut output, FlushDecompress::Finish)
+            .map_err(|_| "invalid_profile_link")?;
+        if status != Status::StreamEnd
+            || decoder.total_in() != compressed.len() as u64
+            || output.len() > limit
+            || (size != 0xff && output.len() != size)
+        {
+            return Err("invalid_profile_link");
+        }
+        length_mismatch = output.len() != size;
+        output
+    } else {
+        bytes
+    };
+    let text = String::from_utf8(bytes).map_err(|_| {
+        if vpn_link {
+            "invalid_profile_link"
+        } else {
+            "invalid_base64"
+        }
+    })?;
+    let payload = trim_import(&text);
+    if payload.starts_with('{')
+        && serde_json::from_str::<Value>(payload).is_ok_and(|v| amnezia_subscription(&v))
+    {
+        return Err("amnezia_subscription_key");
+    }
+    if length_mismatch {
+        return Err("invalid_profile_link");
+    }
+    Ok(text)
 }
 
 fn decoded(value: &str) -> String {
@@ -197,29 +302,9 @@ pub fn import(text: &str) -> Result<Vec<Profile>, &'static str> {
     if text.len() > MAX_IMPORT {
         return Err("import_too_large");
     }
-    let text = text.trim().trim_start_matches('\u{feff}');
+    let text = trim_import(text);
     if text.is_empty() {
         return Err("empty_import");
-    }
-    if let Some(encoded) = text.strip_prefix("vpn://") {
-        use std::io::Read;
-        let packed = general_purpose::URL_SAFE_NO_PAD
-            .decode(encoded.trim_end_matches('='))
-            .map_err(|_| "invalid_profile_link")?;
-        let prefix = packed.get(..4).ok_or("invalid_profile_link")?;
-        let size = u32::from_be_bytes(prefix.try_into().unwrap()) as usize;
-        if size == 0 || size > MAX_IMPORT {
-            return Err("invalid_profile_link");
-        }
-        let mut ini = String::new();
-        flate2::read::ZlibDecoder::new(&packed[4..])
-            .take((size + 1) as u64)
-            .read_to_string(&mut ini)
-            .map_err(|_| "invalid_profile_link")?;
-        if ini.len() != size || !ini.trim_start().starts_with("[Interface]") {
-            return Err("invalid_profile_link");
-        }
-        return Ok(vec![import_wireguard(ini.trim())?]);
     }
     if let Some(encoded) = text
         .strip_prefix("sbp-profile://")
@@ -228,8 +313,14 @@ pub fn import(text: &str) -> Result<Vec<Profile>, &'static str> {
         let decoded = decode64(encoded)?;
         return import(&decoded);
     }
-    if text.starts_with('{') || (text.starts_with('[') && !text.starts_with("[Interface]")) {
+    if is_wireguard(text) {
+        return Ok(vec![import_wireguard(text)?]);
+    }
+    if text.starts_with(['{', '[']) {
         let v: Value = serde_json::from_str(text).map_err(|_| "invalid_json")?;
+        if amnezia_subscription(&v) {
+            return Err("amnezia_subscription_key");
+        }
         if v.is_array()
             || v.get("proxies").is_some()
             || v["outbounds"]
@@ -245,13 +336,14 @@ pub fn import(text: &str) -> Result<Vec<Profile>, &'static str> {
         let v: Value = serde_yaml_ng::from_str(text).map_err(|_| "invalid_clash_config")?;
         return crate::formats::import_value(v);
     }
-    if text.starts_with("[Interface]") {
-        return Ok(vec![import_wireguard(text)?]);
-    }
     let decoded_text;
     let source = if !text.contains("://") {
-        decoded_text = decode64(text)?;
-        decoded_text.as_str()
+        decoded_text = decode_profile_data(text, false)?;
+        let payload = trim_import(&decoded_text);
+        if is_wireguard(payload) {
+            return Ok(vec![import_wireguard(payload)?]);
+        }
+        payload
     } else {
         text
     };
@@ -280,6 +372,17 @@ pub fn import(text: &str) -> Result<Vec<Profile>, &'static str> {
 }
 
 pub fn import_link(input: &str) -> Result<Profile, &'static str> {
+    if input
+        .get(..6)
+        .is_some_and(|s| s.eq_ignore_ascii_case("vpn://"))
+    {
+        let decoded = decode_profile_data(&input[6..], true)?;
+        let ini = trim_import(&decoded);
+        if !is_wireguard(ini) {
+            return Err("invalid_profile_link");
+        }
+        return import_wireguard(ini);
+    }
     if input.starts_with("vmess://") {
         return import_vmess(input);
     }
@@ -577,7 +680,57 @@ fn import_shadowsocks(input: &str) -> Result<Profile, &'static str> {
     ))
 }
 
-fn import_wireguard(text: &str) -> Result<Profile, &'static str> {
+fn is_wireguard(text: &str) -> bool {
+    text.split(['\r', '\n'])
+        .map(|line| line.split('#').next().unwrap_or_default().trim())
+        .find(|line| !line.is_empty() && !line.starts_with(';'))
+        == Some("[Interface]")
+}
+
+fn contains_vpn_link(text: &str) -> bool {
+    text.as_bytes()
+        .windows(6)
+        .any(|w| w.eq_ignore_ascii_case(b"vpn://"))
+}
+
+fn clean_wireguard(text: &str) -> std::borrow::Cow<'_, str> {
+    // Signed SBP bundles compare the original text byte for byte, including
+    // CRLF. Keep ordinary profiles and comments intact.
+    if !contains_vpn_link(text)
+        && !text
+            .lines()
+            .any(|l| l.trim_start().starts_with(';') || l.contains('\r'))
+    {
+        return text.into();
+    }
+    let mut clean = String::with_capacity(text.len());
+    for line in text.split(['\r', '\n']) {
+        if line.trim_start().starts_with(';') {
+            continue;
+        }
+        let line = match line.split_once('#') {
+            Some((setting, comment)) if contains_vpn_link(comment) => setting.trim_end(),
+            _ => line,
+        };
+        if !line.trim().is_empty() {
+            if !clean.is_empty() {
+                clean.push('\n');
+            }
+            clean.push_str(line);
+        }
+    }
+    clean.into()
+}
+
+pub(crate) fn import_wireguard(text: &str) -> Result<Profile, &'static str> {
+    if !is_wireguard(text) {
+        return Err("invalid_wireguard_config");
+    }
+    let ini = clean_wireguard(text);
+    let text = ini.as_ref();
+    if contains_vpn_link(text) {
+        return Err("amnezia_subscription_key");
+    }
     let mut section = "";
     let mut awg = false;
     let mut endpoint = String::new();
@@ -585,8 +738,8 @@ fn import_wireguard(text: &str) -> Result<Profile, &'static str> {
     let mut public = false;
     for line in text
         .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(|line| line.split('#').next().unwrap_or_default().trim())
+        .filter(|l| !l.is_empty())
     {
         if line.starts_with('[') {
             section = line;
@@ -634,6 +787,9 @@ fn import_wireguard(text: &str) -> Result<Profile, &'static str> {
 
 pub(crate) fn import_json(text: &str) -> Result<Vec<Profile>, &'static str> {
     let config: Value = serde_json::from_str(text).map_err(|_| "invalid_json")?;
+    if amnezia_subscription(&config) {
+        return Err("amnezia_subscription_key");
+    }
     if config["schema"] == "sbp.profiles.v1" {
         return crate::profile_actions::import_archive(&config);
     }
@@ -693,6 +849,160 @@ fn import_bypass(url: &Url, original: &str) -> Result<Profile, &'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn awg_device() -> String {
+        let key = general_purpose::STANDARD.encode([1u8; 32]);
+        format!(
+            "[Interface]\r\n# Device\r\nPrivateKey = {key}\r\nAddress = 10.1.0.2/32\r\nJc = 3\r\n\r\n[Peer]\r\nPublicKey = {key}\r\nEndpoint = example.org:443\r\nAllowedIPs = 0.0.0.0/0"
+        )
+    }
+
+    fn packed_bytes(text: &str, header: u32) -> Vec<u8> {
+        use std::io::Write;
+        let mut bytes = header.to_be_bytes().to_vec();
+        let mut writer = flate2::write::ZlibEncoder::new(&mut bytes, Default::default());
+        writer.write_all(text.as_bytes()).unwrap();
+        writer.finish().unwrap();
+        bytes
+    }
+
+    fn packed_link(text: &str) -> String {
+        let bytes = packed_bytes(text, text.len() as u32);
+        format!("vpn://{}", general_purpose::URL_SAFE_NO_PAD.encode(bytes))
+    }
+
+    #[test]
+    fn device_import_keeps_clean_bundles_and_discards_account_comments() {
+        let plain = awg_device();
+        let clean = import(&plain).unwrap().remove(0);
+        assert_eq!(clean.original, plain);
+        assert_eq!(clean.config["config"], plain);
+        let dirty = format!("\u{feff} # VPN://owner\r\n; header\r\n{plain}\r\n# vpn://owner")
+            .replace("Jc = 3", "; key VpN://owner\r\nJc = 3")
+            .replace(":443", ":443 # vpn://owner");
+        let raw = general_purpose::URL_SAFE.encode(&dirty);
+        let packed = packed_link(&dirty);
+        for text in [
+            dirty.clone(),
+            format!("vpn://{raw}"),
+            raw,
+            packed[6..].to_string(),
+            packed,
+        ] {
+            let p = import(&text).unwrap().remove(0);
+            assert_eq!(p.protocol, "amneziawg");
+            assert_eq!(p.server, "example.org");
+            assert!(p.original.contains("# Device"));
+            assert_eq!(p.original, p.config["config"]);
+            assert!(!serde_json::to_string(&p).unwrap().contains("owner"));
+            let draft = crate::editor::Draft {
+                protocol: p.protocol,
+                name: "Device".into(),
+                group: "Personal".into(),
+                configuration: text,
+                ..Default::default()
+            };
+            let saved = draft.build().unwrap();
+            assert_eq!(crate::editor::draft(&saved).configuration, p.original);
+            assert!(!contains_vpn_link(&serde_json::to_string(&saved).unwrap()));
+        }
+        let unsafe_file = format!("{dirty}\nPostUp = command # vpn://owner");
+        assert_eq!(
+            import(&unsafe_file).err(),
+            Some("wireguard_hooks_not_allowed")
+        );
+        assert_eq!(
+            import(&format!("other\n{plain}")).err(),
+            Some("invalid_base64")
+        );
+    }
+
+    #[test]
+    fn valid_non_ini_key_is_distinct_from_a_broken_link() {
+        assert_eq!(
+            import(&packed_link(r#"{"type":"subscription"}"#)).err(),
+            Some("amnezia_subscription_key")
+        );
+        assert_eq!(import("vpn://invalid!").err(), Some("invalid_profile_link"));
+    }
+
+    #[test]
+    fn amnezia_account_data_is_never_imported_as_a_profile() {
+        let key = json!({
+            "config_version": 2,
+            "api_config": {"service_type":"amnezia-premium"},
+            "auth_data": {"api_key":"synthetic"}
+        })
+        .to_string();
+        assert_ne!(key.len(), 0xff);
+        for bytes in [
+            key.as_bytes().to_vec(),
+            packed_bytes(&key, key.len() as u32),
+            packed_bytes(&key, 0xff),
+        ] {
+            for b64 in [general_purpose::URL_SAFE, general_purpose::URL_SAFE_NO_PAD] {
+                let raw = b64.encode(&bytes);
+                let link = format!("vpn://{raw}");
+                let mixed = format!("trojan://test@example.org:443\n{link}");
+                for input in [&raw, &link, &mixed] {
+                    assert_eq!(import(input).err(), Some("amnezia_subscription_key"));
+                }
+                assert_eq!(import_link(&link).err(), Some("amnezia_subscription_key"));
+            }
+        }
+        let mut custom: Value = serde_json::from_str(&key).unwrap();
+        custom["outbounds"] = json!([{"type":"direct"}]);
+        let custom = custom.to_string();
+        assert_eq!(import(&custom).err(), Some("amnezia_subscription_key"));
+        assert_eq!(import_json(&custom).err(), Some("amnezia_subscription_key"));
+    }
+
+    #[test]
+    fn amnezia_rejects_bad_lengths_and_damaged_compression() {
+        let ini = awg_device();
+        let size = ini.len() as u32;
+        assert_ne!(size, 0xff);
+        let mut truncated = packed_bytes(&ini, size);
+        truncated.pop();
+        let mut trailing = packed_bytes(&ini, size);
+        trailing.push(1);
+        for bad in [
+            packed_bytes(&ini, size - 1),
+            packed_bytes(&ini, size + 1),
+            packed_bytes(&ini, 0xff),
+            packed_bytes(&ini, MAX_IMPORT as u32 + 1),
+            truncated,
+            trailing,
+            b"not a configuration".to_vec(),
+        ] {
+            let link = format!("vpn://{}", general_purpose::URL_SAFE_NO_PAD.encode(bad));
+            assert_eq!(import(&link).err(), Some("invalid_profile_link"));
+        }
+        let oversized = format!("vpn://{}", "A".repeat(MAX_IMPORT + 1));
+        assert_eq!(import_link(&oversized).err(), Some("import_too_large"));
+    }
+
+    #[test]
+    fn legacy_awg_comments_never_leave_the_archive_or_share_path() {
+        use crate::{profile_actions, storage::Library};
+        let mut lib = Library::default();
+        let mut p = import(&awg_device()).unwrap().remove(0);
+        p.original.push_str("\n# vpn://owner");
+        p.config["config"] = json!(p.original);
+        let id = p.id.clone();
+        lib.profiles.push(p);
+        let old_archive = json!({"schema":"sbp.profiles.v1", "profiles":lib.profiles});
+        let restored = import(&old_archive.to_string()).unwrap();
+        assert!(!serde_json::to_string(&restored).unwrap().contains("owner"));
+        let export = profile_actions::export(&lib, std::slice::from_ref(&id)).unwrap();
+        assert!(!export.contains("owner"));
+        let link = profile_actions::share(&lib, &id).unwrap();
+        let decoded = decode64(link.strip_prefix("sbp-profile://").unwrap()).unwrap();
+        assert!(!decoded.contains("owner"));
+        assert_eq!(import(&link).unwrap()[0].server, "example.org");
+        assert!(lib.profiles[0].original.contains("owner"));
+    }
+
     #[test]
     fn preserves_reality_xhttp_parameters() {
         let p=import_link("vless://abc@example.com:443?security=reality&pbk=public-test-key&sni=example.net&type=xhttp&path=%2Fstream&mode=packet-up&extra=%7B%22noSSEHeader%22%3Atrue%7D#Office").unwrap();

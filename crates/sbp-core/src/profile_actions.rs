@@ -138,6 +138,20 @@ pub fn reorder(lib: &mut Library, ids: &[String], direction: &str) -> Result<(),
     }
     Ok(())
 }
+// Treat both old archives and the source of a new share as untrusted. Only
+// the validated device configuration can travel in a native WG profile.
+fn validate_awg_archive(p: &mut Profile) -> Result<(), &'static str> {
+    if p.engine == crate::profiles::Engine::AmneziaWg {
+        let raw = p.config["config"]
+            .as_str()
+            .ok_or("invalid_profile_archive")?;
+        let validated = crate::profiles::import_wireguard(raw)?;
+        p.config = validated.config;
+        p.original = validated.original;
+    }
+    Ok(())
+}
+
 pub fn export(lib: &Library, ids: &[String]) -> Result<String, &'static str> {
     let mut pending: std::collections::VecDeque<_> = selected(lib, ids)?
         .into_iter()
@@ -165,6 +179,7 @@ pub fn export(lib: &Library, ids: &[String]) -> Result<String, &'static str> {
         let mut copy = p.clone();
         copy.source = None;
         copy.editor = None;
+        validate_awg_archive(&mut copy)?;
         profiles.push(copy);
     }
     serde_json::to_string_pretty(&json!({"schema":"sbp.profiles.v1","profiles":profiles}))
@@ -192,6 +207,7 @@ pub fn import_archive(config: &Value) -> Result<Vec<Profile>, &'static str> {
     for p in &mut profiles {
         p.source = None;
         p.original = serde_json::to_string(&p.config).map_err(|_| "invalid_profile_archive")?;
+        validate_awg_archive(p)?;
     }
     let lib = Library {
         profiles: profiles.clone(),

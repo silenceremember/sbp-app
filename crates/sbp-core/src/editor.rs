@@ -334,7 +334,13 @@ impl Draft {
             p.id = id.clone();
         }
         p.original = serde_json::to_string(&p.config).map_err(|_| "invalid_json")?;
-        p.editor = Some(self.clone());
+        // For device files the parsed INI is authoritative. A pasted draft can
+        // still contain the account key, even inside a compressed link.
+        p.editor = Some(if p.engine == Engine::AmneziaWg {
+            draft(&p)
+        } else {
+            self.clone()
+        });
         Ok(p)
     }
 }

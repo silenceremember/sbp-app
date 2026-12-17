@@ -11,6 +11,7 @@ import {
   Route,
   ScanQrCode,
   Link2,
+  MonitorSmartphone,
 } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import { errorText, isAndroid, protocols } from "./api";
@@ -27,8 +28,10 @@ export function ConfigurationMenu({
   onImport,
   onError,
   onSubscription,
+  onPremium,
 }: {
   onSubscription: () => void;
+  onPremium?: () => void;
   disabled: boolean;
   onCreate: (p: string) => void;
   onImport: (s: string) => void;
@@ -170,6 +173,14 @@ export function ConfigurationMenu({
               <Link2 size={15} />
               Добавить подписку
             </button>
+            {onPremium && (
+              <button onClick={() => {
+                if (menu.current) menu.current.open = false;
+                onPremium();
+              }}>
+                <MonitorSmartphone size={15} />Amnezia Premium
+              </button>
+            )}
             <button
               onClick={() => {
                 if (menu.current) menu.current.open = false;

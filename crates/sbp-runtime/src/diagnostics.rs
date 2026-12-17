@@ -209,6 +209,8 @@ pub fn record(engine: &str, message: &str) {
                     | "telemost_waiting"
                     | "transport_captcha_required"
                     | "connection_probe_failed"
+                    | "xhttp_listener_timeout"
+                    | "xhttp_probe_timeout"
                     | "engine_exited"
                     | "system_proxy_failed"
                     | "system_proxy_restore_failed"

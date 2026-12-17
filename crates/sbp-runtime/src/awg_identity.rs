@@ -8,6 +8,17 @@ use sha2::{Digest, Sha256};
 pub(super) type Peers = HashSet<[u8; 32]>;
 const CONFLICT: &str = "awg_profile_in_use";
 
+/// Compare imported device identity without disclosing keys to the caller.
+pub fn has_awg_device(profiles: &[Profile], target: &Profile) -> bool {
+    let Some(identity) = target.config["config"].as_str().and_then(peer) else {
+        return false;
+    };
+    profiles.iter().any(|p| {
+        matches!(p.protocol.as_str(), "amneziawg" | "awg" | "wireguard")
+            && p.config["config"].as_str().and_then(peer) == Some(identity)
+    })
+}
+
 fn peer(text: &str) -> Option<[u8; 32]> {
     let mut private = None;
     let mut public = None;

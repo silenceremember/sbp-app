@@ -1,4 +1,5 @@
 mod awg_identity;
+pub use awg_identity::has_awg_device;
 pub mod connections;
 pub mod diagnostics;
 mod profile_tests;
@@ -11,6 +12,7 @@ mod proxy;
 mod routing;
 pub mod subscriptions;
 mod traffic;
+mod xhttp_startup;
 #[cfg(test)]
 mod traffic_live;
 pub use traffic::TrafficEvent;
@@ -848,6 +850,22 @@ struct EngineSession {
     children: Vec<EngineSession>,
 }
 impl EngineSession {
+    async fn wait_for_listener(&mut self) -> Result<(), &'static str> {
+        loop {
+            self.check_alive()?;
+            if let Ok(Ok(socket)) = tokio::time::timeout(
+                Duration::from_secs(2),
+                proxy::open_authenticated(&self.endpoint),
+            )
+            .await
+            {
+                self.readiness.note(&socket);
+                return Ok(());
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+
     fn check_alive(&mut self) -> Result<(), &'static str> {
         if let Some(error) = *self.transport_error.borrow() {
             return Err(error);
@@ -1072,6 +1090,7 @@ async fn connection_loop(
     let mut index = 0;
     let mut unsuccessful = 0;
     let mut retried_room = false;
+    let mut restarted_xhttp = false;
     loop {
         let last_error;
         let profile = &profiles[index];
@@ -1088,7 +1107,17 @@ async fn connection_loop(
             current.transport_metrics.clear();
         }
         Details::engine(profile).info("engine_starting");
-        let started = start_routed(&context, profile, &settings, &targets).await;
+        let xhttp =
+            xhttp_startup::eligible(profile, profiles.len(), targets.contains_key(&profile.id));
+        let local_deadline = tokio::time::Instant::now() + xhttp_startup::LOCAL_BUDGET;
+        let start = start_routed(&context, profile, &settings, &targets);
+        let started = if xhttp {
+            tokio::time::timeout_at(local_deadline, start)
+                .await
+                .unwrap_or(Err("xhttp_listener_timeout"))
+        } else {
+            start.await
+        };
         match started {
             Ok(mut engine) => {
                 // Check the actual selected transport. Domain rules may send the
@@ -1098,24 +1127,22 @@ async fn connection_loop(
                     (true, Some(transport)) => transport.endpoint.clone(),
                     _ => engine.endpoint.clone(),
                 };
-                Details::default().info("probe_started");
                 let started_at = Instant::now();
                 let ready = async {
+                    if xhttp {
+                        return xhttp_startup::check(
+                            &mut engine,
+                            &check,
+                            &settings.test_url,
+                            local_deadline,
+                            restarted_xhttp,
+                        )
+                        .await;
+                    }
+                    Details::default().info("probe_started");
                     // Do not publish a half-started local router to TUN clients.
                     // It may still be downloading rules or loading a config.
-                    loop {
-                        engine.check_alive()?;
-                        if let Ok(Ok(socket)) = tokio::time::timeout(
-                            Duration::from_secs(2),
-                            proxy::open_authenticated(&engine.endpoint),
-                        )
-                        .await
-                        {
-                            engine.readiness.note(&socket);
-                            break;
-                        }
-                        tokio::time::sleep(Duration::from_millis(100)).await;
-                    }
+                    engine.wait_for_listener().await?;
                     if routed && profile.engine == Engine::Bypass {
                         // The routing process starts before the conference. Avoid
                         // reporting failed HTTPS checks while its SOCKS port is closed.
@@ -1165,13 +1192,17 @@ async fn connection_loop(
                     Engine::AmneziaWg => Some(18),
                     _ => None,
                 };
-                let result = tokio::time::timeout(Duration::from_secs(budget.unwrap_or(40)), ready)
-                    .await
-                    .unwrap_or_else(|_| {
-                        Details::probe(started_at.elapsed().as_millis() as u64, None)
-                            .warn("probe_timeout");
-                        Err("connection_probe_failed")
-                    });
+                let result = if xhttp {
+                    ready.await
+                } else {
+                    tokio::time::timeout(Duration::from_secs(budget.unwrap_or(40)), ready)
+                        .await
+                        .unwrap_or_else(|_| {
+                            Details::probe(started_at.elapsed().as_millis() as u64, None)
+                                .warn("probe_timeout");
+                            Err("connection_probe_failed")
+                        })
+                };
                 let metrics = engine.metrics.read().await.clone();
                 let result = result.map_err(|error| {
                     if profile.engine == Engine::AmneziaWg {
@@ -1258,6 +1289,13 @@ async fn connection_loop(
                         }
                     }
                     Err(error) => {
+                        if xhttp && !restarted_xhttp && error == "xhttp_restart_required" {
+                            restarted_xhttp = true;
+                            drop(engine);
+                            Details::engine(profile).info("xhttp_restart");
+                            tokio::time::sleep(xhttp_startup::RETRY_DELAY).await;
+                            continue;
+                        }
                         if manual_room
                             && !retried_room
                             && room_start_retry(&profile.protocol, error)
@@ -1370,8 +1408,14 @@ struct Probe {
     code: &'static str,
     ms: u64,
     status: Option<u16>,
+    earlier_error: Option<&'static str>,
 }
 impl Probe {
+    fn after(mut self, previous: &Self) -> Self {
+        self.earlier_error = Some(previous.code);
+        self
+    }
+
     fn warn(&self) {
         Details::probe(self.ms, self.status).warn(self.code);
     }
@@ -1398,7 +1442,7 @@ async fn check_connection(endpoint: &Endpoint, url: &str, log: bool) -> Result<P
                         error.warn();
                         Details::default().info("probe_fallback");
                     }
-                    return probe(endpoint,other).await;
+                    return probe(endpoint,other).await.map_err(|e| e.after(&error));
                 }
             }
         },
@@ -1414,14 +1458,14 @@ async fn check_connection(endpoint: &Endpoint, url: &str, log: bool) -> Result<P
             Ok(reply)=>Ok(reply),
             Err(error)=>{
                 if log {error.warn();}
-                second.await
+                second.await.map_err(|e| e.after(&error))
             }
         },
         result=&mut second=>match result {
             Ok(reply)=>Ok(reply),
             Err(error)=>{
                 if log {error.warn();}
-                first.await
+                first.await.map_err(|e| e.after(&error))
             }
         }
     }
@@ -1466,6 +1510,7 @@ async fn probe(endpoint: &Endpoint, url: &str) -> Result<Probe, Probe> {
         code: probe_error(&e),
         ms,
         status: None,
+        earlier_error: None,
     })?;
     let status = Some(response.status().as_u16());
     if !response.status().is_success() {
@@ -1473,12 +1518,14 @@ async fn probe(endpoint: &Endpoint, url: &str) -> Result<Probe, Probe> {
             code: "probe_http_status",
             ms,
             status,
+            earlier_error: None,
         });
     }
     Ok(Probe {
         code: "probe_ok",
         ms,
         status,
+        earlier_error: None,
     })
 }
 

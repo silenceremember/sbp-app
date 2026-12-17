@@ -1,6 +1,7 @@
 import { useJournal } from "./journal";
 import { ScrollPane } from "./OverlayScrollbar";
 import { defaultProfileGroup, groupSuggestions } from "./profileGroups";
+import { profilePreview } from "./profilePreview";
 import { useDialogFocus } from "./useDialogFocus";
 import { ServerChevron, ServerDisclosure } from "./ServerChevron";
 import { ServerSelect } from "./ServerSelect";
@@ -55,7 +56,10 @@ export function ProfileEditor({
   onClose: () => void;
 }) {
   const journal = useJournal();
-  const [draft, setDraft] = useState(initial),
+  const [draft, setDraft] = useState(() => ({
+    ...initial,
+    configuration: profilePreview(initial.configuration),
+  })),
     [pending, setPending] = useState<"check" | "save" | "json" | null>(null),
     [problem, setProblem] = useState(""),
     [revealed, setRevealed] = useState(""),
@@ -433,7 +437,7 @@ export function ProfileEditor({
                   required
                   placeholder={"[Interface]\n\n[Peer]"}
                   value={draft.configuration}
-                  onChange={(e) => change({ configuration: e.target.value })}
+                  onChange={(e) => change({ configuration: profilePreview(e.target.value) })}
                 />
               </label>
             ) : raw ? (

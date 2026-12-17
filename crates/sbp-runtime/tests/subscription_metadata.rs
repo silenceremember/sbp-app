@@ -121,6 +121,72 @@ async fn https_refresh_updates_usage_routing_and_keeps_profile_identity() {
 }
 
 #[tokio::test]
+async fn personal_awg_assignment_updates_in_place_and_can_be_removed() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use serde_json::json;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    let revision = Arc::new(AtomicU64::new(2));
+    let current = revision.clone();
+    let (base, pin, server) = subscription_server(move |input| {
+        let version = current.load(Ordering::SeqCst);
+        async move {
+            let binding = 1u64 << 52;
+            let profile_path = format!("/linker/client/v1/profile/{binding}/123456789012345");
+            let path = input.split_whitespace().nth(1).unwrap();
+            let body = if path == "/linker/client/v1/manifest" {
+                let mut devices = vec![json!({
+                    "binding_id":1, "device_id":1, "generation":1, "server":"Home",
+                    "name":"Test", "method":"xray", "profile_path":"/linker/client/v1/profile/1/1"
+                })];
+                if version < 4 {
+                    devices.push(json!({
+                        "binding_id":binding, "device_id":123456789012345u64, "generation":version,
+                        "server":"Amnezia Premium (Vienna)", "name":"Test",
+                        "method":"amneziawg", "profile_path":profile_path
+                    }));
+                }
+                json!({"schema":"linker.subscription.v1", "active":true, "name":"Test", "revision":version,
+                    "expires_at":"9999-12-31T23:59:59Z","refresh_after_seconds":300, "devices":devices})
+            } else if path == "/linker/client/v1/profile/1/1" {
+                json!({"method":"xray","credential":"vless://00000000-0000-4000-8000-000000000001@192.0.2.1:443?security=none"})
+            } else {
+                assert_eq!(path, profile_path);
+                let key = STANDARD.encode([version as u8;32]);
+                let credential = format!(
+                    "[Interface]\nPrivateKey = {key}\nAddress = 10.1.1.2/32\nJc = 4\nHeaderProtectionKey = {}\n\n[Peer]\nPublicKey = {}\nAllowedIPs = 0.0.0.0/0\nEndpoint = 192.0.2.{version}:51820",
+                    STANDARD.encode([90;32]), STANDARD.encode([91;32])
+                );
+                json!({"method":"amneziawg","credential":credential})
+            }.to_string();
+            format!("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",body.len())
+        }
+    }).await;
+    let url = format!("{base}/linker/s/{}/manifest.json", "A".repeat(43));
+    let mut previous = None;
+    let mut library = sbp_core::storage::Library::default();
+    for version in 2..=4 {
+        revision.store(version, Ordering::SeqCst);
+        let (saved, profiles) =
+            sbp_runtime::subscriptions::refresh("phone", &url, &pin, previous.as_ref())
+                .await
+                .unwrap();
+        previous = Some(saved.manifest.clone());
+        library.replace_subscription(saved, profiles).unwrap();
+        assert_eq!(library.profiles[0].protocol, "vless");
+        if version < 4 {
+            let profile = &library.profiles[1];
+            assert_eq!(profile.id, "phone:4503599627370496:123456789012345");
+            assert_eq!(profile.protocol, "amneziawg");
+            assert_eq!(profile.server, format!("192.0.2.{version}"));
+        } else {
+            assert_eq!(library.profiles.len(), 1);
+        }
+    }
+    server.abort();
+}
+
+#[tokio::test]
 async fn device_refresh_is_bounded_and_preserves_manifest_order_across_three_nodes() {
     use serde_json::json;
     use std::sync::atomic::{AtomicUsize, Ordering};

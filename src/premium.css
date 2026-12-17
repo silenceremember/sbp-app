@@ -1,0 +1,24 @@
+.app .modal.premium-dialog {
+  display: grid;
+  gap: var(--ui-space);
+  width: min(460px, calc(100vw - 24px));
+  overflow-y: auto;
+}
+.app .modal.premium-dialog :is(header, h2, p) { margin: 0; }
+.app .modal.premium-dialog h2 { display: flex; align-items: center; gap: var(--ui-gap); }
+.app .premium-dialog p { line-height: 1.5; }
+.app .premium-dialog :is(.premium-actions, .premium-device) {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--ui-gap);
+}
+.app .premium-actions .button { flex: 1 1 auto; justify-content: center; }
+.app .premium-device span { overflow-wrap: anywhere; min-width: 0; }
+.app .premium-dialog small[role="alert"] { color: var(--danger); display: flex; gap: var(--ui-gap); }
+.app .premium-dialog small svg { flex: none; }
+.app .subscription-add-actions .premium-entry { flex-basis: 100%; justify-content: center; }
+@media (max-width: 440px) {
+  .app .premium-actions { flex-direction: column; }
+  .app .premium-actions .button { width: 100%; }
+}

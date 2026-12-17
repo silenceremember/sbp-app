@@ -252,6 +252,7 @@ impl Check {
                 error,
                 "awg_handshake_timeout"
                     | "connection_probe_failed"
+                    | "xhttp_probe_timeout"
                     | "transport_join_failed"
                     | "telemost_network_failed"
                     | "bitrix_network_timeout"

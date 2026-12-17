@@ -13,6 +13,7 @@ const SCHEMA: &str = "sbp.device.v1";
 const LIMIT: usize = 8 * 1024 * 1024;
 const INVALID: &str = "invalid_subscription_bundle";
 const BAD_PROFILE: &str = "invalid_subscription_profile";
+const INVALID_PREMIUM: &str = "invalid_premium_profile";
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -127,6 +128,141 @@ fn inline_awg(text: &str) -> bool {
             _ => false,
         }
     })
+}
+
+fn premium_address(key: &str, item: &str) -> bool {
+    let (address, prefix) = match item.trim().split_once('/') {
+        Some((ip, bits)) if key != "dns" => (ip, Some(bits)),
+        None if key == "dns" => (item.trim(), None),
+        _ => return false,
+    };
+    let Ok(ip) = address.parse::<std::net::IpAddr>() else {
+        return false;
+    };
+    let max = if ip.is_ipv4() { 32 } else { 128 };
+    prefix.is_none_or(|bits| {
+        bits.parse::<u8>()
+            .is_ok_and(|n| n <= max && bits == n.to_string())
+    }) && (key == "allowedips" || !(ip.is_unspecified() || ip.is_multicast()))
+}
+
+fn premium_endpoint(value: &str) -> bool {
+    if value.contains('%') {
+        return false;
+    }
+    if let Ok(addr) = value.parse::<std::net::SocketAddr>() {
+        return addr.port() != 0 && !addr.ip().is_unspecified() && !addr.ip().is_multicast();
+    }
+    // Validate hostnames without resolving them during import.
+    let Some((host, port)) = value.rsplit_once(':') else {
+        return false;
+    };
+    let host = host.strip_suffix('.').unwrap_or(host);
+    port.bytes().all(|b| b.is_ascii_digit())
+        && port.parse::<u16>().is_ok_and(|port| port != 0)
+        && host.len() <= 253
+        && host.bytes().any(|b| b.is_ascii_alphabetic())
+        && host.split('.').all(|label| {
+            (1..=63).contains(&label.len())
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+}
+
+// inline_awg already restricts keys, validates the binary key material and
+// rejects external references. Match the transport's INI grammar before saving.
+fn premium_field(key: &str, value: &str) -> bool {
+    if value.chars().any(|c| c.is_control() && c != '\t') {
+        return false;
+    }
+    match key {
+        "address" | "dns" | "allowedips" => value.split(',').all(|v| premium_address(key, v)),
+        "endpoint" => premium_endpoint(value),
+        "privatekey" | "publickey" | "presharedkey" | "headerprotectionkey" => true,
+        _ if value.starts_with('+') => false,
+        "mtu" => value
+            .parse::<u16>()
+            .is_ok_and(|m| (576..=9000).contains(&m)),
+        "listenport" | "persistentkeepalive" | "s1" | "s2" | "s3" | "s4" => {
+            value.parse::<u16>().is_ok()
+        }
+        "jc" | "jmin" | "jmax" => value.parse::<u32>().is_ok(),
+        "randomtrailers" | "disablecookies" => matches!(
+            value.to_ascii_lowercase().as_str(),
+            "true" | "false" | "t" | "f" | "1" | "0" | "on" | "off" | "yes" | "no"
+        ),
+        "i1" | "i2" | "i3" | "i4" | "i5" => value.starts_with('<') && value.ends_with('>'),
+        _ => {
+            let (lo, hi) = value.split_once('-').unwrap_or((value, value));
+            !hi.starts_with('+')
+                && matches!((lo.parse::<u32>(), hi.parse::<u32>()), (Ok(a), Ok(b)) if a <= b)
+        }
+    }
+}
+
+/// Import just one device INI from the provider. Never retain account comments
+/// and never let this entry point decode a subscription, archive or custom JSON.
+pub fn premium_device_config(text: &str) -> Result<Profile, &'static str> {
+    if text.len() > 64 * 1024 {
+        return Err(INVALID_PREMIUM);
+    }
+    let clean = text
+        .trim_start()
+        .trim_start_matches('\u{feff}')
+        .split(['\r', '\n'])
+        .map(|line| line.split(['#', ';']).next().unwrap_or_default().trim())
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut lines = clean.lines();
+    if lines.next() != Some("[Interface]") || !inline_awg(&clean) {
+        return Err(INVALID_PREMIUM);
+    }
+    let mut peer = false;
+    let mut seen = std::collections::HashSet::new();
+    for line in lines {
+        if line == "[Peer]" && !peer {
+            peer = true;
+            continue;
+        }
+        let (key, value) = line.split_once('=').ok_or(INVALID_PREMIUM)?;
+        let key = key.trim().to_ascii_lowercase();
+        let peer_key = matches!(
+            key.as_str(),
+            "publickey" | "presharedkey" | "endpoint" | "allowedips" | "persistentkeepalive"
+        );
+        let repeatable = matches!(key.as_str(), "address" | "dns" | "allowedips");
+        if peer != peer_key
+            || (peer && key != "publickey" && !seen.contains("publickey"))
+            || !premium_field(&key, value.trim())
+            || (!seen.insert(key) && !repeatable)
+        {
+            return Err(INVALID_PREMIUM);
+        }
+    }
+    let required = [
+        "privatekey",
+        "address",
+        "publickey",
+        "allowedips",
+        "endpoint",
+    ];
+    if !required.iter().all(|key| seen.contains(*key)) {
+        return Err(INVALID_PREMIUM);
+    }
+    let mut entries = profiles::import(&clean).map_err(|_| INVALID_PREMIUM)?;
+    let profile = entries.pop().ok_or(INVALID_PREMIUM)?;
+    if !entries.is_empty()
+        || profile.engine != Engine::AmneziaWg
+        || profile.protocol != "amneziawg"
+        || profile.original != clean
+    {
+        return Err(INVALID_PREMIUM);
+    }
+    Ok(profile)
 }
 
 fn rebuild(original: &str, device: &Device) -> Result<Profile, &'static str> {
@@ -303,6 +439,82 @@ mod tests {
     use super::*;
     use base64::{Engine as _, engine::general_purpose::STANDARD};
     use serde_json::{Value, json};
+
+    fn premium_ini() -> String {
+        let key = STANDARD.encode([251; 32]);
+        format!(
+            "[Interface]\nPrivateKey = {key}\nAddress = 10.1.1.2/32, fd00::2/128\n\
+             DNS = 1.1.1.1\nMTU = 1280\nHeaderProtectionKey = {key}\nH1 = 50-100\n\
+             RandomTrailers = off\n[Peer]\nPublicKey = {key}\nAllowedIPs = 0.0.0.0/0, ::/0\n\
+             Endpoint = node.example:443"
+        )
+    }
+
+    #[test]
+    fn premium_config_keeps_only_the_device_ini() {
+        let ini = premium_ini();
+        let decorated = format!(
+            "\u{feff}# vpn://owner\r\n; owner\r\n{} # owner",
+            ini.replace('\n', " ; owner\r\n")
+        );
+        let profile = premium_device_config(&decorated).unwrap();
+        assert_eq!(profile.original, ini);
+        assert_eq!(profile.config["config"], ini);
+        assert!(!serde_json::to_string(&profile).unwrap().contains("owner"));
+        assert_eq!(profile.protocol, "amneziawg");
+        assert!(premium_device_config(&ini.replace("node.example", "[2001:db8::1]")).is_ok());
+        let full = format!("{ini}#{}", "x".repeat(64 * 1024 - ini.len() - 1));
+        assert!(premium_device_config(&full).is_ok());
+        assert_eq!(
+            premium_device_config(&(full + "x")).err(),
+            Some(INVALID_PREMIUM)
+        );
+    }
+
+    #[test]
+    fn premium_config_rejects_non_device_inputs_and_malformed_peers() {
+        let ini = premium_ini();
+        for invalid in [
+            "vpn://owner".into(),
+            "https://example.test/owner".into(),
+            example().to_string(),
+            ini.lines()
+                .filter(|line| !line.starts_with('H') && !line.starts_with("RandomTrailers"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+            format!("{ini}\n[Peer]"),
+            format!("{ini}\n{ini}"),
+            format!("{ini}\nEndpoint = node.example:443"),
+            ini.replace("[Peer]", "PostUp = run\n[Peer]"),
+            ini.replace("[Peer]", "I1 = https://example.test\n[Peer]"),
+            ini.replace("[Peer]", "[Peer]\nPersistentKeepalive = 25"),
+            ini.replace("10.1.1.2/32", "10.1.1.2/33"),
+            ini.replace("::/0", "::/129"),
+            ini.replace("MTU = 1280", "MTU = 1"),
+            ini.replace("DNS = 1.1.1.1", "DNS = resolver.example"),
+            ini.replace("HeaderProtectionKey = ", "HeaderProtectionKey = bad"),
+            ini.replace("node.example:443", "user@node.example:443"),
+            ini.replace("node.example:443", "node.example:0"),
+            ini.replace("node.example:443", "https://node.example:443"),
+            ini.replace("node.example:443", "0.0.0.0:443"),
+        ] {
+            assert_eq!(premium_device_config(&invalid).err(), Some(INVALID_PREMIUM));
+        }
+        for key in [
+            "PrivateKey",
+            "Address",
+            "PublicKey",
+            "AllowedIPs",
+            "Endpoint",
+        ] {
+            let missing = ini
+                .lines()
+                .filter(|line| !line.starts_with(key))
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert_eq!(premium_device_config(&missing).err(), Some(INVALID_PREMIUM));
+        }
+    }
 
     fn example() -> Value {
         // A valid base64-encoded key may start with a slash.
