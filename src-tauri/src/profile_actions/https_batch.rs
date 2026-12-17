@@ -8,7 +8,8 @@ use serde::Serialize;
 use std::{collections::HashSet, sync::Arc};
 use tauri::{State, ipc::Channel};
 
-const LIMIT: usize = 4;
+// Each mobile profile can start a native engine process.
+const LIMIT: usize = if cfg!(target_os = "android") { 2 } else { 4 };
 const MAX_PROFILES: usize = 4096;
 
 #[derive(Clone, Serialize)]
@@ -59,6 +60,7 @@ fn skipped(error: &str) -> TestResult {
 }
 
 async fn check(
+    app: &tauri::AppHandle,
     state: &AppState,
     settings: &Settings,
     profile: Arc<Profile>,
@@ -67,10 +69,7 @@ async fn check(
     let hash = (!background)
         .then(|| fingerprint(&profile, settings))
         .transpose()?;
-    let result = state
-        .runtime
-        .test_profile(&profile, settings, "delay")
-        .await;
+    let result = super::measure(app, state, &profile, settings, "delay").await;
     let id = profile.id.clone();
     update_cleanup(
         &mut *state.profile_results.lock().await,
@@ -83,6 +82,7 @@ async fn check(
 
 #[tauri::command]
 pub async fn test_https_batch(
+    app: tauri::AppHandle,
     profiles: Vec<String>,
     events: Channel<Reading>,
     background: Option<bool>,
@@ -144,6 +144,7 @@ pub async fn test_https_batch(
                 };
                 let profile = pending.remove(pos);
                 jobs.push(check(
+                    &app,
                     &state,
                     &settings,
                     profile.clone(),

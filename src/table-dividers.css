@@ -247,6 +247,60 @@
   .app.android .profiles-page .subscription-band .group-actions { gap: 0; }
   .app.android .profiles-page .subscription-row :is(.section-heading, .tree-toggle) { gap: var(--ui-gap-tiny); }
 }
+/* A phone needs space for four full-size touch controls next to the group.
+   Keep quota and expiry on their own line, never over the group name. */
+@media (max-width: 600px) {
+  .app.android:not(.compact-desktop) .profiles-page .subscription-band:has(.group-details > :not(:empty)) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 0 var(--ui-gap-small);
+    padding-block: var(--ui-gap-small);
+  }
+  .app.android:not(.compact-desktop) .profiles-page .subscription-band .group-actions {
+    grid-column: 2;
+    grid-row: 1 / 3;
+    gap: 0;
+  }
+  .app.android:not(.compact-desktop) .profiles-page .subscription-band .group-details {
+    grid-column: 1;
+    flex-wrap: wrap;
+    gap: var(--ui-gap-tiny) var(--ui-gap);
+    padding-inline-start: var(--ui-gap-small);
+    font-size: 11px;
+  }
+  .app.android:not(.compact-desktop) .profiles-page .subscription-band :is(.section-heading, .tree-toggle, .group-drag-handle) {
+    min-height: var(--ui-compact-height);
+    height: var(--ui-compact-height);
+  }
+  .app.android:not(.compact-desktop) .profiles-page .subscription-band .group-percent {
+    min-width: var(--ui-control-height);
+    font-size: var(--phone-label-size);
+    text-align: center;
+  }
+}
+@media (max-width: 700px) {
+  .app.android:not(.compact-desktop) .profiles-page .server-measurements .row-delay {
+    font-size: var(--phone-label-size);
+  }
+  .app.android:not(.compact-desktop) .profiles-page .server-measurements .protocol-readings-trigger {
+    min-height: 24px;
+    justify-self: stretch;
+    justify-content: flex-end;
+  }
+  /* Group progress already has its own stop control. Don't move a tapped
+     row by adding a second progress bar at the top of the list. */
+  .app.android:not(.compact-desktop) .profiles-page:has(.group-percent) .toolbar .test-progress {
+    display: none;
+  }
+  .app.android:not(.compact-desktop) .profiles-page .group-actions .group-check-controls {
+    order: -1;
+  }
+  .app.android:not(.compact-desktop) .profiles-page .server-entry .protocol-block {
+    box-sizing: border-box;
+    padding-block: 0;
+    line-height: normal;
+  }
+}
 @media (min-width: 701px) {
   /* Only the label column takes the remainder. Grow metadata gradually
      so a breakpoint never steals space from a name that already fitted. */

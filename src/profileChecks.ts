@@ -123,7 +123,7 @@ const skipReasons = new Set([...unmeasured, "profile_not_found", "subscription_e
 const interrupted = new Set(["test_cancelled", "profile_test_busy", "settings_loading", "state_unavailable"]);
 type CountryEvent = { code: string; result?: TestResult };
 
-// Windows schedules independent HTTPS checks in the native runtime.
+// Windows and Android schedule independent HTTPS checks in the native runtime.
 // Downloads and Premium country switches remain sequential.
 export async function runProfileTests(
   p: Context,
@@ -180,8 +180,8 @@ export async function runProfileTests(
     p.result(id, background ? { ...result, automatic: true } : result);
     return true;
   }
-  const windows = !demoEnabled && typeof navigator !== "undefined" && /Windows/i.test(navigator.userAgent);
-  if (kind === "delay" && windows && ordinary.length > 1) {
+  const nativeBatch = !demoEnabled && typeof navigator !== "undefined" && /Windows|Android/i.test(navigator.userAgent);
+  if (kind === "delay" && nativeBatch && ordinary.length > 1) {
     if (cancelled.current) return;
     const remaining = new Set(ordinary);
     let stopped = false;

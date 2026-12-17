@@ -66,7 +66,8 @@ class SbpPlatformPlugin(private val activity: Activity): Plugin(activity) {
     @Command fun networkInfo(invoke:Invoke) {
         val remember=invoke.parseArgs(FlagArgs::class.java).enabled
         val manager=activity.getSystemService(ConnectivityManager::class.java)
-        val caps=manager.getNetworkCapabilities(manager.activeNetwork)
+        val active = manager.activeNetwork
+        val caps = manager.getNetworkCapabilities(active)
         val kind=when {
             caps==null -> "offline"
             caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"
@@ -75,7 +76,10 @@ class SbpPlatformPlugin(private val activity: Activity): Plugin(activity) {
         }
         val reply=JSObject()
         reply.put("kind",kind)
-        reply.put("network",manager.activeNetwork?.networkHandle?.toString().orEmpty())
+        reply.put("network", active?.networkHandle?.toString().orEmpty())
+        reply.put("direct", caps != null &&
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) &&
+            !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN))
         if(remember && kind=="wifi" && wifiPermission()){
             try{
                 val info=activity.applicationContext.getSystemService(WifiManager::class.java).connectionInfo

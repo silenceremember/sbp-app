@@ -228,19 +228,17 @@ test("Windows marks background checks as automatic and does not clear a busy pro
 });
 
 test.each(["Windows", "Android"])("%s preserves previous readings for unverified routes and continues", async platform => {
-  if (platform === "Windows") windows();
-  else vi.stubGlobal("navigator", { userAgent: "Android" });
+  vi.stubGlobal("window", { __TAURI_INTERNALS__: { transformCallback: vi.fn() } });
+  vi.stubGlobal("navigator", { userAgent: platform });
   const result = vi.fn(), clearResult = vi.fn(), append = vi.fn();
   const code = "test_route_unverified";
-  if (platform === "Windows") {
-    vi.mocked(call).mockImplementationOnce(async (_command, args) => {
-      const events = args?.events as Events;
-      events.onmessage({ id: "b", result: { kind: "delay", ok: false, error: code } });
-      events.onmessage({ id: "c", result: delay });
-    });
-  } else {
-    vi.mocked(call).mockRejectedValueOnce(code).mockResolvedValueOnce(delay);
-  }
+  vi.mocked(call).mockImplementationOnce(async (command, args) => {
+    expect(command).toBe("test_https_batch");
+    expect(args?.profiles).toEqual(["b", "c"]);
+    const events = args?.events as Events;
+    events.onmessage({ id: "b", result: { kind: "delay", ok: false, error: code } });
+    events.onmessage({ id: "c", result: delay });
+  });
   await runProfileTests({ library, result, clearResult }, ["b", "c"], "delay", append, { current: false }, vi.fn());
   expect(result).toHaveBeenCalledTimes(1);
   expect(result).toHaveBeenCalledWith("c", delay);
@@ -294,7 +292,9 @@ test("Windows does not report an incomplete HTTPS batch as successful", async ()
 test.each([
   { platform: "Windows", kind: "speed", ids: ["a", "b"] },
   { platform: "Windows", kind: "delay", ids: ["a"] },
-  { platform: "Android", kind: "delay", ids: ["a", "b"] },
+  { platform: "Android", kind: "delay", ids: ["a"] },
+  { platform: "Android", kind: "speed", ids: ["a", "b"] },
+  { platform: "Android demo", kind: "delay", ids: ["a", "b"] },
   { platform: "Windows demo", kind: "delay", ids: ["a", "b"] },
 ] as const)("$platform keeps individual $kind checks when appropriate", async ({ platform, kind, ids }) => {
   vi.stubGlobal("navigator", { userAgent: platform });

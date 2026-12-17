@@ -1,7 +1,7 @@
 use super::AppState;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "android"))]
 mod https_batch;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "android"))]
 pub use https_batch::*;
 use sbp_core::{
     profile_actions as actions,
@@ -98,8 +98,54 @@ pub async fn profile_cleanup_candidates(
         })
         .collect())
 }
+// Android excludes SBP itself from its VpnService. The app's default
+// network can still be a third-party VPN, or change during a download.
+#[cfg(target_os = "android")]
+async fn direct_network(app: &tauri::AppHandle) -> Option<String> {
+    let n = crate::mobile::network(app, false).await.ok()?;
+    if n["direct"] != true {
+        return None;
+    }
+    n["network"]
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned)
+}
+
+async fn measure(
+    _app: &tauri::AppHandle,
+    state: &AppState,
+    profile: &Profile,
+    settings: &Settings,
+    kind: &str,
+) -> sbp_runtime::TestResult {
+    #[cfg(target_os = "android")]
+    if matches!(kind, "delay" | "speed") {
+        let skipped = || sbp_runtime::TestResult {
+            kind: kind.to_owned(),
+            ok: false,
+            latency_ms: None,
+            mbps: None,
+            bytes: 0,
+            error: Some("test_route_unverified".into()),
+            tested_at: sbp_core::subscription::now(),
+        };
+        let Some(before) = direct_network(_app).await else {
+            return skipped();
+        };
+        let result = state.runtime.test_profile(profile, settings, kind).await;
+        return if direct_network(_app).await.as_ref() == Some(&before) {
+            result
+        } else {
+            skipped()
+        };
+    }
+    state.runtime.test_profile(profile, settings, kind).await
+}
+
 #[tauri::command]
 pub async fn test_profile(
+    app: tauri::AppHandle,
     id: String,
     kind: String,
     background: Option<bool>,
@@ -135,7 +181,7 @@ pub async fn test_profile(
         (profile, lib.settings.clone(), hash)
     };
     let result = tokio::select! {
-        result=state.runtime.test_profile(&p,&settings,&kind)=>result,
+        result=measure(&app,&state,&p,&settings,&kind)=>result,
         _=cancelled=>return Err("test_cancelled".into()),
     };
     update_cleanup(&mut *state.profile_results.lock().await, id, &result, hash);
