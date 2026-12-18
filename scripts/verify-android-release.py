@@ -10,6 +10,7 @@ import tempfile
 import zipfile
 
 from android_version import android_version
+from android_xray import verify_geo
 
 ROOT = Path(__file__).resolve().parents[1]
 ENGINES = ROOT / 'crates/sbp-platform/android/src/main/jniLibs/arm64-v8a'
@@ -71,6 +72,7 @@ def verify_payload(apk, bundle):
     expected = {f'lib/arm64-v8a/{name}' for name in REQUIRED}
     with tempfile.TemporaryDirectory() as work, zipfile.ZipFile(apk) as install, zipfile.ZipFile(bundle) as upload:
         for archive, prefix in [(install, ''), (upload, 'base/')]:
+            verify_geo(archive, prefix)
             libs = [entry for entry in archive.namelist() if entry.endswith('.so')]
             if sorted(libs) != sorted(prefix + item for item in expected):
                 raise ValueError(f'Unexpected native payload in {archive.filename}: {libs}')

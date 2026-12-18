@@ -38,7 +38,10 @@ const (
 // The Premium adapter implements the Amnezia 5.1.1.10 gateway payload and
 // AWG and VLESS schemas. Keep this compatibility version separate from the
 // SBP client version. The caller is always identified as SBP App.
-const premiumAdapterVersion = "5.1.1.10"
+const (
+	premiumClientName     = "SBP App"
+	premiumAdapterVersion = "5.1.1.10"
+)
 
 type premiumReply struct {
 	GatewayState string          `json:"gateway_state,omitempty"`
@@ -228,12 +231,19 @@ func premiumRequest(in io.Reader, transport http.RoundTripper) premiumReply {
 	return reply
 }
 
-func postPremium(req premiumInput, transport http.RoundTripper, base string) premiumReply {
-	key := []byte(req.GatewayKey)
-	payload := map[string]any{
-		"cli_name": "SBP App", "app_version": req.Version, "os_version": runtime.GOOS, "app_language": "ru",
+// Discovery and authenticated calls share the native target identity.
+// The Android PIE is compiled with GOOS=android. No values from a subscription
+// or a profile can override the platform or the client name.
+func (req premiumInput) clientMetadata() map[string]any {
+	return map[string]any{
+		"cli_name": premiumClientName, "app_version": req.Version, "os_version": runtime.GOOS, "app_language": "ru",
 		"installation_uuid": req.Installation,
 	}
+}
+
+func postPremium(req premiumInput, transport http.RoundTripper, base string) premiumReply {
+	key := []byte(req.GatewayKey)
+	payload := req.clientMetadata()
 	if req.Action != "catalog" {
 		payload["service_type"] = premiumService
 		payload["auth_data"] = map[string]string{"api_key": req.APIKey}
@@ -363,7 +373,7 @@ func (d *premiumDirect) Do(r *http.Request) (*http.Response, error) {
 	return d.roundTrip(r)
 }
 func (d *premiumDirect) roundTrip(r *http.Request) (*http.Response, error) {
-	r.Header.Set("User-Agent", "SBP App/"+d.version)
+	r.Header.Set("User-Agent", premiumClientName+"/"+d.version)
 	res, err := d.transport.RoundTrip(r)
 	if err != nil {
 		return nil, err

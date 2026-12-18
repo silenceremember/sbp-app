@@ -505,7 +505,11 @@ async fn refresh_external(
     // External providers select their response format from the first product token.
     // No browser cookies or device identifiers are needed for this negotiation.
     let agent = if happ {
-        concat!("Happ/1.0.0 Windows SBP-App/", env!("CARGO_PKG_VERSION"))
+        #[cfg(target_os = "android")]
+        let agent = concat!("Happ/1.0.0 Android SBP-App/", env!("CARGO_PKG_VERSION"));
+        #[cfg(not(target_os = "android"))]
+        let agent = concat!("Happ/1.0.0 Windows SBP-App/", env!("CARGO_PKG_VERSION"));
+        agent
     } else {
         "v2rayN/SBP-App"
     };

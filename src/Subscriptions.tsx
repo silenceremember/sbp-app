@@ -6,7 +6,7 @@ import { ruleConditions, ruleKinds } from "./RoutingRules";
 import { Fragment, useId, useRef, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { Plus, X, Check, RefreshCw, FileUp, Download, Link2, CircleAlert, Server, ShieldQuestion, ClipboardPaste } from "lucide-react";
-import { call, errorText, isAndroid, type Library, type Subscription } from "./api";
+import { call, errorText, type Library, type Subscription } from "./api";
 
 type Task = (work: () => Promise<void>) => Promise<void>;
 type PanelCertificate = { origin: string; pin: string };
@@ -482,17 +482,15 @@ export function SubscriptionAdd({
                 }}
                 onChange={(e) => changeUrl(e.target.value)}
               />
-              {(url || !isAndroid) && (
-                <button
-                  type="button"
-                  className="icon-button"
-                  aria-label={key ? "Очистить ключ" : url ? "Очистить ссылку" : "Вставить ссылку из буфера обмена"}
-                  disabled={pending}
-                  onClick={editUrl}
-                >
-                  {url ? <X size={15} /> : <ClipboardPaste size={15} />}
-                </button>
-              )}
+              <button
+                type="button"
+                className="icon-button"
+                aria-label={key ? "Очистить ключ" : url ? "Очистить ссылку" : "Вставить ссылку из буфера обмена"}
+                disabled={pending}
+                onClick={editUrl}
+              >
+                {url ? <X size={15} /> : <ClipboardPaste size={15} />}
+              </button>
             </div>
             {happToggle || (
               <small id="subscription-formats" className="muted">

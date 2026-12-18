@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -41,8 +42,9 @@ func TestPremiumRestoresGatewayAndKeepsMutationSingleShot(t *testing.T) {
 		case backup + catalogEndpoint:
 			catalogCalls++
 			body, res := testEnvelope(t, r, key, `{"services":[{"service_type":"amnezia-premium"}]}`)
-			if body["auth_data"] != nil || body["public_key"] != nil {
-				t.Fatal("private fields in discovery")
+			if r.UserAgent() != "SBP App/"+testVersion || body["cli_name"] != "SBP App" || body["os_version"] != runtime.GOOS ||
+				body["app_version"] != testVersion || body["installation_uuid"] != testInstall || body["app_language"] != "ru" || len(body) != 5 {
+				t.Fatal("wrong native identity or unexpected fields in discovery")
 			}
 			return res, nil
 		case backup + "v1/config":

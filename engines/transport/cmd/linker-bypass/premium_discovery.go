@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
-	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -31,7 +30,7 @@ func premiumInternetIP(ip netip.Addr) bool {
 }
 
 // Check the actual peer selected by the resolver, not just IP literals in
-// URLs. Do not apply this policy to the explicitly selected Windows proxy.
+// URLs. A loopback proxy explicitly selected by the host has its own transport.
 func premiumInternetTransport() *http.Transport {
 	t := premiumTransport(0)
 	d := &net.Dialer{Control: func(_, addr string, _ syscall.RawConn) error {
@@ -115,10 +114,7 @@ func discoverPremium(req premiumInput, t http.RoundTripper, primary, fallback []
 			_ = client.ImportState(raw)
 		}
 	}
-	catalog, _ := json.Marshal(map[string]string{
-		"cli_name": "SBP App", "app_version": req.Version, "os_version": runtime.GOOS,
-		"app_language": "ru", "installation_uuid": req.Installation,
-	})
+	catalog, _ := json.Marshal(req.clientMetadata())
 	ctx, cancel := context.WithTimeout(context.Background(), premiumDiscoveryTimeout)
 	defer cancel()
 	res, err := client.Post(ctx, catalogEndpoint, catalog, gateway.PostOptions{ServiceType: premiumService, UserCountryCode: req.UserCountry})

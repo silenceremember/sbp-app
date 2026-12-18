@@ -8,6 +8,8 @@ import zipfile
 import platform
 import json
 
+from android_xray import prepare_geo
+
 root = Path(__file__).resolve().parents[1]
 abi = os.environ.get('SBP_ANDROID_ABI', 'arm64-v8a')
 specs = {
@@ -47,6 +49,7 @@ with zipfile.ZipFile(io.BytesIO(hev)) as archive:
 xray = fetch(f'https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-android-{xray_arch}.zip', xray_hash)
 with zipfile.ZipFile(io.BytesIO(xray)) as archive:
     (notices / 'Xray.txt').write_bytes(archive.read('LICENSE'))
+    prepare_geo(archive, notices.parent / 'xray')
     candidates = [n for n in archive.namelist() if Path(n).name == 'xray']
     if len(candidates) != 1:
         raise RuntimeError('Unexpected Xray archive')

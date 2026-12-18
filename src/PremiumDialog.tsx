@@ -2,10 +2,10 @@ import { Channel } from "@tauri-apps/api/core";
 import {
   ChevronLeft, ChevronRight, CircleAlert, CircleCheck, Copy, Download, ExternalLink, EyeOff,
   FileKey, KeyRound, Laptop, LoaderCircle, MonitorSmartphone, QrCode, RefreshCw, Share2,
-  ShieldAlert, Unplug, X,
+  ShieldAlert, Smartphone, Unplug, X,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { call, errorText, type Library } from "./api";
+import { call, errorText, isAndroid, type Library } from "./api";
 import { premiumDeviceCount } from "./premiumCatalog";
 import { useDialogFocus } from "./useDialogFocus";
 import "./premium.css";
@@ -51,11 +51,14 @@ function dateLabel(value: string) {
   });
 }
 
+const currentDevice = isAndroid ? "Это устройство" : "Этот ПК";
+const CurrentDeviceIcon = isAndroid ? Smartphone : Laptop;
+
 function deviceName(device: Device, index: number, devices: Device[]) {
   if (device.file) return "Файл AmneziaWG";
   const name = device.name.trim();
   if (!name || name === "Устройство" || name === device.id || /[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}/i.test(name)) {
-    return device.current ? "Этот ПК" : `Устройство ${index + 1}`;
+    return device.current ? currentDevice : `Устройство ${index + 1}`;
   }
   if (devices.some(other => other !== device && other.name.trim() === name)) return `${name} №${index + 1}`;
   return name;
@@ -76,13 +79,13 @@ function Devices({ status, count, busy, confirm }: {
       <ul className="premium-devices" aria-label="Активные устройства">
         {status.devices.map((device, index) => {
           const name = deviceName(device, index, status.devices);
-          const Icon = device.file ? FileKey : device.current ? Laptop : MonitorSmartphone;
+          const Icon = device.file ? FileKey : device.current ? CurrentDeviceIcon : MonitorSmartphone;
           return (
             <li key={device.id}>
               <Icon size={15} aria-hidden="true" />
               <div>
                 <strong>{name}</strong>
-                {device.current && name !== "Этот ПК" && <span className="premium-current">Этот ПК</span>}
+                {device.current && name !== currentDevice && <span className="premium-current">{currentDevice}</span>}
                 {device.location && <p>{device.location}</p>}
                 {device.last_seen && <p>Последняя загрузка {dateLabel(device.last_seen)}</p>}
               </div>
@@ -174,7 +177,7 @@ function ShareSubscription({ busy, run, notify }: {
 
 function confirmationDetails(action: Confirmation) {
   if (action === "forget") return {
-    title: "Забыть ключ на этом ПК?",
+    title: isAndroid ? "Забыть ключ на этом устройстве?" : "Забыть ключ на этом ПК?",
     body: <p>SBP удалит ключ и список стран. Если вы уже подключались, последний профиль останется в списке как обычный. Подписка и устройства останутся активными.</p>,
     button: "Удалить ключ",
   };

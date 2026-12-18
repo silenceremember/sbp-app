@@ -236,10 +236,10 @@ export function ConfigurationMenu({
               <FileUp size={15} />
               Ссылки или файл<kbd>Ctrl I</kbd>
             </button>
-            {!isAndroid && <button onClick={() => void read("read_clipboard")}>
+            <button onClick={() => void read("read_clipboard")}>
               <ClipboardPaste size={15} />
-              Из буфера обмена<kbd>Ctrl V</kbd>
-            </button>}
+              Из буфера обмена{!isAndroid && <kbd>Ctrl V</kbd>}
+            </button>
             {!isAndroid && <button onClick={() => void read("scan_qr_screen")}>
               <ScanQrCode size={15} />
               QR на экране<kbd>Ctrl S</kbd>

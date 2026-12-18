@@ -9,7 +9,7 @@ mod mobile;
 mod portable;
 #[cfg(windows)]
 mod premium;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "android"))]
 mod premium_account;
 mod profile_actions;
 mod profile_editor;
@@ -174,7 +174,7 @@ async fn connect_locked(
     // A user connection takes priority over an isolated probe of the same key.
     state.cancel_test.notify_waiters();
     let _test_slot = state.profile_testing.lock().await;
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "android"))]
     premium_account::renew_if_due(&_app, state, &id).await?;
     let (profile, settings, targets) = {
         let mut guard = state.store.lock().map_err(|_| "state_unavailable")?;
@@ -538,10 +538,11 @@ pub fn run() {
         context
     };
     let builder = tauri::Builder::default();
+    #[cfg(any(windows, target_os = "android"))]
+    let builder = builder.manage(premium_account::Session::default());
     #[cfg(windows)]
     let builder = builder
         .manage(premium::Pending::default())
-        .manage(premium_account::Session::default())
         .on_page_load(|view, payload| {
             if view.label() == "main"
                 && matches!(payload.event(), tauri::webview::PageLoadEvent::Started)
@@ -616,25 +617,25 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "android"))]
             premium_account::premium_is_key,
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "android"))]
             premium_account::premium_status,
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "android"))]
             premium_account::premium_add,
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "android"))]
             premium_account::premium_refresh,
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "android"))]
             premium_account::premium_renew,
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "android"))]
             premium_account::premium_connect,
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "android"))]
             premium_account::checks::premium_test_countries,
             #[cfg(windows)]
             premium_account::share::premium_share,
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "android"))]
             premium_account::premium_revoke,
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "android"))]
             premium_account::premium_forget,
             #[cfg(windows)]
             premium::open_premium,

@@ -562,9 +562,11 @@ export function ProfileActions(p: Props) {
                   <MonitorSmartphone size={14} />Устройства
                   {deviceCount != null && account.status.limit != null && <kbd>{deviceCount} из {account.status.limit}</kbd>}
                 </button>
-                <button role="menuitem" disabled={disabled} onClick={() => account.open("share")}>
-                  <Share2 size={14} />Поделиться подпиской
-                </button>
+                {!isAndroid && (
+                  <button role="menuitem" disabled={disabled} onClick={() => account.open("share")}>
+                    <Share2 size={14} />Поделиться подпиской
+                  </button>
+                )}
                 <button role="menuitem" disabled={disabled} onClick={() => { close(); account.refresh(); }}>
                   <RefreshCw size={14} />Обновить подписку
                 </button>
@@ -574,9 +576,11 @@ export function ProfileActions(p: Props) {
                     <FileDown size={14} />Обновить конфигурацию
                   </button>
                 )}
-                <button role="menuitem" disabled={disabled} onClick={() => account.open("dashboard")}>
-                  <ExternalLink size={14} />Открыть кабинет
-                </button>
+                {!isAndroid && (
+                  <button role="menuitem" disabled={disabled} onClick={() => account.open("dashboard")}>
+                    <ExternalLink size={14} />Открыть кабинет
+                  </button>
+                )}
                 {section && p.toggleSection && ids.length > 0 && (
                   <button role="menuitem" onClick={() => { p.toggleSection?.(section.key); close(); }}>
                     {p.folded ? <><PanelTopOpen size={14} />Развернуть группу</> : <><PanelTopClose size={14} />Свернуть группу</>}
@@ -596,14 +600,12 @@ export function ProfileActions(p: Props) {
               <button role="menuitem" disabled={disabled} onClick={() => { close(); p.importProfiles(""); }}>
                 <FileUp size={14} />Импортировать ссылки или файл
               </button>
-              {!isAndroid && (
-                <button role="menuitem" disabled={disabled} onClick={() => {
-                  close();
-                  void p.task(async () => p.importProfiles(await invoke<string>("read_clipboard")));
-                }}>
-                  <ClipboardPaste size={14} />Из буфера обмена
-                </button>
-              )}
+              <button role="menuitem" disabled={disabled} onClick={() => {
+                close();
+                void p.task(async () => p.importProfiles(await invoke<string>("read_clipboard")));
+              }}>
+                <ClipboardPaste size={14} />Из буфера обмена
+              </button>
             </>}
             {!subscription && (section || !ids.length) && (
               <details>
@@ -786,7 +788,7 @@ export function ProfileActions(p: Props) {
                 ) : (
                   <p>{testLocation
                     ? "SBP проверит доступ в интернет через сервер «" + testLocation.name + "» по протоколу " + testLocation.protocol.toUpperCase() + "."
-                    : "SBP по очереди проверит выбранные профили Amnezia."} Для этого ПК может потребоваться одно место в подписке.</p>
+                    : "SBP по очереди проверит выбранные профили Amnezia."} Для этого устройства может потребоваться одно место в подписке.</p>
                 )}
                 <div className="modal-actions">
                   <button className="button" onClick={() => setDialog(null)}>{blocked ? "Понятно" : "Отмена"}</button>

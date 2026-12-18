@@ -16,7 +16,7 @@ export const profileProtocol = (protocol: PremiumProtocol) => protocol === "vles
 
 export const premiumPreparationErrors = new Map([
   ["premium_local_endpoint", "Amnezia вернула локальный адрес. Обновите подписку или выберите другой протокол."],
-  ["invalid_premium_profile", "Amnezia вернула неполный профиль. Обновите подписку и повторите проверку."],
+  ["invalid_premium_profile", "SBP не смог прочитать профиль Amnezia. Проверка соединения не запускалась."],
   ["premium_not_found", "Профиль больше недоступен. Обновите подписку Amnezia."],
   ["premium_location", "Протокол недоступен в этой локации. Обновите список или выберите другой протокол."],
 ]);

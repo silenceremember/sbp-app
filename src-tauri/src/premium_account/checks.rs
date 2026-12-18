@@ -126,6 +126,12 @@ pub async fn premium_test_countries(
         account.check_saved(&key, &record)?;
     }
     let countries = plan(&account, &codes, active, &record.country)?;
+    // Check the Android route before issuing a single grant. A third-party
+    // VPN must not turn a full subscription check into a misleading result.
+    #[cfg(target_os = "android")]
+    let initial_network = crate::profile_actions::direct_network(&app)
+        .await
+        .ok_or("test_route_unverified")?;
     let needs_grant = countries.iter().any(|c| {
         c.code != record.country
             || installed.is_none()
@@ -163,6 +169,11 @@ pub async fn premium_test_countries(
     let mut rotated = false;
     let run = async {
         for country in &countries {
+            #[cfg(target_os = "android")]
+            if crate::profile_actions::direct_network(&app).await.as_ref() != Some(&initial_network)
+            {
+                return Err("test_route_unverified");
+            }
             let code = country.code.clone();
             events
                 .send(Progress {
@@ -181,12 +192,11 @@ pub async fn premium_test_countries(
                 if !rotated && restore.is_some() {
                     // After cancellation or a crash a previous device key may be obsolete.
                     // A normal reconnect will renew it instead of using stale credentials.
-                    record.expires = Some(0);
-                    record.write(&path)?;
+                    record.invalidate_grant(&path)?;
                 }
                 account.checked_at = None;
                 rotated = true;
-                let result = request_profile(&app, &record, &key, country).await;
+                let result = request_profile(&app, &mut record, &path, &key, country).await;
                 match account.grant_result(&key, result) {
                     Ok((profile, _)) => profile,
                     Err(
@@ -207,7 +217,15 @@ pub async fn premium_test_countries(
                     Err(error) => return Err(error),
                 }
             };
-            let result = state.runtime.test_profile(&profile, &settings, kind).await;
+            let result =
+                crate::profile_actions::measure(&app, &state, &profile, &settings, kind).await;
+            #[cfg(target_os = "android")]
+            if result.error.as_deref() == Some("test_route_unverified")
+                || crate::profile_actions::direct_network(&app).await.as_ref()
+                    != Some(&initial_network)
+            {
+                return Err("test_route_unverified");
+            }
             events
                 .send(Progress {
                     code,

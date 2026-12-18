@@ -101,7 +101,7 @@ pub async fn profile_cleanup_candidates(
 // Android excludes SBP itself from its VpnService. The app's default
 // network can still be a third-party VPN, or change during a download.
 #[cfg(target_os = "android")]
-async fn direct_network(app: &tauri::AppHandle) -> Option<String> {
+pub(crate) async fn direct_network(app: &tauri::AppHandle) -> Option<String> {
     let n = crate::mobile::network(app, false).await.ok()?;
     if n["direct"] != true {
         return None;
@@ -112,7 +112,7 @@ async fn direct_network(app: &tauri::AppHandle) -> Option<String> {
         .map(str::to_owned)
 }
 
-async fn measure(
+pub(crate) async fn measure(
     _app: &tauri::AppHandle,
     state: &AppState,
     profile: &Profile,

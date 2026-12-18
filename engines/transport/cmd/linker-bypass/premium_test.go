@@ -267,6 +267,9 @@ func TestPremiumConfigProtocols(t *testing.T) {
 			transport := roundTripFunc(func(r *http.Request) (*http.Response, error) {
 				calls++
 				payload, response := testEnvelope(t, r, key, body)
+				if r.UserAgent() != "SBP App/"+testVersion || payload["cli_name"] != "SBP App" || payload["os_version"] != runtime.GOOS {
+					t.Fatal("wrong native grant identity")
+				}
 				if r.URL.String() != premiumBase+"v1/config" || payload["service_protocol"] != protocol ||
 					payload["server_country_code"] != "GL" || payload["user_country_code"] != "RU" ||
 					payload["installation_uuid"] != testInstall || payload["private_key"] != nil {
@@ -385,6 +388,7 @@ func TestPremiumRejectsInvalidInputBeforeNetwork(t *testing.T) {
 	for name, value := range map[string]string{
 		"action": "trial", "api_key": "bad key", "installation_uuid": "invalid", "user_country_code": "invalid/path",
 		"server_country_code": "../other", "version": "", "gateway_url": "https://example.invalid", "target_uuid": testTarget,
+		"os_version": "android", "cli_name": "other", "app_version": "1.2.3",
 	} {
 		req := testRequest(public, "config")
 		req[name] = value

@@ -98,6 +98,20 @@ class SbpPlatformPlugin(private val activity: Activity): Plugin(activity) {
         }
         invoke.resolve(reply)
     }
+    // Invoked only by an explicit paste action. Never resolve a clipboard
+    // content URI or open a provider stream on behalf of an import.
+    @Command fun readClipboard(invoke: Invoke) {
+        try {
+            val clipboard = activity.getSystemService(android.content.ClipboardManager::class.java)
+            val clip = clipboard.primaryClip
+            val text = if (clip != null && clip.itemCount > 0) clip.getItemAt(0).text else null
+            if (text.isNullOrBlank() || text.length > 1024 * 1024) {
+                invoke.reject("clipboard_unavailable")
+                return
+            }
+            invoke.resolve(JSObject().put("text", text.toString()) as JSObject)
+        } catch (_: Exception) { invoke.reject("clipboard_unavailable") }
+    }
     @Command fun protectSettings(invoke: Invoke) {
         try {
             val args=invoke.parseArgs(ProtectArgs::class.java)
@@ -163,9 +177,18 @@ class SbpPlatformPlugin(private val activity: Activity): Plugin(activity) {
     }
     @Command
     fun paths(invoke: Invoke) {
-        val result = JSObject()
-        result.put("engineDirectory", activity.applicationInfo.nativeLibraryDir)
-        invoke.resolve(result)
+        val context = activity.applicationContext
+        kotlin.concurrent.thread(name = "sbp-xray-assets") {
+            val result = JSObject()
+            result.put("engineDirectory", context.applicationInfo.nativeLibraryDir)
+            // A storage error must not prevent startup or disable other engines.
+            try {
+                result.put("xrayAssets", XrayAssets.install(context).path)
+            } catch (_: Exception) {
+                // Leave the field absent. The native Xray launcher reports it.
+            }
+            invoke.resolve(result)
+        }
     }
 
     @Command

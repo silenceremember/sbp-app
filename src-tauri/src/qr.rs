@@ -49,12 +49,22 @@ pub async fn scan_qr_screen() -> Result<Vec<String>, String> {
     Err("screen_scan_unavailable".into())
 }
 #[tauri::command]
-pub fn read_clipboard() -> Result<String, String> {
+pub async fn read_clipboard(_app: tauri::AppHandle) -> Result<String, String> {
     #[cfg(windows)]
     {
         win::clipboard()
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "android")]
+    {
+        use tauri::Manager;
+        tauri::async_runtime::spawn_blocking(move || {
+            _app.state::<tauri_plugin_sbp_platform::Platform<tauri::Wry>>()
+                .read_clipboard()
+        })
+        .await
+        .map_err(|_| "clipboard_unavailable")?
+    }
+    #[cfg(not(any(windows, target_os = "android")))]
     Err("clipboard_unavailable".into())
 }
 #[cfg(windows)]

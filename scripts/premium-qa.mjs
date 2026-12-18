@@ -19,9 +19,12 @@ const server = await createServer({
         import { demo } from "./demo";
         window.isTauri = true;
         window.actions = [];
+        window.clipboardReads = 0;
         window.libraryReads = 0;
         window.screenScans = [];
         window.countrySweeps = [];
+        window.externalFormats = [];
+        window.formatChanges = [];
         // Never read or write the host clipboard, including on accidental Web API fallback.
         Object.defineProperty(navigator, "clipboard", { value: new Proxy({}, {
           get() { window.clipboardTouched = true; throw Error("Unexpected clipboard API"); },
@@ -43,7 +46,7 @@ const server = await createServer({
         mockWindows("main");
         const profile = { id: "qa-device", server: "de.example.invalid", port: 443 };
         const empty = { saved: false, native: false, countries: [], devices: [] };
-        const countries = sessionStorage.getItem("qa-account") === "dual" ? [
+        const countries = (sessionStorage.getItem("qa-account") === "dual" || /Android/.test(navigator.userAgent)) ? [
           { code: "GL", name: "Greenland", protocols: ["vless"] },
           { code: "nl", name: "Netherlands", protocols: ["awg", "vless"] },
         ] : [
@@ -101,6 +104,12 @@ const server = await createServer({
           }
           switch (command) {
             case "library": window.libraryReads++; return libraryView();
+            case "add_subscription":
+              window.externalFormats.push({ happ: args.happ, url: args.url });
+              break;
+            case "update_subscription_preferences":
+              window.formatChanges.push(args.preferences.happ);
+              break;
             case "premium_renew": return libraryView();
             case "active_connections":
             case "engine_events":
@@ -172,7 +181,9 @@ const server = await createServer({
             case "import_premium_profile":
               if (args.id !== profile.id) throw "premium_profile_expired";
               return demo.call("library");
-            case "read_clipboard": return window.clip ?? "vpn://qa-native";
+            case "read_clipboard":
+              window.clipboardReads++;
+              return window.clip ?? "vpn://qa-native";
             case "scan_qr_image":
             case "scan_qr_screen": return window.screenScans.shift() ?? ["vpn://qa-native"];
             case "import_profiles":
@@ -190,6 +201,14 @@ let browser;
 try {
   await server.listen();
   browser = await chromium.launch({ headless: true });
+  await androidChecks(browser, server.resolvedUrls.local[0]);
+  if (!process.argv.includes("--android")) await desktopChecks();
+} finally {
+  await browser?.close();
+  await server.close();
+}
+
+async function desktopChecks() {
   const desktop = { width: 1180, height: 740 };
   const compact = { width: 360, height: 600 };
   const page = await browser.newPage({ viewport: desktop, userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)" });
@@ -837,7 +856,154 @@ try {
   assert.deepEqual(await sweeps(), []);
   assert.deepEqual(errors, []);
   console.log("Premium library, sharing, QR, devices, switching, HTTPS, download checks and cached results passed at 1180, 360 and 320 px");
-} finally {
-  await browser?.close();
-  await server.close();
+}
+
+// Android WebView with synthetic keys, responses and clipboard. No live service requests.
+async function androidChecks(browser, url) {
+  const page = await browser.newPage({
+    viewport: { width: 320, height: 640 }, isMobile: true, hasTouch: true,
+    userAgent: "Mozilla/5.0 (Linux; Android 14; Mobile; wv) AppleWebKit/537.36 Chrome/133.0.0.0 Mobile Safari/537.36",
+  });
+  const errors = [];
+  page.on("pageerror", e => errors.push(e.message));
+  page.on("console", m => { if (m.text().includes("vpn://qa-")) errors.push("key in console"); });
+  page.setDefaultTimeout(7500);
+  page.setDefaultNavigationTimeout(60000);
+  const check = async (label, area) => {
+    await expect(area).toBeVisible();
+    await expect.poll(() => area.evaluate(el => {
+      const r = el.getBoundingClientRect();
+      return el.scrollWidth <= el.clientWidth && r.left >= 0 && r.right <= innerWidth &&
+        r.top >= 0 && r.bottom <= innerHeight;
+    }), { message: label + " overflows" }).toBe(true);
+    assert(!await page.evaluate(() => /vpn:\/\/qa-|remote-opaque|local-opaque|file-opaque|9ed31d8a-/.test(
+      document.body.innerHTML + JSON.stringify(localStorage) + JSON.stringify(sessionStorage)
+    )), "Sensitive value in document or storage");
+    await page.screenshot({path: output + "/android-" + label + ".png", animations: "disabled"});
+  };
+  try {
+    await page.goto(url);
+    const group = page.locator('[data-section-key="amnezia:premium"]');
+    const strip = page.locator(".app.android:not(.compact-desktop) .profile-strip");
+    const dialog = page.getByRole("dialog");
+    const button = name => dialog.getByRole("button", { name, exact: true });
+    const input = dialog.getByLabel("Ссылка подписки", { exact: true });
+    const menu = page.locator(".profile-context");
+    const accountMenu = async () => {
+      await group.getByRole("button", { name: "Действия с подпиской Amnezia Premium" }).tap();
+      await expect(menu.getByRole("menuitem", {name: "Устройства"})).toBeVisible();
+      await expect(menu).not.toContainText(/Поделиться подпиской|Открыть кабинет/);
+    };
+    const item = name => menu.getByRole("menuitem", { name, exact: false });
+    const add = page.locator("details.configuration-menu");
+    const addLink = async () => {
+      await add.locator("summary").tap();
+      await add.getByText("Добавить подписку", {exact: true}).tap();
+      await expect(input).toBeVisible();
+    };
+    await strip.tap();
+    await addLink();
+    await input.fill("https://observation.today/qa-test");
+    const mode = page.getByRole("switch", {name: "Совместимость с Happ"});
+    await expect(mode).toBeChecked();
+    await check("happ",dialog);
+    await button("Добавить подписку").tap();
+    const settings = page.getByRole("button",{name:"Параметры Новая подписка"});
+    await settings.tap();
+    await expect(mode).toBeChecked();
+    await mode.tap();
+    const inline = page.locator(".subscription-inline-settings");
+    await inline.scrollIntoViewIfNeeded();
+    await check("happ-options",inline);
+    await inline.getByRole("button",{name:"Сохранить"}).tap();
+    await expect.poll(() => page.evaluate(() => window.formatChanges)).toEqual([false]);
+    await settings.tap();
+    await page.evaluate(() => window.screenScans.push(["happ://add/https://example.invalid/qa"]));
+    await add.locator("summary").tap();
+    const chooser = page.waitForEvent("filechooser");
+    await add.getByText("QR из изображения").tap();
+    await (await chooser).setFiles({name:"qr.png",mimeType:"image/png",buffer:Buffer.from([1,2,3])});
+    await expect(mode).toBeChecked();
+    await button("Добавить подписку").tap();
+    await expect.poll(() => page.evaluate(() => window.externalFormats)).toEqual([
+      {happ:true,url:"https://observation.today/qa-test"}, {happ:true,url:"https://example.invalid/qa"},
+    ]);
+    assert.equal(await page.evaluate(() => window.clipboardReads), 0, "Unexpected automatic clipboard read");
+    await add.locator("summary").tap();
+    await add.getByText("Из буфера обмена", { exact: true }).tap();
+    await expect(input).toHaveValue("Ключ Amnezia");
+    await button("Очистить ключ").tap();
+    await input.fill("vpn://qa-invalid");
+    await button("Добавить подписку").tap();
+    await expect(dialog.getByRole("alert")).toContainText("Проверьте ключ");
+    await button("Очистить ключ").tap();
+    await button("Вставить ссылку из буфера обмена").tap();
+    await expect(input).toHaveValue("Ключ Amnezia");
+    await check("key",dialog);
+    await button("Добавить подписку").tap();
+    await expect(group).toBeVisible();
+    const search = page.locator("#profile-search");
+    await search.fill("Greenland");
+    await expect(page.locator(".server-entry")).toHaveCount(1);
+    await expect(page.locator(".server-entry")).toContainText("Гренландия");
+    await search.fill("");
+    for (const width of [320,360,412]) {
+      await page.setViewportSize({width,height:640});
+      await group.scrollIntoViewIfNeeded();
+      await check("groups-"+width,group);
+      await accountMenu();
+      await check("account-"+width,menu);
+      await item("Устройства").tap();
+      await expect(dialog).toContainText("Это устройство");
+      await check("devices-"+width,dialog);
+      if (width === 320) {
+        await button("Отключить Планшет").tap();
+        await check("confirm",dialog);
+        await button("Отключить устройство").tap();
+        await expect(dialog).toContainText("3 из 7");
+        await expect(dialog).not.toContainText("remote-opaque");
+      }
+      await button("Закрыть").tap();
+    }
+    await group.locator(".group-check").tap();
+    await expect(dialog).not.toContainText("ПК");
+    await button("Проверить (3)").tap();
+    const targets = ["GL:vless","nl","nl:vless"];
+    await expect.poll(() => page.evaluate(() => window.countrySweeps)).toEqual([{kind:"delay",codes:targets}]);
+    await group.locator(".group-check-toggle").tap();
+    await page.getByRole("menuitem",{name:"Скорость загрузки"}).tap();
+    await button("Начать замер").tap();
+    await expect.poll(() => page.evaluate(() => window.countrySweeps.at(-1))).toEqual({kind:"speed", codes:targets});
+    const orb = page.locator(".connection-orb:visible");
+    for (const [i,protocol] of ["vless","awg","vless"].entries()) {
+      const id = "amnezia:premium:nl"+(protocol==="vless"?":vless":"");
+      if (i) await strip.tap();
+      await page.locator('[data-protocol-id="'+id+'"]').tap();
+      await expect(orb).toHaveAccessibleName(i ? "Переключить":"Подключить");
+      await orb.tap();
+      await expect(orb).toHaveAccessibleName("Отключить");
+      await expect(strip).toContainText(protocol.toUpperCase());
+      await check("connected-"+protocol,strip);
+    }
+    await expect.poll(() => page.evaluate(() => window.actions.filter(a=>a.startsWith("premium_connect:"))))
+      .toEqual(["premium_connect:nl:vless","premium_connect:nl","premium_connect:nl:vless"]);
+    await orb.tap();
+    await strip.tap();
+    await accountMenu();
+    await item("Обновить конфигурацию").tap();
+    await expect.poll(() => page.evaluate(()=>window.actions.includes("premium_renew"))).toBe(true);
+    await accountMenu();
+    await item("Забыть ключ").tap();
+    await expect(dialog).toContainText("на этом устройстве");
+    await button("Удалить ключ").tap();
+    await expect(group).toHaveCount(0);
+    assert.equal(await page.evaluate(() => window.clipboardReads), 2);
+    assert.deepEqual(errors,[]);
+    console.log("Android Premium, dual protocols, touch controls, PlusOne, Happ and QR passed at 320, 360 and 412 px");
+  } catch (error) {
+    await page.screenshot({path:output+"/android-failure.png"});
+    throw error;
+  } finally {
+    await page.close();
+  }
 }

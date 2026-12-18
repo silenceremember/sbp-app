@@ -263,7 +263,8 @@ function AppWindow() {
   const [modal, setModal] = useState<"import" | "delete" | "premium" | null>(null);
   const [importText, setImportText] = useState("");
   const [premiumAction, setPremiumAction] = useState<PremiumAction | null>(null);
-  const premium = usePremiumCatalog(library, windows && isTauri() && !demoEnabled);
+  const premiumEnabled = windows || isAndroid;
+  const premium = usePremiumCatalog(library, premiumEnabled && isTauri() && !demoEnabled);
   const directory = premium.view;
   const { results: testResults, result, clearResult } = useProfileResults(library, premium.locations, premium.status?.cache_id);
   const testLibrary = useMemo(() => {
@@ -516,7 +517,7 @@ function AppWindow() {
         if (!query) return true;
         const country = premium.locations.get(p.id);
         const extra = country ? country.protocol + " " + countryAliases(country) : "";
-        return [p.name, p.server_label, p.server, p.port || "", p.transport, p.tls, p.protocol, profileGroup(p), extra]
+        return [p.name, p.server_label, p.server, p.port || "", p.transport, p.tls, p.protocol, p.protocol_hint, profileGroup(p), extra]
           .join(" ").toLowerCase().replaceAll("ё", "е").includes(query.trim().toLowerCase().replaceAll("ё", "е"));
       }),
     [directory, query, premium.locations],
@@ -889,7 +890,7 @@ function AppWindow() {
       void connect({ id });
     },
   } : undefined;
-  const addPremium = windows ? async (input: string) => {
+  const addPremium = premiumEnabled ? async (input: string) => {
     const key = unwrapLink(input);
     const status = await call<PremiumStatus>("premium_add", { key });
     premium.update(status);

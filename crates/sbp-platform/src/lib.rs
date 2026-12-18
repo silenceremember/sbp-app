@@ -9,6 +9,7 @@ use tauri::{
 #[serde(rename_all = "camelCase")]
 pub struct PlatformPaths {
     pub engine_directory: std::path::PathBuf,
+    pub xray_assets: Option<std::path::PathBuf>,
 }
 
 #[cfg(target_os = "android")]
@@ -16,6 +17,17 @@ pub struct Platform<R: Runtime>(tauri::plugin::PluginHandle<R>);
 
 #[cfg(target_os = "android")]
 impl<R: Runtime> Platform<R> {
+    pub fn read_clipboard(&self) -> Result<String, String> {
+        #[derive(serde::Deserialize)]
+        struct Clipboard {
+            text: String,
+        }
+        self.0
+            .run_mobile_plugin::<Clipboard>("readClipboard", ())
+            .map(|c| c.text)
+            .map_err(|_| "clipboard_unavailable".to_owned())
+    }
+
     pub fn protect(&self, data: &[u8], decrypt: bool) -> Result<Vec<u8>, String> {
         use base64::{Engine as _, engine::general_purpose::STANDARD};
         let result = self

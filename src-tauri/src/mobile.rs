@@ -80,6 +80,9 @@ async fn platform<T: Send + 'static>(
 }
 pub async fn init(app: &AppHandle) -> Result<(), String> {
     let paths = platform(app, Platform::paths).await?;
+    if let Some(directory) = paths.xray_assets {
+        sbp_runtime::set_android_xray_assets(directory);
+    }
     app.state::<AppState>()
         .runtime
         .set_engine_directory(paths.engine_directory)

@@ -1,10 +1,13 @@
-//! Windows Premium account. Device profiles and the subscription key have separate
+//! Premium account on Windows and Android. Device profiles and the subscription key have separate
 //! lifecycles. The key stays out of account views, portable JSON, backups and logs.
 //! Sharing requires an explicit confirmation in a native Windows dialog.
 pub(super) mod checks;
 mod gateway_cache;
+#[cfg(windows)]
 pub(super) mod share;
-use crate::{AppState, premium, protection::windows};
+use crate::AppState;
+#[cfg(windows)]
+use crate::premium;
 #[cfg(test)]
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use sbp_core::{
@@ -63,6 +66,32 @@ struct Record {
     expires: Option<i64>,
 }
 
+// The account and the cached gateway routes always stay on the device.
+// In particular, the Windows portable settings exception must not apply here.
+struct ProtectedFile {
+    path: PathBuf,
+    #[cfg(target_os = "android")]
+    app: AppHandle,
+}
+
+impl ProtectedFile {
+    fn transform(&self, data: &[u8], decrypt: bool) -> Result<Vec<u8>> {
+        #[cfg(windows)]
+        let value = crate::protection::windows::transform(data, decrypt);
+        #[cfg(target_os = "android")]
+        let value = self
+            .app
+            .state::<tauri_plugin_sbp_platform::Platform<tauri::Wry>>()
+            .protect(data, decrypt);
+        value.map_err(|_| STORAGE)
+    }
+
+    fn routes(mut self) -> Self {
+        self.path.set_extension("routes");
+        self
+    }
+}
+
 impl Record {
     fn new() -> Self {
         Self {
@@ -75,27 +104,42 @@ impl Record {
         }
     }
 
-    fn location(app: &AppHandle) -> Result<PathBuf> {
-        let root = app.path().app_local_data_dir().map_err(|_| STORAGE)?;
-        // A portable USB stick must not transport the account or its device ID.
-        let name = match crate::portable::launcher() {
-            Some(path) => format!(
-                "premium-{:x}.bin",
-                Sha256::digest(path.to_string_lossy().as_bytes())
-            ),
-            None => "premium.bin".to_owned(),
-        };
-        Ok(root.join(name))
+    fn location(app: &AppHandle) -> Result<ProtectedFile> {
+        #[cfg(target_os = "android")]
+        {
+            let state = app.state::<AppState>();
+            let root = state.path.parent().ok_or(STORAGE)?;
+            Ok(ProtectedFile {
+                path: root.join("no_backup").join("premium.bin"),
+                app: app.clone(),
+            })
+        }
+        #[cfg(windows)]
+        {
+            let root = app.path().app_local_data_dir().map_err(|_| STORAGE)?;
+            // A portable USB stick must not transport the account or its device ID.
+            let name = match crate::portable::launcher() {
+                Some(path) => format!(
+                    "premium-{:x}.bin",
+                    Sha256::digest(path.to_string_lossy().as_bytes())
+                ),
+                None => "premium.bin".to_owned(),
+            };
+            Ok(ProtectedFile {
+                path: root.join(name),
+            })
+        }
     }
 
-    fn read(path: &Path) -> Result<Self> {
+    fn read(file: &ProtectedFile) -> Result<Self> {
+        let path = &file.path;
         match fs::symlink_metadata(path) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::new()),
             Ok(m) if m.is_file() && m.len() <= (MAX_KEY * 2) as u64 => {}
             _ => return Err(STORAGE),
         }
         let bytes = fs::read(path).map_err(|_| STORAGE)?;
-        let plain = Zeroizing::new(windows::transform(&bytes, true).map_err(|_| STORAGE)?);
+        let plain = Zeroizing::new(file.transform(&bytes, true)?);
         let value: Self = serde_json::from_slice(&plain).map_err(|_| STORAGE)?;
         if Uuid::parse_str(&value.installation).is_err() || value.key.len() > MAX_KEY {
             return Err(STORAGE);
@@ -103,16 +147,25 @@ impl Record {
         Ok(value)
     }
 
-    fn write(&self, path: &Path) -> Result<()> {
+    fn write(&self, file: &ProtectedFile) -> Result<()> {
+        let path = &file.path;
         let dir = path.parent().ok_or(STORAGE)?;
         fs::create_dir_all(dir).map_err(|_| STORAGE)?;
         let plain = Zeroizing::new(serde_json::to_vec(self).map_err(|_| STORAGE)?);
-        let bytes = windows::transform(&plain, false).map_err(|_| STORAGE)?;
+        let bytes = file.transform(&plain, false)?;
         let mut temp = tempfile::NamedTempFile::new_in(dir).map_err(|_| STORAGE)?;
         temp.write_all(&bytes)
             .and_then(|_| temp.as_file().sync_all())
             .map_err(|_| STORAGE)?;
         temp.persist(path).map_err(|_| STORAGE)?;
+        Ok(())
+    }
+
+    fn invalidate_grant(&mut self, file: &ProtectedFile) -> Result<()> {
+        if !self.profile_id.is_empty() && self.expires != Some(0) {
+            self.expires = Some(0);
+            self.write(file)?;
+        }
         Ok(())
     }
 
@@ -124,6 +177,7 @@ impl Record {
     }
 }
 
+#[cfg(windows)]
 pub(super) fn account_login(app: &AppHandle) -> Result<Zeroizing<String>> {
     let mut record = Record::read(&Record::location(app)?)?;
     record.credentials()?;
@@ -642,16 +696,17 @@ async fn send(
     } else {
         (code, None)
     };
+    #[cfg(windows)]
     let local_proxy_port = sbp_runtime::local_http_proxy_port("gw.amnezia.org");
+    #[cfg(target_os = "android")]
+    let local_proxy_port = None;
     // Never use another path when the user explicitly configured a proxy.
     let route_file = if local_proxy_port.is_none() {
-        Record::location(app)
-            .ok()
-            .map(|p| p.with_extension("routes"))
+        Record::location(app).ok().map(ProtectedFile::routes)
     } else {
         None
     };
-    let route = route_file.as_deref().and_then(gateway_cache::read);
+    let route = route_file.as_ref().and_then(gateway_cache::read);
     let request = Request {
         action,
         api_key: &key.api_key,
@@ -666,6 +721,14 @@ async fn send(
         local_proxy_port,
     };
     let body = Zeroizing::new(serde_json::to_vec(&request).map_err(|_| INVALID)?);
+    #[cfg(target_os = "android")]
+    let path = app
+        .state::<AppState>()
+        .runtime
+        .engine_directory()
+        .await
+        .join("libsbp_transport.so");
+    #[cfg(windows)]
     let path = app
         .path()
         .resource_dir()
@@ -686,9 +749,11 @@ async fn send(
 }
 
 async fn exchange(path: &Path, body: &[u8]) -> Result<Reply> {
-    let mut child = Command::new(path)
+    let mut helper = Command::new(path);
+    #[cfg(windows)]
+    helper.creation_flags(0x0800_0000);
+    let mut child = helper
         .arg("--premium")
-        .creation_flags(0x0800_0000)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -846,6 +911,7 @@ pub async fn premium_add(
         }
         return Err("premium_auth");
     }
+    #[cfg(windows)]
     premium::reset(&app)?;
     record.write(&path)?;
     cached.remember(candidate);
@@ -873,6 +939,7 @@ pub async fn premium_forget(
     if is_active(&state, &record).await {
         return Err("premium_active");
     }
+    #[cfg(windows)]
     premium::reset(&app)?;
     record.key.clear();
     record.profile_id.clear();
@@ -1062,7 +1129,8 @@ fn remote_peer(server: &str) -> bool {
 
 async fn request_profile(
     app: &AppHandle,
-    record: &Record,
+    record: &mut Record,
+    path: &ProtectedFile,
     key: &PremiumKey,
     country: &SelectedCountry,
 ) -> Result<(Profile, Option<i64>)> {
@@ -1073,6 +1141,10 @@ async fn request_profile(
         Action::Config(&country.code),
     )
     .await?;
+    // The provider may already have replaced this device key, even if the
+    // new response cannot be parsed or installed. Keep the old selection,
+    // but make the next connection request a fresh configuration.
+    record.invalidate_grant(path)?;
     parse_grant(reply, key, country)
 }
 
@@ -1113,7 +1185,7 @@ async fn provision(
     use_selected: bool,
 ) -> Result<LibraryView> {
     let path = Record::location(app)?;
-    let (profile, expiry) = request_profile(app, record, key, country).await?;
+    let (profile, expiry) = request_profile(app, record, &path, key, country).await?;
     record.expires = expiry;
     let mut guard = state.store.lock().map_err(|_| "state_unavailable")?;
     let store = guard.as_mut().ok_or("settings_loading")?;
@@ -1263,7 +1335,7 @@ pub(super) async fn renew_if_due(app: &AppHandle, state: &AppState, id: &str) ->
         }
     }
     let path = Record::location(app)?;
-    if !path.exists() {
+    if !path.path.exists() {
         return Ok(());
     }
     let Ok(record) = Record::read(&path) else {
@@ -1568,14 +1640,17 @@ mod tests {
         assert_eq!(cached.check_saved(&key, &record), Ok(true));
     }
 
+    #[cfg(windows)]
     #[test]
     fn protected_record_stays_local_and_reuses_uuid() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("premium.bin");
+        let path = ProtectedFile {
+            path: dir.path().join("premium.bin"),
+        };
         let mut record = Record::read(&path).unwrap();
         record.key = example();
         record.write(&path).unwrap();
-        let sealed = fs::read(&path).unwrap();
+        let sealed = fs::read(&path.path).unwrap();
         assert!(
             !sealed
                 .windows(record.key.len())
@@ -1583,12 +1658,19 @@ mod tests {
         );
         let mut loaded = Record::read(&path).unwrap();
         assert_eq!(loaded.credentials().unwrap().api_key, SYNTHETIC);
+        loaded.profile_id = "managed".into();
+        loaded.expires = Some(now() + 3600);
+        loaded.invalidate_grant(&path).unwrap();
+        let stale = Record::read(&path).unwrap();
+        assert_eq!(stale.expires, Some(0));
+        assert_eq!(stale.profile_id, "managed");
+        assert_eq!(stale.credentials().unwrap().api_key, SYNTHETIC);
         loaded.key.clear();
         loaded.write(&path).unwrap();
         let new = Record::read(&path).unwrap();
         assert_eq!(record.installation, new.installation);
         assert!(new.key.is_empty());
-        fs::write(&path, b"not a record").unwrap();
+        fs::write(&path.path, b"not a record").unwrap();
         assert_eq!(Record::read(&path).err(), Some(STORAGE));
     }
 

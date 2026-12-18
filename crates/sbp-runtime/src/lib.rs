@@ -65,6 +65,29 @@ use tokio::{
     task::JoinHandle,
 };
 
+// Shared by the primary runtime, route targets and isolated probes. Android
+// provides one private asset directory for the lifetime of the app process.
+#[cfg(target_os = "android")]
+static XRAY_ASSETS: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+#[cfg(target_os = "android")]
+pub fn set_android_xray_assets(directory: PathBuf) {
+    if directory.is_absolute() {
+        let _ = XRAY_ASSETS.set(directory);
+    }
+}
+
+#[cfg(target_os = "android")]
+fn configure_xray_assets(command: &mut Command) -> Result<(), &'static str> {
+    let path = XRAY_ASSETS.get().ok_or("xray_assets_unavailable")?;
+    // Set both the canonical Xray flag and its environment alias on the
+    // specific child. Other engines never inherit a changed environment.
+    command
+        .env("xray.location.asset", path)
+        .env("XRAY_LOCATION_ASSET", path);
+    Ok(())
+}
+
 #[derive(Clone, Serialize)]
 pub struct RouteStatus {
     pub profile_id: Option<String>,
@@ -340,6 +363,10 @@ impl Runtime {
         }
         status
     }
+    #[cfg(target_os = "android")]
+    pub async fn engine_directory(&self) -> PathBuf {
+        self.root.read().await.clone()
+    }
     pub async fn set_engine_directory(&self, directory: PathBuf) {
         *self.root.write().await = directory;
     }
@@ -488,6 +515,8 @@ impl Runtime {
             }
             let mut cmd = Command::new(binary);
             if p.engine == Engine::Xray {
+                #[cfg(target_os = "android")]
+                configure_xray_assets(&mut cmd)?;
                 cmd.args(["run", "-test", "-config", "stdin:"]);
             } else if p.engine == Engine::SingBox {
                 cmd.args(["check", "-c", "stdin"]);
@@ -1867,6 +1896,8 @@ async fn start_leaf(
     let mut command = Command::new(binary);
     match profile.engine {
         Engine::Xray => {
+            #[cfg(target_os = "android")]
+            configure_xray_assets(&mut command)?;
             command.args(["run", "-config", "stdin:"]);
         }
         Engine::SingBox => {
