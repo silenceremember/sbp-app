@@ -606,6 +606,12 @@ async fn import_subscription(
         .unwrap_or_else(subscription::new_id);
     let candidate = match file {
         Some(text) => bundle::import(text, &id, url, &pin, &mirrors, old.map(|s| &s.manifest)),
+        None if old.is_none() && happ.is_none() => tokio::time::timeout(
+            std::time::Duration::from_secs(90),
+            sbp_runtime::subscriptions::import_auto(&id, url, &pin, &mirrors),
+        )
+        .await
+        .unwrap_or(Err("subscription_network_failed")),
         None => download(state, &id, url, &pin, &mirrors, old, &preferences).await,
     };
     commit_import(state, old, candidate, file.is_some()).await
@@ -965,14 +971,10 @@ pub async fn update_subscription_preferences(
             .find(|s| s.id == id)
             .ok_or("subscription_not_found")?;
         saved.preferences = preferences;
-        let name = if saved.preferences.name.is_empty() {
-            &saved.manifest.name
-        } else {
-            &saved.preferences.name
-        };
+        let name = saved.display_name();
         for p in &mut lib.profiles {
             if p.source.as_deref() == Some(&id) {
-                p.group = name.clone();
+                p.group = name.to_owned();
             }
         }
         saved.retry_at = subscription::now()

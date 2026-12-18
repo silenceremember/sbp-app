@@ -903,8 +903,10 @@ async function androidChecks(browser, url) {
     };
     await strip.tap();
     await addLink();
-    await input.fill("https://observation.today/qa-test");
+    await input.fill("https://feed.example.invalid/qa-test");
     const mode = page.getByRole("switch", {name: "Совместимость с Happ"});
+    await expect(mode).not.toBeChecked();
+    await mode.tap();
     await expect(mode).toBeChecked();
     await check("happ",dialog);
     await button("Добавить подписку").tap();
@@ -926,7 +928,7 @@ async function androidChecks(browser, url) {
     await expect(mode).toBeChecked();
     await button("Добавить подписку").tap();
     await expect.poll(() => page.evaluate(() => window.externalFormats)).toEqual([
-      {happ:true,url:"https://observation.today/qa-test"}, {happ:true,url:"https://example.invalid/qa"},
+      {happ:true,url:"https://feed.example.invalid/qa-test"}, {happ:true,url:"https://example.invalid/qa"},
     ]);
     assert.equal(await page.evaluate(() => window.clipboardReads), 0, "Unexpected automatic clipboard read");
     await add.locator("summary").tap();
@@ -999,7 +1001,7 @@ async function androidChecks(browser, url) {
     await expect(group).toHaveCount(0);
     assert.equal(await page.evaluate(() => window.clipboardReads), 2);
     assert.deepEqual(errors,[]);
-    console.log("Android Premium, dual protocols, touch controls, PlusOne, Happ and QR passed at 320, 360 and 412 px");
+    console.log("Android Premium, dual protocols, touch controls, external feeds, Happ and QR passed at 320, 360 and 412 px");
   } catch (error) {
     await page.screenshot({path:output+"/android-failure.png"});
     throw error;

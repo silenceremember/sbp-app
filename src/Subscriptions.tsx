@@ -1,5 +1,5 @@
 import { ToggleSwitch } from "./ToggleSwitch";
-import { happDefault, isAmneziaInput, isSubscriptionLink, subscriptionTarget, unwrapLink } from "./subscriptionLink";
+import { happDefault, happRequest, isAmneziaInput, isSubscriptionLink, subscriptionTarget, unwrapLink } from "./subscriptionLink";
 import { useDialogFocus } from "./useDialogFocus";
 import { ServerDisclosure } from "./ServerChevron";
 import { ruleConditions, ruleKinds } from "./RoutingRules";
@@ -130,7 +130,7 @@ function HappMode({ value, onChange, disabled, pendingChange = false }: {
         <small id={help} className="muted">
           {pendingChange
             ? "При сохранении SBP загрузит подписку в выбранном формате."
-            : "Запрашивать подписку в формате Happ. Подходит для PlusOne."}
+            : "Запрашивать подписку в формате Happ."}
         </small>
       </span>
       <ToggleSwitch
@@ -160,7 +160,7 @@ export function useSubscriptionTrust(
   } | null>(null);
   const [happOverride, setHappOverride] = useState<boolean>();
   const suggested = happDefault(input, previousHapp);
-  const happ = suggested === undefined ? undefined : happOverride ?? suggested;
+  const happ = happRequest(suggested, happOverride, replaceId !== null);
   const [providerPin, setProviderPin] = useState("");
   const [importing, setImporting] = useState(false);
   const [error, setError] = useState("");
@@ -295,9 +295,9 @@ export function useSubscriptionTrust(
   return {
     addSubscription: () =>
       challenge ? Promise.resolve() : submit(input.trim(), "", happ),
-    happToggle: happ !== undefined && (
+    happToggle: suggested !== undefined && (
       <HappMode
-        value={happ}
+        value={happ ?? false}
         disabled={importing || !!challenge}
         onChange={(enabled) => {
           setHappOverride(enabled);
@@ -496,7 +496,7 @@ export function SubscriptionAdd({
               <small id="subscription-formats" className="muted">
                 {key && acceptsKey ? "Доступные серверы появятся в списке профилей."
                   : replicas ? "Если основная панель недоступна, SBP проверит резервные адреса."
-                  : "SBP, PlusOne, Happ, V2Ray, Base64, Clash, Clash Meta, Xray и sing-box JSON"}
+                  : "SBP, Happ, V2Ray, Base64, Clash, Clash Meta, Xray и sing-box JSON"}
               </small>
             )}
             {issue && (

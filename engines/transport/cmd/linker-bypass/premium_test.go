@@ -116,12 +116,20 @@ func testEnvelope(t *testing.T, req *http.Request, key *rsa.PrivateKey, reply st
 	return payload, &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(response))}
 }
 
-func TestPremiumAnonymousCatalog(t *testing.T) {
-	key, public := testRSA(t)
-	want := map[string]any{
+func expectedClientMetadata() map[string]any {
+	meta := map[string]any{
 		"cli_name": "SBP App", "app_version": testVersion, "os_version": runtime.GOOS,
 		"app_language": "ru", "installation_uuid": testInstall,
 	}
+	if runtime.GOOS == "windows" {
+		meta["distribution"] = "github"
+	}
+	return meta
+}
+
+func TestPremiumAnonymousCatalog(t *testing.T) {
+	key, public := testRSA(t)
+	want := expectedClientMetadata()
 	request := testJSON(t, testRequest(public, "catalog"))
 	for _, test := range []struct{ response, expected string }{
 		{`{"services":[{"service_type":"amnezia-premium","description":"sensitive"},{"service_type":"amnezia-free"}]}`, `{"data":{"services_count":2}}`},
@@ -212,11 +220,10 @@ func TestPremiumActions(t *testing.T) {
 			if calls != 1 || result.Error != "" || string(result.Data) != test.reply {
 				t.Fatalf("unexpected result, calls=%d error=%q", calls, result.Error)
 			}
-			expected := map[string]any{
-				"cli_name": "SBP App", "app_version": testVersion, "os_version": runtime.GOOS, "app_language": "ru",
-				"installation_uuid": testInstall, "service_type": "amnezia-premium", "user_country_code": "RU",
-				"auth_data": map[string]string{"api_key": testAccess},
-			}
+			expected := expectedClientMetadata()
+			expected["service_type"] = "amnezia-premium"
+			expected["user_country_code"] = "RU"
+			expected["auth_data"] = map[string]string{"api_key": testAccess}
 			switch test.action {
 			case "account":
 				expected["cli_version"] = testVersion
@@ -235,7 +242,6 @@ func TestPremiumActions(t *testing.T) {
 				expected["server_country_code"] = "NL-2"
 				expected["service_protocol"] = "awg"
 				expected["app_version"] = "5.1.1.10"
-				expected["is_connect_event"] = true
 			case "revoke":
 				expected["installation_uuid"] = testTarget
 				expected["server_country_code"] = "NL-2"
@@ -250,6 +256,31 @@ func TestPremiumActions(t *testing.T) {
 				t.Fatal("unexpected fields in gateway payload")
 			}
 		})
+	}
+}
+
+func TestPremiumConnectEvent(t *testing.T) {
+	key, public := testRSA(t)
+	for _, protocol := range []string{"vless", "awg"} {
+		req := testRequest(public, "config")
+		req["service_protocol"] = protocol
+		base := testJSON(t, req)
+		for _, value := range []string{"true", "false"} {
+			input := `{"is_connect_event":` + value + "," + base[1:]
+			calls := 0
+			transport := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				calls++
+				payload, response := testEnvelope(t, r, key, `{"config":"vpn://synthetic"}`)
+				event, present := payload["is_connect_event"]
+				if present != (value == "true") || (present && event != true) {
+					t.Fatalf("bad connection event for %s with flag %s", protocol, value)
+				}
+				return response, nil
+			})
+			if reply := premiumRequest(strings.NewReader(input), transport); calls != 1 || reply.Error != "" {
+				t.Fatalf("expected a single config grant for %s, error %q", protocol, reply.Error)
+			}
+		}
 	}
 }
 
@@ -388,7 +419,7 @@ func TestPremiumRejectsInvalidInputBeforeNetwork(t *testing.T) {
 	for name, value := range map[string]string{
 		"action": "trial", "api_key": "bad key", "installation_uuid": "invalid", "user_country_code": "invalid/path",
 		"server_country_code": "../other", "version": "", "gateway_url": "https://example.invalid", "target_uuid": testTarget,
-		"os_version": "android", "cli_name": "other", "app_version": "1.2.3",
+		"os_version": "android", "cli_name": "other", "app_version": "1.2.3", "distribution": "github",
 	} {
 		req := testRequest(public, "config")
 		req[name] = value
@@ -396,6 +427,10 @@ func TestPremiumRejectsInvalidInputBeforeNetwork(t *testing.T) {
 	}
 	// Obsolete .conf issuance must never reach the provider or reserve a slot.
 	assertFailure(testJSON(t, testRequest(public, "native_config")), "premium_input")
+	for _, value := range []string{"1", "0", "null", `"true"`, "[]", "{}", `true,"is_connect_event":false`} {
+		raw := testJSON(t, testRequest(public, "config"))
+		assertFailure(`{"is_connect_event":`+value+","+raw[1:], "premium_input")
+	}
 	for _, value := range []string{"", "VLESS", "awg ", "vless\n", "xray", "openvpn"} {
 		req := testRequest(public, "config")
 		req["service_protocol"] = value
@@ -403,6 +438,9 @@ func TestPremiumRejectsInvalidInputBeforeNetwork(t *testing.T) {
 	}
 	for _, action := range []string{"account", "catalog", "revoke", "revoke_native_config"} {
 		req := testRequest(public, action)
+		raw := testJSON(t, req)
+		assertFailure(`{"is_connect_event":true,`+raw[1:], "premium_input")
+		assertFailure(`{"is_connect_event":false,`+raw[1:], "premium_input")
 		req["service_protocol"] = "vless"
 		assertFailure(testJSON(t, req), "premium_input")
 	}

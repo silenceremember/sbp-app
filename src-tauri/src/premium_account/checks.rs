@@ -196,7 +196,8 @@ pub async fn premium_test_countries(
                 }
                 account.checked_at = None;
                 rotated = true;
-                let result = request_profile(&app, &mut record, &path, &key, country).await;
+                let result =
+                    request_profile(&app, &mut record, &path, &key, country, Grant::Refresh).await;
                 match account.grant_result(&key, result) {
                     Ok((profile, _)) => profile,
                     Err(
@@ -254,7 +255,7 @@ pub async fn premium_test_countries(
             return outcome;
         }
         // Keep the user's selected server and all other profiles untouched.
-        let result = provision(&app, &state, &mut record, &key, &original, false).await;
+        let result = provision(&app, &state, &mut record, &key, &original, Grant::Refresh).await;
         account
             .grant_result(&key, result)
             .map_err(|_| "premium_test_restore")?;

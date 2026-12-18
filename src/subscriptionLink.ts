@@ -49,9 +49,21 @@ export function happDefault(input: string, previous = false): boolean | undefine
   try {
     const target = new URL(subscriptionTarget(input));
     if (target.protocol !== "https:" || target.pathname.endsWith("/manifest.json")) return;
-    return previous || happAdd.test(unwrapLink(input)) || target.hostname === "observation.today";
+    return previous || happAdd.test(unwrapLink(input));
   } catch {
     // Defer errors until submit so a partly typed URL isn't reported as invalid.
     return;
   }
+}
+
+// An untouched new HTTPS link allows format detection. A deliberate choice
+// or an existing subscription's mode must survive retries and replacements.
+export function happRequest(
+  suggested: boolean | undefined,
+  override: boolean | undefined,
+  replacing: boolean,
+): boolean | undefined {
+  if (suggested === undefined) return;
+  if (override !== undefined) return override;
+  return replacing || suggested ? suggested : undefined;
 }

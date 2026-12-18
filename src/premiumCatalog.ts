@@ -15,7 +15,7 @@ export const locationKey = (target: string) => prefix + target;
 export const profileProtocol = (protocol: PremiumProtocol) => protocol === "vless" ? "vless" : "amneziawg";
 
 export const premiumPreparationErrors = new Map([
-  ["premium_local_endpoint", "Amnezia вернула локальный адрес. Обновите подписку или выберите другой протокол."],
+  ["premium_local_endpoint", "Amnezia не выдала удалённый адрес. Проверка не запускалась. Выберите другую локацию или обновите конфигурацию."],
   ["invalid_premium_profile", "SBP не смог прочитать профиль Amnezia. Проверка соединения не запускалась."],
   ["premium_not_found", "Профиль больше недоступен. Обновите подписку Amnezia."],
   ["premium_location", "Протокол недоступен в этой локации. Обновите список или выберите другой протокол."],

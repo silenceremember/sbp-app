@@ -54,7 +54,7 @@ const actionIcons: Record<string, LucideIcon> = {
 };
 
 function tcpServer(profile: Profile) {
-  return !profile.premium_country && !!profile.server && profile.port > 0 && profile.engine !== "bypass" && profile.engine !== "awg" &&
+  return !profile.premium_country && (profile.has_endpoint ?? !!profile.server) && profile.port > 0 && profile.engine !== "bypass" && profile.engine !== "awg" &&
     !profile.protocol.startsWith("bypass-") &&
     !["chain", "policy", "custom", "amneziawg", "wireguard", "hysteria2", "tuic"].includes(profile.protocol);
 }

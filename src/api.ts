@@ -10,6 +10,7 @@ export type Profile = {
   // Only present on a derived Premium row. The endpoint can change when issued.
   premium_country?: string;
   server_label?: string;
+  has_endpoint?: boolean;
   protocol_hint?: string;
   transport?: string;
   tls?: string;
@@ -521,7 +522,7 @@ const errors: Record<string, string> = {
   premium_test_active: "Сначала отключите Amnezia Premium. Проверка других стран может прервать текущее соединение.",
   premium_test_restore: "Не удалось обновить профиль исходной страны. Подключитесь к ней ещё раз.",
   premium_active: "Сначала отключите активное подключение Amnezia Premium.",
-  premium_local_endpoint: "Amnezia вернула локальный адрес вместо адреса сервера. Подключение невозможно. Обновите подписку или выберите другую страну.",
+  premium_local_endpoint: "Amnezia вернула локальный адрес без удалённого сервера. Выберите другую локацию или обновите конфигурацию в меню Premium.",
   premium_location: "Обновите список локаций Amnezia и выберите доступный протокол.",
   premium_changed: "Список устройств изменился. Обновите его перед отключением.",
   premium_replace_required: "На устройстве уже есть ключ Premium. Чтобы сменить подписку, откройте меню Amnezia Premium и выберите «Забыть ключ».",

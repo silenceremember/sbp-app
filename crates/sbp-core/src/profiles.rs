@@ -46,6 +46,8 @@ pub struct ProfileSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub protocol_hint: Option<String>,
     pub server_label: String,
+    #[serde(default)]
+    pub has_endpoint: bool,
     pub transport: String,
     pub tls: String,
     pub id: String,
@@ -145,6 +147,7 @@ impl Profile {
         let mut summary = ProfileSummary {
             protocol_hint: None,
             server_label: self.server.clone(),
+            has_endpoint: !self.server.is_empty(),
             transport: if [
                 "tcp",
                 "udp",

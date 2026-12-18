@@ -102,6 +102,7 @@ type premiumInput struct {
 	Action, Version, Installation, GatewayKey string
 	APIKey, UserCountry, Location, Target     string
 	Protocol                                  string
+	IsConnectEvent                            bool
 	SubscriptionStatus, GatewayState          string
 	LocalProxyPort                            uint16
 }
@@ -142,7 +143,15 @@ func readPremiumInput(in io.Reader) (premiumInput, bool) {
 		"subscription_status": &req.SubscriptionStatus, "gateway_state": &req.GatewayState,
 		"service_protocol": &req.Protocol,
 	}
-	for name, value := range premiumObject(raw) {
+	input := premiumObject(raw)
+	for name, value := range input {
+		if name == "is_connect_event" {
+			if string(value) != "true" && string(value) != "false" {
+				return req, false
+			}
+			req.IsConnectEvent = string(value) == "true"
+			continue
+		}
 		if name == "local_proxy_port" {
 			if json.Unmarshal(value, &req.LocalProxyPort) != nil || req.LocalProxyPort == 0 {
 				return req, false
@@ -161,7 +170,7 @@ func readPremiumInput(in io.Reader) (premiumInput, bool) {
 	if len(req.GatewayState) > base64.StdEncoding.EncodedLen(premiumStateLimit) || !premiumUUID(req.Installation) || !premiumVersion.MatchString(req.Version) ||
 		(req.Action != "account" && req.SubscriptionStatus != "") ||
 		(req.Action != "revoke" && req.Target != "") ||
-		(req.Action != "config" && req.Protocol != "") {
+		(req.Action != "config" && (req.Protocol != "" || input["is_connect_event"] != nil)) {
 		return req, false
 	}
 	if req.Action == "catalog" {
@@ -235,10 +244,14 @@ func premiumRequest(in io.Reader, transport http.RoundTripper) premiumReply {
 // The Android PIE is compiled with GOOS=android. No values from a subscription
 // or a profile can override the platform or the client name.
 func (req premiumInput) clientMetadata() map[string]any {
-	return map[string]any{
+	payload := map[string]any{
 		"cli_name": premiumClientName, "app_version": req.Version, "os_version": runtime.GOOS, "app_language": "ru",
 		"installation_uuid": req.Installation,
 	}
+	if runtime.GOOS == "windows" {
+		payload["distribution"] = "github"
+	}
+	return payload
 }
 
 func postPremium(req premiumInput, transport http.RoundTripper, base string) premiumReply {
@@ -264,7 +277,10 @@ func postPremium(req premiumInput, transport http.RoundTripper, base string) pre
 	case "config":
 		endpoint = "v1/config"
 		payload["app_version"] = premiumAdapterVersion
-		payload["is_connect_event"] = true
+		// Refresh and test grants are not connection events.
+		if req.IsConnectEvent {
+			payload["is_connect_event"] = true
+		}
 		switch req.Protocol {
 		case "vless":
 			// Amnezia registers the Xray UUID in public_key. There is no

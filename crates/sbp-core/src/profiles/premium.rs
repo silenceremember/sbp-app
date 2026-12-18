@@ -101,6 +101,60 @@ enum LastConfig {
 #[derive(Deserialize, ZeroizeOnDrop)]
 struct Client {
     config: String,
+    #[serde(rename = "hostName")]
+    host_name: Option<String>,
+    #[serde(default, deserialize_with = "awg_port")]
+    port: Option<u16>,
+    cascade_endpoint: Option<String>,
+    #[serde(default, deserialize_with = "awg_port")]
+    cascade_port: Option<u16>,
+}
+
+// The gateway uses a JSON number for port and a string for cascade_port.
+fn awg_port<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<u16>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Port {
+        Number(u16),
+        Text(String),
+    }
+    match Option::<Port>::deserialize(de)? {
+        None | Some(Port::Number(0)) => Ok(None),
+        Some(Port::Number(p)) => Ok(Some(p)),
+        Some(Port::Text(t)) if t.is_empty() => Ok(None),
+        Some(Port::Text(t)) => t
+            .parse::<u16>()
+            .ok()
+            .filter(|n| *n != 0)
+            .map(Some)
+            .ok_or_else(|| serde::de::Error::custom("invalid port")),
+    }
+}
+
+impl Client {
+    // Match ConnectionController: a cascade can replace the host and port
+    // independently. Older exports may only have the INI endpoint.
+    fn peer(&self, endpoint: &str) -> Result<String, &'static str> {
+        let (host, port) = endpoint.trim().rsplit_once(':').ok_or(BAD_CONFIG)?;
+        let target = self
+            .cascade_endpoint
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .or_else(|| self.host_name.as_deref().filter(|s| !s.is_empty()))
+            .unwrap_or(host);
+        let target = remote_peer(target)?;
+        let port = self
+            .cascade_port
+            .or(self.port)
+            .or_else(|| port.parse::<u16>().ok())
+            .filter(|n| *n != 0)
+            .ok_or(BAD_CONFIG)?;
+        if target.contains(':') {
+            Ok(format!("[{target}]:{port}"))
+        } else {
+            Ok(format!("{target}:{port}"))
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -170,6 +224,7 @@ struct Stream {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Reality {
+    #[serde(default)]
     server_name: String,
     #[serde(alias = "password")]
     public_key: String,
@@ -301,7 +356,7 @@ fn domain(host: &str) -> bool {
         && matches!(url::Host::parse(host), Ok(url::Host::Domain(_)))
 }
 
-fn vless_peer(host: &str) -> Result<String, &'static str> {
+fn remote_peer(host: &str) -> Result<String, &'static str> {
     let bare = host
         .strip_prefix('[')
         .and_then(|s| s.strip_suffix(']'))
@@ -312,6 +367,13 @@ fn vless_peer(host: &str) -> Result<String, &'static str> {
             return Err("premium_local_endpoint");
         }
         Ok(ip.to_string())
+    } else if bare.trim_end_matches('.').eq_ignore_ascii_case("localhost")
+        || bare
+            .trim_end_matches('.')
+            .to_ascii_lowercase()
+            .ends_with(".localhost")
+    {
+        Err("premium_local_endpoint")
     } else if domain(host) {
         Ok(host.to_owned())
     } else {
@@ -362,6 +424,7 @@ pub fn premium_vless_profile(encoded: &str, client_id: &str) -> Result<Profile, 
         return Err(BAD_CONFIG);
     }
     let [peer] = outbound.settings.vnext;
+    let server = remote_peer(&peer.address)?;
     let [user] = peer.users;
     let stream = outbound.stream_settings;
     let reality = stream.reality_settings;
@@ -376,7 +439,8 @@ pub fn premium_vless_profile(encoded: &str, client_id: &str) -> Result<Profile, 
             user.flow.as_str(),
             "" | "xtls-rprx-vision" | "xtls-rprx-vision-udp443"
         )
-        || !domain(&reality.server_name)
+        // Xray uses the destination when the provider omits the REALITY name.
+        || (!reality.server_name.is_empty() && !domain(&reality.server_name))
         || URL_SAFE_NO_PAD.decode_slice(&reality.public_key, &mut public) != Ok(32)
         || public == [0; 32]
         || reality.short_id.len() > 16
@@ -409,7 +473,7 @@ pub fn premium_vless_profile(encoded: &str, client_id: &str) -> Result<Profile, 
         name: "Amnezia Premium VLESS".into(),
         group: "Amnezia Premium".into(),
         protocol: "vless".into(),
-        server: vless_peer(&peer.address)?,
+        server,
         port: peer.port,
         fields: [
             ("id", id.to_string()),
@@ -507,7 +571,7 @@ pub fn premium_awg_config(encoded: &str, private_key: &str) -> Result<String, &'
         }
     };
     device_template(
-        &client.config,
+        &client,
         private_key,
         &data.auth_data.api_key,
         data.dns1.as_deref(),
@@ -516,12 +580,13 @@ pub fn premium_awg_config(encoded: &str, private_key: &str) -> Result<String, &'
 }
 
 fn device_template(
-    ini: &str,
+    client: &Client,
     private_key: &str,
     api_key: &str,
     dns1: Option<&str>,
     dns2: Option<&str>,
 ) -> Result<String, &'static str> {
+    let ini = client.config.as_str();
     if ini.len() > MAX_INI {
         return Err(BAD_CONFIG);
     }
@@ -567,6 +632,9 @@ fn device_template(
                     _ => item,
                 });
             }
+        } else if key == "endpoint" && peer {
+            clean.push_str("Endpoint = ");
+            clean.push_str(&client.peer(value)?);
         } else if DEVICE_FIELDS.contains(&key.as_str()) {
             clean.push_str(line);
         } else {
@@ -793,15 +861,92 @@ mod tests {
     }
 
     #[test]
+    fn premium_vless_preserves_xray_default_for_empty_or_missing_sni() {
+        for address in ["192.0.2.2", "2001:db8::3", "node.example"] {
+            for missing in [false, true] {
+                let mut doc = xray_document();
+                let outbound = &mut doc["outbounds"][0];
+                outbound["settings"]["vnext"][0]["address"] = json!(address);
+                let reality = &mut outbound["streamSettings"]["realitySettings"];
+                if missing {
+                    reality.as_object_mut().unwrap().remove("serverName");
+                } else {
+                    reality["serverName"] = json!("");
+                }
+                let profile = premium_vless_profile(&xray_response(doc), VLESS_ID).unwrap();
+                assert_eq!(profile.server, address);
+                let tls = &profile.config["streamSettings"]["realitySettings"];
+                assert_eq!(tls["serverName"], "");
+                assert_eq!(tls["publicKey"], URL_SAFE_NO_PAD.encode([13u8; 32]));
+            }
+        }
+    }
+
+    #[test]
     fn premium_vless_local_endpoints_are_never_installed() {
-        for address in ["127.0.0.1", "0.0.0.0", "[::1]", "::ffff:127.0.0.1"] {
+        for address in [
+            "127.0.0.1",
+            "127.0.0.2",
+            "0.0.0.0",
+            "[::1]",
+            "::ffff:127.0.0.1",
+        ] {
             let mut doc = xray_document();
             doc["outbounds"][0]["settings"]["vnext"][0]["address"] = json!(address);
+            for sni in ["example.org", "", "invalid name"] {
+                let tls = &mut doc["outbounds"][0]["streamSettings"]["realitySettings"];
+                tls["serverName"] = json!(sni);
+                assert_eq!(
+                    premium_vless_profile(&xray_response(doc.clone()), VLESS_ID).err(),
+                    Some("premium_local_endpoint")
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn premium_awg_uses_the_effective_gateway_peer() {
+        let private = STANDARD.encode([3u8; 32]);
+        let extract = |host: &str, cascade: &str, port: &str| {
+            let client = json!({
+                "config": native_template().replace("node.example", "127.0.0.2"),
+                "hostName": host, "port": 51234,
+                "cascade_endpoint": cascade, "cascade_port": port
+            });
+            let payload = json!({"config_version":2,
+                "containers":[{"container":"amnezia-awg","awg":{"last_config":client.to_string()}}]});
+            premium_awg_config(
+                &format!("vpn://{}", URL_SAFE_NO_PAD.encode(payload.to_string())),
+                &private,
+            )
+        };
+        for (host, cascade, port, expected) in [
+            ("relay.example", "", "", "relay.example:51234"),
+            ("relay.example", "", "53", "relay.example:53"),
+            ("127.0.0.2", "192.0.2.2", "", "192.0.2.2:51234"),
+            ("127.0.0.2", "2001:db8::2", "443", "[2001:db8::2]:443"),
+        ] {
+            let ini = extract(host, cascade, port).unwrap();
+            assert!(ini.ends_with(&format!("Endpoint = {expected}")));
+        }
+        for (host, cascade) in [("", ""), ("127.0.0.2", ""), ("relay.example", "::1")] {
             assert_eq!(
-                premium_vless_profile(&xray_response(doc), VLESS_ID).err(),
+                extract(host, cascade, "").err(),
                 Some("premium_local_endpoint")
             );
         }
+        assert_eq!(
+            extract("relay.example", "node.example\nKey = value", "").err(),
+            Some(BAD_CONFIG)
+        );
+        assert_eq!(
+            extract("relay.example", "", "65536").err(),
+            Some(BAD_CONFIG)
+        );
+    }
+
+    fn template_client(ini: &str) -> super::Client {
+        serde_json::from_value(json!({"config": ini})).unwrap()
     }
 
     fn native_template() -> String {
@@ -862,8 +1007,14 @@ mod tests {
     #[test]
     fn device_template_strips_account_comments() {
         let private = STANDARD.encode([3u8; 32]);
-        let clean =
-            device_template(&native_template(), &private, "synthetic-owner", None, None).unwrap();
+        let clean = device_template(
+            &template_client(&native_template()),
+            &private,
+            "synthetic-owner",
+            None,
+            None,
+        )
+        .unwrap();
         assert_eq!(
             clean,
             format!(
@@ -897,12 +1048,26 @@ mod tests {
             format!("{ini}#{}", "x".repeat(MAX_INI)),
         ] {
             assert_eq!(
-                device_template(&invalid, &private, "synthetic-owner", None, None).err(),
+                device_template(
+                    &template_client(&invalid),
+                    &private,
+                    "synthetic-owner",
+                    None,
+                    None
+                )
+                .err(),
                 Some(BAD_CONFIG)
             );
         }
         assert_eq!(
-            device_template(&ini, "invalid", "synthetic-owner", None, None).err(),
+            device_template(
+                &template_client(&ini),
+                "invalid",
+                "synthetic-owner",
+                None,
+                None
+            )
+            .err(),
             Some(BAD_CONFIG)
         );
     }

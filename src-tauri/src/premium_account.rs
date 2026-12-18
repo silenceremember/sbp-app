@@ -651,9 +651,17 @@ impl Reply {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Grant {
+    // Only a real connect should count as a connect event at the gateway.
+    Connect,
+    Reconnect,
+    Refresh,
+}
+
 enum Action<'a> {
     Account,
-    Config(&'a str),
+    Config(&'a str, Grant),
     Revoke(&'a Target),
 }
 
@@ -666,6 +674,8 @@ struct Request<'a> {
     server_country_code: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     service_protocol: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    is_connect_event: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     target_uuid: Option<&'a str>,
     version: &'static str,
@@ -682,9 +692,14 @@ async fn send(
     installation: &str,
     action: Action<'_>,
 ) -> Result<Reply> {
+    let is_connect_event = matches!(
+        &action,
+        Action::Config(_, Grant::Connect | Grant::Reconnect)
+    )
+    .then_some(true);
     let (action, code, target) = match action {
         Action::Account => ("account", key.server_country_code.as_str(), None),
-        Action::Config(c) => ("config", c, None),
+        Action::Config(c, _) => ("config", c, None),
         Action::Revoke(dev) => match dev.uuid.as_deref() {
             Some(uuid) => ("revoke", dev.code.as_str(), Some(uuid)),
             None => ("revoke_native_config", dev.code.as_str(), None),
@@ -714,6 +729,7 @@ async fn send(
         user_country_code: &key.user_country_code,
         server_country_code: code,
         service_protocol,
+        is_connect_event,
         target_uuid: target,
         version: env!("CARGO_PKG_VERSION"),
         gateway_key: GATEWAY_PUBLIC_KEY,
@@ -996,7 +1012,7 @@ pub async fn premium_renew(
     let country = cached.country(&record.country)?;
     cached.grant_result(
         &key,
-        provision(&app, &state, &mut record, &key, &country, false).await,
+        provision(&app, &state, &mut record, &key, &country, Grant::Refresh).await,
     )
 }
 
@@ -1133,12 +1149,13 @@ async fn request_profile(
     path: &ProtectedFile,
     key: &PremiumKey,
     country: &SelectedCountry,
+    grant: Grant,
 ) -> Result<(Profile, Option<i64>)> {
     let reply = send(
         app,
         key,
         &record.installation,
-        Action::Config(&country.code),
+        Action::Config(&country.code, grant),
     )
     .await?;
     // The provider may already have replaced this device key, even if the
@@ -1182,10 +1199,11 @@ async fn provision(
     record: &mut Record,
     key: &PremiumKey,
     country: &SelectedCountry,
-    use_selected: bool,
+    grant: Grant,
 ) -> Result<LibraryView> {
     let path = Record::location(app)?;
-    let (profile, expiry) = request_profile(app, record, &path, key, country).await?;
+    let use_selected = grant == Grant::Connect;
+    let (profile, expiry) = request_profile(app, record, &path, key, country, grant).await?;
     record.expires = expiry;
     let mut guard = state.store.lock().map_err(|_| "state_unavailable")?;
     let store = guard.as_mut().ok_or("settings_loading")?;
@@ -1315,7 +1333,7 @@ async fn prepare_country(
     }
     cached.grant_result(
         key,
-        provision(app, state, record, key, &country, true).await,
+        provision(app, state, record, key, &country, Grant::Connect).await,
     )
 }
 
@@ -1382,7 +1400,7 @@ pub(super) async fn renew_if_due(app: &AppHandle, state: &AppState, id: &str) ->
     let country = cached.country(&record.country)?;
     cached.grant_result(
         &key,
-        provision(app, state, &mut record, &key, &country, false).await,
+        provision(app, state, &mut record, &key, &country, Grant::Reconnect).await,
     )?;
     Ok(())
 }
@@ -1427,6 +1445,7 @@ mod tests {
         let body = serde_json::to_vec(&Request {
             action: "catalog",
             service_protocol: None,
+            is_connect_event: None,
             api_key: "",
             installation_uuid: &Uuid::new_v4().to_string(),
             user_country_code: "",

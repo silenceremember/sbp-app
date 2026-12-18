@@ -208,6 +208,25 @@ impl Library {
     }
 
     pub fn view(&self) -> LibraryView {
+        // Never copy external titles, URL hosts or node remarks to the profile list.
+        // Keep the original profiles intact for the engines and explicit exports.
+        let mut subscriptions: Vec<_> = self.subscriptions.iter().map(|s| s.summary()).collect();
+        let mut source_labels = std::collections::HashMap::new();
+        let mut counts = std::collections::HashMap::new();
+        for s in &mut subscriptions {
+            if s.kind != "external" {
+                continue;
+            }
+            if s.preferences.name.trim().is_empty() {
+                let count = counts.entry(s.name.clone()).or_insert(0);
+                *count += 1;
+                if *count > 1 {
+                    s.name = format!("{} {count}", s.name);
+                }
+            }
+            source_labels.insert(s.id.as_str(), s.name.as_str());
+        }
+        let mut nodes = std::collections::HashMap::new();
         LibraryView {
             profiles: self
                 .profiles
@@ -215,6 +234,41 @@ impl Library {
                 .filter(|profile| profile.provider_supported())
                 .map(|profile| {
                     let mut summary = profile.summary();
+                    if let Some(source) = profile.source.as_deref()
+                        && let Some(label) = source_labels.get(source)
+                    {
+                        let servers = nodes
+                            .entry(source)
+                            .or_insert_with(std::collections::HashMap::new);
+                        let key = if profile.server.is_empty() {
+                            &profile.id
+                        } else {
+                            &profile.server
+                        };
+                        let next = servers.len() + 1;
+                        let number = servers.entry(key).or_insert(next);
+                        let name = if summary.protocol_hint.as_deref() == Some("auto") {
+                            format!("Автовыбор {number}")
+                        } else {
+                            let country: String = profile
+                                .name
+                                .chars()
+                                .filter(|c| ('\u{1f1e6}'..='\u{1f1ff}').contains(c))
+                                .take(2)
+                                .map(|c| (b'A' + (c as u32 - 0x1f1e6) as u8) as char)
+                                .collect();
+                            if country.len() == 2 {
+                                format!("Сервер {number} ({country})")
+                            } else {
+                                format!("Сервер {number}")
+                            }
+                        };
+                        summary.name.clone_from(&name);
+                        summary.server_label = name;
+                        summary.server.clear();
+                        summary.group = (*label).to_owned();
+                        return summary;
+                    }
                     if let Some(source) = &profile.source
                         && let Some(device) = self
                             .subscriptions
@@ -238,7 +292,7 @@ impl Library {
                     .iter()
                     .any(|p| &p.id == id && p.provider_supported())
             }),
-            subscriptions: self.subscriptions.iter().map(|s| s.summary()).collect(),
+            subscriptions,
         }
     }
 
@@ -375,6 +429,38 @@ mod tests {
                     .system_proxy
             );
         }
+    }
+
+    #[test]
+    fn legacy_external_feeds_hide_issuer_without_changing_engine_data() {
+        let mut lib = Library::fresh();
+        for source in ["one", "two"] {
+            let saved = serde_json::from_value(serde_json::json!({
+                "id":source, "url":"https://issuer.test/secret","certificate_sha256":"","refreshed_at":1,"retry_at":61,
+                "last_authority":"issuer.test", "preferences":{"happ":true},
+                "manifest":{"schema":"sbp.external.v1","name":"Issuer","active":true,
+                    "revision":1,"refresh_after_seconds":60,"devices":[],"expires_at":"2099-01-01T00:00:00Z"}
+            })).unwrap();
+            let mut p = profiles::import_link("trojan://test@issuer.test:443#Issuer").unwrap();
+            p.source = Some(source.into());
+            p.group = "Issuer".into();
+            lib.replace_subscription(saved, vec![p]).unwrap();
+        }
+        let view = lib.view();
+        assert_eq!(view.subscriptions[0].name, "Happ");
+        assert_eq!(view.subscriptions[1].name, "Happ 2");
+        assert_eq!(view.profiles[1].group, "Happ 2");
+        assert!(view.profiles[0].has_endpoint);
+        assert!(
+            !serde_json::to_string(&view)
+                .unwrap()
+                .to_lowercase()
+                .contains("issuer")
+        );
+        assert_eq!(lib.profiles[0].server, "issuer.test");
+        lib.subscriptions[0].preferences.name = "Моя сеть".into();
+        assert_eq!(lib.view().profiles[0].group, "Моя сеть");
+        assert_eq!(lib.view().subscriptions[0].name, "Моя сеть");
     }
 
     #[test]

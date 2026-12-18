@@ -260,6 +260,24 @@ pub async fn refresh_replicated(
     refresh_replicated_as(id, url, pin, previous, proxy_port, mirrors, false).await
 }
 
+/// Only new links can negotiate. A saved or explicitly selected mode is authoritative.
+pub async fn import_auto(
+    id: &str,
+    url: &str,
+    pin: &str,
+    mirrors: &[PanelMirror],
+) -> Result<(SavedSubscription, Vec<Profile>), &'static str> {
+    let first = refresh_replicated_as(id, url, pin, None, None, mirrors, false).await;
+    if matches!(first, Err("subscription_html_response"))
+        && mirrors.is_empty()
+        && SubscriptionSource::parse(url).is_err()
+        && !url.contains("/manifest.json")
+    {
+        return refresh_external(id, url, pin, None, None, true).await;
+    }
+    first
+}
+
 pub async fn refresh_replicated_as(
     id: &str,
     url: &str,
@@ -524,26 +542,6 @@ async fn refresh_external(
         401 | 403 | 404 => return Err("subscription_access_denied"),
         _ => return Err("subscription_server_unavailable"),
     }
-    let mut name = response
-        .headers()
-        .get("profile-title")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("")
-        .to_owned();
-    if let Some(encoded) = name.strip_prefix("base64:") {
-        use base64::Engine as _;
-        name = base64::engine::general_purpose::STANDARD
-            .decode(encoded)
-            .ok()
-            .and_then(|b| String::from_utf8(b).ok())
-            .unwrap_or_default();
-    }
-    name = name.chars().filter(|c| !c.is_control()).take(128).collect();
-    if name.trim().is_empty() {
-        name = previous
-            .map(|m| m.name.clone())
-            .unwrap_or_else(|| url.host_str().unwrap_or("Подписка").to_owned());
-    }
     let usage = sbp_core::subscription::Usage::from_header(
         response
             .headers()
@@ -627,7 +625,26 @@ async fn refresh_external(
             clean.push(line);
         }
     }
-    let mut profiles = external_profiles(id, &clean.join("\n"), &name)?;
+    // Never derive a UI label from the issuer's host or profile-title header.
+    let body = clean.join("\n");
+    let name = if happ {
+        "Happ"
+    } else if body
+        .lines()
+        .any(|line| line.trim_start().starts_with("proxies:"))
+    {
+        "Clash"
+    } else if body.trim_start().starts_with(['{', '[']) && body.contains("\"outbounds\"") {
+        if body.contains("\"protocol\"") {
+            "Xray"
+        } else {
+            "sing-box"
+        }
+    } else {
+        "V2Ray"
+    }
+    .to_owned();
+    let mut profiles = external_profiles(id, &body, &name)?;
     let now = sbp_core::subscription::now();
     let manifest = Manifest {
         usage,

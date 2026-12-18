@@ -519,6 +519,117 @@ mod replicated {
     }
 }
 
+mod external_import {
+    use super::*;
+    use sbp_core::subscription::SavedSubscription;
+    use sbp_runtime::subscriptions::{import_auto, refresh_replicated_as};
+
+    const NODE: &str =
+        "vless://00000000-0000-4000-8000-000000000001@192.0.2.1:443?security=none#Node";
+    const HTML: &str = "<!doctype html><title>Open app</title>";
+
+    fn agent(request: &str) -> &str {
+        request
+            .lines()
+            .filter_map(|line| line.split_once(':'))
+            .find(|(name, _)| name.eq_ignore_ascii_case("user-agent"))
+            .and_then(|(_, value)| value.trim().split_once('/'))
+            .map_or("", |(product, _)| product)
+    }
+
+    fn response(status: &str, body: &str) -> String {
+        format!(
+            "HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: {}\r\nprofile-title: Hidden issuer\r\n\r\n{body}",
+            body.len()
+        )
+    }
+
+    fn check_summary(saved: &SavedSubscription, label: &str) {
+        let summary = saved.summary();
+        assert_eq!(saved.manifest.name, label);
+        assert_eq!(summary.kind, "external");
+        assert_eq!(summary.name, label);
+        assert!(summary.server.is_empty());
+        assert!(summary.last_authority.is_empty());
+        assert!(
+            !serde_json::to_string(&summary)
+                .unwrap()
+                .contains("Hidden issuer")
+        );
+    }
+
+    #[tokio::test]
+    async fn html_retries_in_happ_mode_once_and_refresh_reuses_the_saved_mode() {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let observed = calls.clone();
+        let (base, pin, server) = subscription_server(move |input| {
+            let mode = agent(&input);
+            observed.lock().unwrap().push(mode.to_owned());
+            let body = if mode == "Happ" { NODE } else { HTML };
+            std::future::ready(response("200 OK", body))
+        })
+        .await;
+        let url = format!("{base}/feed");
+        let (saved, profiles) = import_auto("id", &url, &pin, &[]).await.unwrap();
+        assert_eq!(*calls.lock().unwrap(), ["v2rayN", "Happ"]);
+        let saved: SavedSubscription =
+            serde_json::from_slice(&serde_json::to_vec(&saved).unwrap()).unwrap();
+        assert!(saved.preferences.happ);
+        check_summary(&saved, "Happ");
+        assert_eq!(profiles[0].group, "Happ");
+        let (next, refreshed) = refresh_replicated_as(
+            "id",
+            &saved.url,
+            &pin,
+            Some(&saved.manifest),
+            None,
+            &[],
+            saved.preferences.happ,
+        )
+        .await
+        .unwrap();
+        assert_eq!(*calls.lock().unwrap(), ["v2rayN", "Happ", "Happ"]);
+        assert_eq!(profiles[0].id, refreshed[0].id);
+        assert!(next.preferences.happ);
+        check_summary(&next, "Happ");
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn ordinary_feed_and_access_denial_never_retry_and_html_stops_after_two_requests() {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let observed = calls.clone();
+        let (base, pin, server) = subscription_server(move |input| {
+            observed.lock().unwrap().push(agent(&input).to_owned());
+            std::future::ready(match input.split_whitespace().nth(1) {
+                Some("/feed") => response("200 OK", NODE),
+                Some("/denied") => response("403 Forbidden", HTML),
+                _ => response("200 OK", HTML),
+            })
+        })
+        .await;
+        let (saved, profiles) = import_auto("id", &format!("{base}/feed"), &pin, &[])
+            .await
+            .unwrap();
+        assert_eq!(*calls.lock().unwrap(), ["v2rayN"]);
+        assert_eq!(profiles.len(), 1);
+        assert_eq!(profiles[0].group, "V2Ray");
+        assert!(!saved.preferences.happ);
+        check_summary(&saved, "V2Ray");
+
+        calls.lock().unwrap().clear();
+        let denied = import_auto("id", &format!("{base}/denied"), &pin, &[]).await;
+        assert_eq!(denied.err(), Some("subscription_access_denied"));
+        assert_eq!(*calls.lock().unwrap(), ["v2rayN"]);
+
+        calls.lock().unwrap().clear();
+        let html = import_auto("id", &format!("{base}/html"), &pin, &[]).await;
+        assert_eq!(html.err(), Some("subscription_html_response"));
+        assert_eq!(*calls.lock().unwrap(), ["v2rayN", "Happ"]);
+        server.abort();
+    }
+}
+
 #[tokio::test]
 async fn happ_negotiation_is_per_subscription_and_survives_reload() {
     use sbp_runtime::subscriptions::{refresh, refresh_replicated_as};

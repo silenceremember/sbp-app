@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { happDefault, isSubscriptionLink, subscriptionTarget } from "./subscriptionLink";
+import { happDefault, happRequest, isSubscriptionLink, subscriptionTarget } from "./subscriptionLink";
 import { errorText } from "./api";
 
 test("Discord brackets are removed without dropping the mirror list or either certificate", () => {
@@ -37,11 +37,23 @@ test("Happ add links preserve the exact signed HTTPS address", () => {
   expect(happDefault(url, true)).toBe(true);
 });
 
-test("only the exact PlusOne host selects Happ automatically for plain URLs", () => {
-  expect(happDefault("<https://OBSERVATION.TODAY/example>")).toBe(true);
-  expect(happDefault("https://observation.today.example.test/sub")).toBe(false);
-  expect(happDefault("https://other.test/observation.today")).toBe(false);
-  expect(happDefault("https://other.test/?mode=happ://add/")).toBe(false);
+test("plain URLs leave format negotiation to the first import regardless of hostname", () => {
+  for (const url of ["<https://HAPP.EXAMPLE/sub>", "https://other.test/?mode=happ://add/"]) {
+    const mode = happDefault(url);
+    expect(mode).toBe(false);
+    expect(happRequest(mode, undefined, false)).toBeUndefined();
+    expect(happRequest(mode, true, false)).toBe(true);
+    expect(happRequest(mode, false, false)).toBe(false);
+    expect(happRequest(mode, undefined, true)).toBe(false);
+    expect(happRequest(happDefault(url, true), undefined, true)).toBe(true);
+  }
+});
+
+test("Happ wrappers request Happ unless explicitly disabled, unrelated imports ignore the switch", () => {
+  const wrapped = happDefault("happ://add/https://other.test/sub");
+  expect(happRequest(wrapped, undefined, false)).toBe(true);
+  expect(happRequest(wrapped, false, false)).toBe(false);
+  expect(happRequest(undefined, true, false)).toBeUndefined();
 });
 
 test("ordinary profiles, SBP and Amnezia have no Happ switch", () => {

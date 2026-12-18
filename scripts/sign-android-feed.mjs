@@ -26,7 +26,7 @@ if (existsSync(previous)) {
 const payload=Buffer.from(JSON.stringify({
     schema:'sbp.app.release.v1',version,channel:version.includes('-beta.')?'beta':'stable',
     sequence:now,published_at:now,expires_at:now+90*86400,
-    notes:'Проверка HTTPS по два профиля одновременно, замер скорости по группе и сохранение результатов после перезапуска.',
+    notes:'Внешние подписки отображаются по формату. Улучшены импорт Happ и обработка профилей Amnezia Premium.',
     artifacts:{'android-aarch64':{kind:'apk',filename,size:apk.length,sha256:createHash('sha256').update(apk).digest('hex')}}
 }));
 const signature=sign(null,payload,key);

@@ -164,33 +164,54 @@ pub struct SubscriptionSummary {
 }
 
 impl SavedSubscription {
+    pub fn is_external(&self) -> bool {
+        self.manifest.schema == "sbp.external.v1"
+    }
+
+    pub fn display_name(&self) -> &str {
+        if !self.preferences.name.trim().is_empty() {
+            return &self.preferences.name;
+        }
+        if !self.is_external() {
+            return &self.manifest.name;
+        }
+        // Older versions cached provider titles and hostnames in the manifest.
+        if self.preferences.happ {
+            return "Happ";
+        }
+        match self.manifest.name.as_str() {
+            "Clash" | "sing-box" | "Xray" => &self.manifest.name,
+            _ => "V2Ray",
+        }
+    }
+
     pub fn summary(&self) -> SubscriptionSummary {
+        let external = self.is_external();
         SubscriptionSummary {
             mirror_count: self.mirrors.len(),
-            last_authority: self.last_authority.clone(),
+            last_authority: if external {
+                String::new()
+            } else {
+                self.last_authority.clone()
+            },
             using_mirror: self
                 .mirrors
                 .iter()
                 .any(|m| m.authority.eq_ignore_ascii_case(&self.last_authority)),
             usage: self.manifest.usage.clone(),
             routing: self.manifest.routing.clone(),
-            kind: if self.manifest.schema == "sbp.external.v1" {
-                "external"
-            } else {
-                "sbp"
-            }
-            .into(),
+            kind: if external { "external" } else { "sbp" }.into(),
             preferences: self.preferences.clone(),
             id: self.id.clone(),
-            name: if self.preferences.name.is_empty() {
-                self.manifest.name.clone()
+            name: self.display_name().to_owned(),
+            server: if external {
+                String::new()
             } else {
-                self.preferences.name.clone()
+                Url::parse(&self.url)
+                    .ok()
+                    .and_then(|u| u.host_str().map(str::to_owned))
+                    .unwrap_or_default()
             },
-            server: Url::parse(&self.url)
-                .ok()
-                .and_then(|u| u.host_str().map(str::to_owned))
-                .unwrap_or_default(),
             // An offline bundle can predate a renewal. Only display the date
             // after this installation has contacted the issuing panel.
             expires_at: if self.pending_sync() {
