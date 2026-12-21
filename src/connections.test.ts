@@ -119,6 +119,23 @@ test("SBP server labels unite protocols with different endpoint hosts without mi
   expect(sections[1].servers[0].profiles.map((p) => p.id)).toEqual(["other"]);
   expect(sections.find((s) => s.key === "demo-expired")?.servers).toEqual([]);
 });
+test("external groups stay separate and show node names alongside their real endpoints", async () => {
+  const lib = (await new DemoBackend().call("library")) as Library;
+  lib.subscriptions = ["first", "second"].map(id => ({
+    ...lib.subscriptions[0], id, kind: "external" as const, name: "SUB",
+  }));
+  const node = {
+    ...lib.profiles[0], name: "Lisbon", source: "first",
+    server: "node.example.test", server_label: "node.example.test",
+  };
+  const [first, second] = connectionSections(lib, [
+    node, { ...node, source: "second", id: "other", name: "Porto" },
+  ]);
+  expect(first.servers[0].label).toBe("Lisbon");
+  expect(first.servers[0].profiles[0].server).toBe("node.example.test");
+  expect(second.servers[0].label).toBe("Porto");
+  expect(first.servers[0].key).not.toBe(second.servers[0].key);
+});
 test("personal profiles remain available and old summaries fall back to endpoint address", async () => {
   const lib = (await new DemoBackend().call("library")) as Library;
   const p = { ...lib.profiles[0], source: null, server_label: undefined };

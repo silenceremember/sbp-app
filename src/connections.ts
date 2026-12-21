@@ -202,7 +202,8 @@ export function connectionSections(
   }
   for (const profile of profiles) {
     const section = sections.find((s) => s.key === profile.source) ?? personalGroup(profile);
-    const label = profile.server_label || profile.server || profile.name;
+    const nodeName = section.subscription?.kind === "external" && profile.name.trim();
+    const label = nodeName || profile.server_label || profile.server || profile.name;
     const key = JSON.stringify([
       section.key,
       profile.premium_country || profile.server_label || profile.server || profile.id,

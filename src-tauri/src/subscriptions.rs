@@ -4,7 +4,7 @@ use sbp_core::{
     storage::{Library, LibraryView},
     subscription::{self, PanelMirror, SavedSubscription, SubscriptionSource},
 };
-use sbp_runtime::subscriptions::bundle;
+use sbp_runtime::{diagnostics::record, subscriptions::bundle};
 use tauri::{Manager, State};
 
 // A node outage omits all its connections. A disabled device, a changed scope or
@@ -128,7 +128,9 @@ fn retain_preferences(
     saved: &mut SavedSubscription,
     profiles: &mut [Profile],
 ) {
+    let negotiated_happ = saved.preferences.happ;
     saved.preferences = old.preferences.clone();
+    saved.preferences.happ = negotiated_happ;
     // A legacy link should not remove previously configured mirrors. Never
     // transfer those mirrors to a different URL or a rotated credential.
     if saved.mirrors.is_empty()
@@ -154,6 +156,33 @@ fn retain_preferences(
             profile.config["cache"] = cache.clone();
         }
     }
+}
+
+// Use only fixed codes in the diagnostic queue, never subscription links or profile IDs.
+fn subscription_stop_reason(saved: &SavedSubscription, now: i64) -> &'static str {
+    if !saved.manifest.active {
+        "session_subscription_inactive"
+    } else if !saved.manifest.available_at(now) {
+        "session_subscription_expired"
+    } else {
+        "session_profile_withdrawn"
+    }
+}
+
+fn unavailable_reason(library: &Library, id: &str, now: i64) -> Option<&'static str> {
+    let Some(profile) = library.profiles.iter().find(|p| p.id == id) else {
+        return Some("session_profile_withdrawn");
+    };
+    if library.profile_available(profile, now) {
+        return None;
+    }
+    if let Some(source) = &profile.source
+        && let Some(saved) = library.subscriptions.iter().find(|s| &s.id == source)
+        && !saved.manifest.available_at(now)
+    {
+        return Some(subscription_stop_reason(saved, now));
+    }
+    Some("session_profile_unavailable")
 }
 
 // Only a refresh of the current credential may revoke a saved subscription.
@@ -193,6 +222,7 @@ async fn update(
     let _connection = state.connection.lock().await;
     let mut changed = Vec::new();
     let mut withdrawn = Vec::new();
+    let mut stop_reason = "session_refresh_denied";
     let outcome = (|| -> Result<(), String> {
         let mut guard = state.store.lock().map_err(|_| "state_unavailable")?;
         let store = guard.as_mut().ok_or("settings_loading")?;
@@ -200,6 +230,7 @@ async fn update(
             Ok((mut saved, mut profiles)) => {
                 retain_preferences(&store.library, old, &mut saved, &mut profiles);
                 preserve_unreachable_nodes(&store.library, old, &mut saved, &mut profiles);
+                stop_reason = subscription_stop_reason(&saved, subscription::now());
                 let updates = changed_profiles(&store.library, id, &profiles);
                 let retained: std::collections::HashSet<_> =
                     profiles.iter().map(|p| &p.id).collect();
@@ -234,8 +265,13 @@ async fn update(
         // A successful refresh can withdraw the running profile. Reconnecting
         // that profile would turn a valid panel response into profile_not_found.
         if outcome.is_ok() && !session_uses(state, &withdrawn).await {
-            super::replan_session(state, app.clone(), &[]).await?;
+            super::replan_session(state, app.clone(), &[])
+                .await
+                .inspect_err(|_| {
+                    record("runtime", "session_refresh_replan_failed");
+                })?;
         } else {
+            record("runtime", stop_reason);
             state.runtime.disconnect().await;
         }
     }
@@ -283,11 +319,19 @@ pub(super) fn subscription_input<'a, 's>(
     };
     let source = match SubscriptionSource::parse(url) {
         Ok(source) => source,
-        Err(error) if fragment.is_some() => return Err(error),
+        Err(error)
+            if fragment.is_some_and(|f| f.starts_with("sha256=") || f.starts_with("mirror="))
+                || !mirrors.is_empty()
+                || (fragment.is_some() && url.contains("/manifest.json")) =>
+        {
+            return Err(error);
+        }
         Err(_) => {
             // External subscriptions use ordinary HTTPS or a provider-supplied
             // pin for this exact URL. Never share panel pins or probe them.
-            let existing = subscriptions.iter().find(|s| s.url == url);
+            let existing = subscriptions
+                .iter()
+                .find(|s| subscription::external_source(&s.url) == url);
             let previous = existing
                 .map(|s| s.certificate_sha256.trim())
                 .filter(|pin| !pin.is_empty())
@@ -302,7 +346,9 @@ pub(super) fn subscription_input<'a, 's>(
                 }
                 pin
             };
-            return Ok((url, pin, existing, mirrors));
+            // Keep an external label across refreshes. Only the URL before
+            // the fragment is sent over HTTPS or used to look up a pin.
+            return Ok((input, pin, existing, mirrors));
         }
     };
     let linked = fragment
@@ -550,7 +596,7 @@ fn validate_candidate(
             // External subscriptions have no device ID. Their stable profile IDs
             // include a digest of the original profile within this subscription.
             (Err(_), Err(_)) => {
-                old.url == saved.url
+                subscription::external_source(&old.url) == subscription::external_source(&saved.url)
                     || profiles.iter().any(|p| {
                         library
                             .profiles
@@ -579,7 +625,7 @@ async fn import_subscription(
     happ: Option<bool>,
 ) -> Result<LibraryView, String> {
     let _operation = state.subscriptions.lock().await;
-    let (url, pin, mut old, mirrors) = {
+    let (url, pin, old, mirrors) = {
         let guard = state.store.lock().map_err(|_| "state_unavailable")?;
         let saved = &guard
             .as_ref()
@@ -594,11 +640,14 @@ async fn import_subscription(
         .as_ref()
         .map(|s| s.preferences.clone())
         .unwrap_or_default();
+    // An explicit app link requests its own format. On a new external
+    // URL start from the standard client, even when replacing an old feed.
     if let Some(mode) = happ {
         preferences.happ = mode && SubscriptionSource::parse(url).is_err();
-        if let Some(entry) = old.as_mut() {
-            entry.preferences.happ = preferences.happ;
-        }
+    } else if old.as_ref().is_some_and(|saved| {
+        subscription::external_source(&saved.url) != subscription::external_source(url)
+    }) {
+        preferences.happ = false;
     }
     let old = old.as_ref();
     let id = old
@@ -606,12 +655,6 @@ async fn import_subscription(
         .unwrap_or_else(subscription::new_id);
     let candidate = match file {
         Some(text) => bundle::import(text, &id, url, &pin, &mirrors, old.map(|s| &s.manifest)),
-        None if old.is_none() && happ.is_none() => tokio::time::timeout(
-            std::time::Duration::from_secs(90),
-            sbp_runtime::subscriptions::import_auto(&id, url, &pin, &mirrors),
-        )
-        .await
-        .unwrap_or(Err("subscription_network_failed")),
         None => download(state, &id, url, &pin, &mirrors, old, &preferences).await,
     };
     commit_import(state, old, candidate, file.is_some()).await
@@ -864,7 +907,7 @@ pub async fn supervise(app: tauri::AppHandle) {
             continue;
         };
         let status = state.runtime.status().await;
-        let blocked = {
+        let reason = {
             let Ok(guard) = state.store.lock() else {
                 continue;
             };
@@ -875,28 +918,29 @@ pub async fn supervise(app: tauri::AppHandle) {
                     .iter()
                     .filter_map(|target| target.profile_id.as_ref()),
             );
-            status.session_active
-                && active_ids.any(|id| {
+            if status.session_active {
+                active_ids.find_map(|id| {
                     #[cfg(target_os = "android")]
                     if id == crate::mobile::LOCAL_ID {
-                        return false;
+                        return None;
                     }
-                    guard.as_ref().is_none_or(|store| {
-                        !store
-                            .library
-                            .profiles
-                            .iter()
-                            .any(|p| &p.id == id && store.library.profile_available(p, now))
-                    })
+                    match guard.as_ref() {
+                        Some(store) => unavailable_reason(&store.library, id, now),
+                        None => Some("session_profile_unavailable"),
+                    }
                 })
+            } else {
+                None
+            }
         };
-        if blocked {
+        if let Some(code) = reason {
+            record("runtime", code);
             state.runtime.disconnect().await;
         }
         #[cfg(target_os = "android")]
         if state.background.load(std::sync::atomic::Ordering::Relaxed) {
             let app = app.clone();
-            let stop = blocked || !status.session_active;
+            let stop = reason.is_some() || !status.session_active;
             let vpn = status.mode == "vpn";
             let alive = tauri::async_runtime::spawn_blocking(move || {
                 let platform = app.state::<tauri_plugin_sbp_platform::Platform<tauri::Wry>>();
@@ -931,37 +975,6 @@ pub async fn update_subscription_preferences(
         return Err("invalid_subscription_preferences".into());
     }
     let _operation = state.subscriptions.lock().await;
-    // Test a change of format atomically. An incompatible response (including
-    // a denial for this User-Agent) must not withdraw the last working feed.
-    let change = {
-        let guard = state.store.lock().map_err(|_| "state_unavailable")?;
-        let saved = guard
-            .as_ref()
-            .ok_or("settings_loading")?
-            .library
-            .subscriptions
-            .iter()
-            .find(|s| s.id == id)
-            .ok_or("subscription_not_found")?;
-        if preferences.happ && saved.manifest.schema != "sbp.external.v1" {
-            return Err("invalid_subscription_preferences".into());
-        }
-        (saved.preferences.happ != preferences.happ).then(|| saved.clone())
-    };
-    if let Some(mut old) = change {
-        old.preferences = preferences;
-        let candidate = download(
-            &state,
-            &id,
-            &old.url,
-            &old.certificate_sha256,
-            &old.mirrors,
-            Some(&old),
-            &old.preferences,
-        )
-        .await;
-        return commit_import(&state, Some(&old), candidate, false).await;
-    }
     let mut guard = state.store.lock().map_err(|_| "state_unavailable")?;
     let store = guard.as_mut().ok_or("settings_loading")?;
     store.transaction(|lib| {
@@ -970,11 +983,15 @@ pub async fn update_subscription_preferences(
             .iter_mut()
             .find(|s| s.id == id)
             .ok_or("subscription_not_found")?;
-        saved.preferences = preferences;
+        // Negotiated format belongs to the last successful download.
+        saved.preferences = subscription::SubscriptionPreferences {
+            happ: saved.preferences.happ,
+            ..preferences
+        };
         let name = saved.display_name();
         for p in &mut lib.profiles {
             if p.source.as_deref() == Some(&id) {
-                p.group = name.to_owned();
+                p.group.clone_from(&name);
             }
         }
         saved.retry_at = subscription::now()
@@ -1003,6 +1020,69 @@ mod tests {
             }
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn external_label_keeps_the_subscription_and_does_not_change_its_pin() {
+        let pin = "a".repeat(64);
+        let mut old = saved_sbp("panel.test", "a", &pin);
+        old.url = "https://example.test/feed#Old".into();
+        old.manifest.schema = "sbp.external.v1".into();
+        old.preferences.name = "Alias".into();
+        let previous = std::slice::from_ref(&old);
+        let input = "https://example.test/feed#New";
+        let (url, known, found, _) = subscription_input(input, "", previous).unwrap();
+        assert_eq!(known, pin);
+        assert_eq!(found.unwrap().id, old.id);
+        assert_eq!(url, input);
+        assert_eq!(
+            subscription_input(input, &"b".repeat(64), previous).err(),
+            Some("subscription_certificate_mismatch")
+        );
+        assert!(subscription_input("https://example.test/feed#sha256=bad", "", previous).is_err());
+        let mut saved = old.clone();
+        saved.url = url.to_owned();
+        saved.preferences = Default::default();
+        saved.preferences.happ = true;
+        retain_preferences(&Library::fresh(), &old, &mut saved, &mut []);
+        assert!(saved.preferences.happ);
+        assert_eq!(saved.display_name(), "Alias");
+        saved.preferences.name.clear();
+        assert_eq!(saved.display_name(), "New");
+    }
+
+    #[test]
+    fn supervision_distinguishes_expiry_withdrawal_and_missing_members() {
+        let mut library = Library::fresh();
+        let mut saved = saved_sbp("panel.test", "a", &"a".repeat(64));
+        saved.manifest.expires_at = "2000-01-01T00:00:00Z".into();
+        let now = 1_800_000_000;
+        let mut profile = sbp_core::profiles::import_link("trojan://test@node.test:443").unwrap();
+        profile.source = Some(saved.id.clone());
+        let id = profile.id.clone();
+        library.profiles.push(profile);
+        library.subscriptions.push(saved);
+        // A stale SBP date alone must never stop a live session.
+        assert_eq!(unavailable_reason(&library, &id, now), None);
+        assert_eq!(
+            unavailable_reason(&library, "missing", now),
+            Some("session_profile_withdrawn")
+        );
+        library.subscriptions[0].manifest.schema = "sbp.external.v1".into();
+        assert_eq!(
+            unavailable_reason(&library, &id, now),
+            Some("session_subscription_expired")
+        );
+        library.subscriptions[0].manifest.active = false;
+        assert_eq!(
+            unavailable_reason(&library, &id, now),
+            Some("session_subscription_inactive")
+        );
+        library.subscriptions.clear();
+        assert_eq!(
+            unavailable_reason(&library, &id, now),
+            Some("session_profile_unavailable")
+        );
     }
 
     #[test]

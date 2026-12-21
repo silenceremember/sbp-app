@@ -1,6 +1,7 @@
 import {
   newDraft, defaultNetwork, defaultAdvanced,
   type ProfileDraft,
+  type Subscription,
   type Library,
   type Profile,
   type Runtime,
@@ -31,6 +32,32 @@ const disconnected = (): Runtime => ({
   received: 0,
   switches: 0,
 });
+// Keep only the displayed name in the demo cache, never the subscription URL.
+function demoFeedName(url: URL) {
+  const clean = (text: string) => {
+    const label = text.trim();
+    if (!label || new TextEncoder().encode(label).length > 256 ||
+        /:\/\/|[\p{Cc}\ufffd\u202a-\u202e\u2066-\u2069]/u.test(label)) return "";
+    return label;
+  };
+  const fragment = url.hash.slice(1).replace(/^(?:name|title)=/, "");
+  if (fragment && !/[&=#?]/.test(fragment) && !fragment.startsWith("/")) {
+    try {
+      const label = clean(decodeURIComponent(fragment));
+      if (label) return label;
+    } catch {
+      // Ignore malformed escapes in the optional label.
+    }
+  }
+  for (const [key, value] of url.searchParams) {
+    if (key === "name" || key === "title") {
+      const label = clean(value);
+      if (label) return label;
+    }
+  }
+  return "SUB";
+}
+
 function seed(): Library {
   const profiles: Profile[] = [];
   for (const [city, host] of [
@@ -672,29 +699,41 @@ export class DemoBackend {
         }
         if (url.protocol !== "https:")
           throw new Error("invalid_subscription_path");
-        const id = crypto.randomUUID();
-        const kind = url.pathname.endsWith("/manifest.json")
-          ? "sbp"
-          : "external";
-        this.library.subscriptions.push({
+        const previous = this.library.subscriptions.find((s) => s.id === args.replaceId);
+        if (args.replaceId && !previous) throw new Error("subscription_not_found");
+        const id = previous?.id ?? crypto.randomUUID();
+        const kind = url.pathname.endsWith("/manifest.json") ? "sbp" : "external";
+        const demoLinkName = kind === "external" ? demoFeedName(url) : "Новая подписка";
+        const preferences = previous?.preferences ?? { name: "", refresh_seconds: 0, use_proxy: false };
+        const name = preferences.name.trim() || demoLinkName;
+        const subscription: Subscription & { demoLinkName: string } = {
           kind,
-          ...(kind === "external" && { preferences: { name: "", refresh_seconds: 0, use_proxy: false, happ: !!args.happ } }),
+          demoLinkName,
+          preferences: { ...preferences, happ: !!args.happ },
           id,
-          name: "Новая подписка",
+          name,
           server: "subscription.example.invalid",
           expires_at: date(30),
           active: true,
           revision: 1,
           refreshed_at: now(),
           error: null,
-        });
-        this.library.profiles.push({
-          ...seed().profiles[0],
-          id: crypto.randomUUID(),
-          source: id,
-          group: "Новая подписка",
-          name: "Новый сервер: VLESS",
-        });
+        };
+        if (previous) {
+          Object.assign(previous, subscription);
+          for (const profile of this.library.profiles) {
+            if (profile.source === id) profile.group = name;
+          }
+        } else {
+          this.library.subscriptions.push(subscription);
+          this.library.profiles.push({
+            ...seed().profiles[0],
+            id: crypto.randomUUID(),
+            source: id,
+            group: name,
+            name: "Новый сервер: VLESS",
+          });
+        }
         return this.save();
       }
       case "update_subscription_preferences": {
@@ -703,7 +742,13 @@ export class DemoBackend {
         sub.preferences = args.preferences as NonNullable<
           typeof sub.preferences
         >;
-        if (sub.preferences.name) sub.name = sub.preferences.name;
+        const fallback = "demoLinkName" in sub && typeof sub.demoLinkName === "string"
+          ? sub.demoLinkName
+          : sub.kind === "external" ? "SUB" : sub.name;
+        sub.name = sub.preferences.name.trim() || fallback;
+        for (const profile of this.library.profiles) {
+          if (profile.source === sub.id) profile.group = sub.name;
+        }
         return this.save();
       }
       case "refresh_subscription": {

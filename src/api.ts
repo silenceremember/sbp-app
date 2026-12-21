@@ -10,7 +10,6 @@ export type Profile = {
   // Only present on a derived Premium row. The endpoint can change when issued.
   premium_country?: string;
   server_label?: string;
-  has_endpoint?: boolean;
   protocol_hint?: string;
   transport?: string;
   tls?: string;
@@ -448,12 +447,18 @@ const errors: Record<string, string> = {
     "Сначала подключите VPN или локальный прокси для обновления через него.",
   invalid_subscription_preferences:
     "Интервал обновления должен быть от 30 секунд до 24 часов.",
+  session_refresh_denied: "Соединение закрыто. Сервер отказал в обновлении подписки. Проверьте доступ по ссылке.",
+  session_subscription_inactive: "Соединение закрыто. Сервер сообщил, что подписка отключена.",
+  session_subscription_expired: "Соединение закрыто. Срок подписки истёк. Обновите её после продления.",
+  session_profile_withdrawn: "Соединение закрыто. Прежнего профиля больше нет в списке. Выберите доступный профиль.",
+  session_profile_unavailable: "Соединение закрыто. Один из профилей маршрута недоступен. Проверьте подписки и правила.",
+  session_refresh_replan_failed: "Соединение закрыто. После обновления подписки SBP не смог заново запустить маршрут.",
   subscription_expired: "Подписка отключена или истёк срок её действия.",
   profile_not_found: "Профиль больше недоступен. Выберите другой профиль.",
   subscription_access_denied:
     "Доступ к подписке отозван. Её подключения отключены.",
   invalid_subscription_url: "Вставьте полную ссылку на подписку.",
-  subscription_html_response: "Вместо профилей получена веб-страница. Скопируйте ссылку подписки у провайдера и проверьте формат Happ.",
+  subscription_html_response: "Вместо профилей получена веб-страница. Проверьте, что скопировали ссылку на подписку.",
   unsupported_happ_subscription: "SBP не открывает зашифрованные ключи Happ. Запросите у провайдера обычную ссылку HTTPS.",
   invalid_subscription_bundle: "Не удалось прочитать файл .sbp. Запросите новую копию подписки.",
   import_too_large: "Размер файла подписки не должен превышать 8 МиБ.",

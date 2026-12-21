@@ -116,6 +116,57 @@ pub fn split_mirrors(input: &str) -> Result<(&str, Vec<PanelMirror>), &'static s
     Ok((&input[..primary.len() + 1 + head.len()], mirrors))
 }
 
+/// The fragment labels a feed locally. It is not part of the HTTP request or its identity.
+pub fn external_source(value: &str) -> &str {
+    value.split_once('#').map_or(value, |(source, _)| source)
+}
+
+/// Only deliberate link labels are group names. Opaque parameters may contain credentials.
+pub fn external_name(value: &str) -> String {
+    fn clean(text: &str) -> Option<String> {
+        let text = text.trim();
+        if text.is_empty()
+            || text.len() > 256
+            || text.contains("://")
+            || text.chars().any(|c| {
+                c.is_control()
+                    || matches!(c, '\u{fffd}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+            })
+        {
+            return None;
+        }
+        Some(text.to_owned())
+    }
+    let label = value.split_once('#').and_then(|(_, fragment)| {
+        let raw = fragment
+            .strip_prefix("name=")
+            .or_else(|| fragment.strip_prefix("title="))
+            .unwrap_or(fragment);
+        if raw.contains(['&', '=', '#', '?']) || raw.starts_with('/') {
+            return None;
+        }
+        clean(
+            &percent_encoding::percent_decode_str(raw)
+                .decode_utf8()
+                .ok()?,
+        )
+    });
+    label
+        .or_else(|| {
+            Url::parse(value)
+                .ok()?
+                .query_pairs()
+                .find_map(|(field, value)| {
+                    if matches!(field.as_ref(), "name" | "title") {
+                        clean(&value)
+                    } else {
+                        None
+                    }
+                })
+        })
+        .unwrap_or_else(|| "SUB".into())
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct SavedSubscription {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -168,21 +219,15 @@ impl SavedSubscription {
         self.manifest.schema == "sbp.external.v1"
     }
 
-    pub fn display_name(&self) -> &str {
+    pub fn display_name(&self) -> String {
         if !self.preferences.name.trim().is_empty() {
-            return &self.preferences.name;
+            return self.preferences.name.clone();
         }
-        if !self.is_external() {
-            return &self.manifest.name;
+        if self.is_external() {
+            // Never reuse generated labels saved by older clients.
+            return external_name(&self.url);
         }
-        // Older versions cached provider titles and hostnames in the manifest.
-        if self.preferences.happ {
-            return "Happ";
-        }
-        match self.manifest.name.as_str() {
-            "Clash" | "sing-box" | "Xray" => &self.manifest.name,
-            _ => "V2Ray",
-        }
+        self.manifest.name.clone()
     }
 
     pub fn summary(&self) -> SubscriptionSummary {
@@ -203,15 +248,11 @@ impl SavedSubscription {
             kind: if external { "external" } else { "sbp" }.into(),
             preferences: self.preferences.clone(),
             id: self.id.clone(),
-            name: self.display_name().to_owned(),
-            server: if external {
-                String::new()
-            } else {
-                Url::parse(&self.url)
-                    .ok()
-                    .and_then(|u| u.host_str().map(str::to_owned))
-                    .unwrap_or_default()
-            },
+            name: self.display_name(),
+            server: Url::parse(&self.url)
+                .ok()
+                .and_then(|url| url.host_str().map(str::to_owned))
+                .unwrap_or_default(),
             // An offline bundle can predate a renewal. Only display the date
             // after this installation has contacted the issuing panel.
             expires_at: if self.pending_sync() {
@@ -414,6 +455,29 @@ impl Manifest {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn external_groups_use_only_local_link_labels_or_explicit_title_parameters() {
+        for (suffix, expected) in [
+            ("", "SUB"),
+            ("?token=private", "SUB"),
+            ("?name=Work+group", "Work group"),
+            ("?title=Home#Travel", "Travel"),
+            ("#Home%20WiFi", "Home WiFi"),
+            ("#title=%D0%94%D0%BE%D0%BC", "Дом"),
+            ("#name=A+B", "A+B"),
+            ("#access_token=private", "SUB"),
+            ("#sha256=bad", "SUB"),
+            ("#%20", "SUB"),
+            ("#a%E2%80%AEb", "SUB"),
+            ("#%FF", "SUB"),
+            ("#https%3A%2F%2Fissuer.test%2Fprivate", "SUB"),
+        ] {
+            let link = format!("https://issuer.test/secret{suffix}");
+            assert_eq!(external_name(&link), expected, "{suffix}");
+            assert!(!external_source(&link).contains('#'));
+        }
+    }
 
     #[test]
     fn mirror_links_preserve_the_device_and_never_relax_tls() {

@@ -41,6 +41,33 @@ test("demo changes survive reload, reset restores seed, imported credentials are
   ).toHaveLength(17);
 });
 
+test("demo keeps manual subscription names across reloads and restores the link label on reset", async () => {
+  let cache = "";
+  const storage = {
+    getItem: () => cache || null,
+    setItem: (_key: string, value: string) => { cache = value; },
+  };
+  const demo = new DemoBackend(storage);
+  const url = "https://example.test/private-token";
+  const library = await demo.call("add_subscription", { url }) as Library;
+  const feed = library.subscriptions.at(-1)!;
+  expect(feed.name).toBe("SUB");
+  const preferences = { ...feed.preferences!, name: "Office" };
+  await demo.call("update_subscription_preferences", { id: feed.id, preferences });
+  const reloaded = new DemoBackend(storage);
+  const replaced = await reloaded.call("add_subscription", {
+    url: url + "#title=Home%20network", replaceId: feed.id,
+  }) as Library;
+  expect(replaced.subscriptions).toHaveLength(library.subscriptions.length);
+  expect(replaced.subscriptions.at(-1)?.name).toBe("Office");
+  const reset = await reloaded.call("update_subscription_preferences", {
+    id: feed.id, preferences: { ...preferences, name: "" },
+  }) as Library;
+  expect(reset.subscriptions.at(-1)?.name).toBe("Home network");
+  expect(reset.profiles.find(p => p.source === feed.id)?.group).toBe("Home network");
+  expect(cache).not.toContain("private-token");
+});
+
 test("expired profiles fail; removing an active subscription stops the simulated session", async () => {
   const demo = new DemoBackend();
   await expect(demo.call("connect_profile", { id: "expired" })).rejects.toThrow(

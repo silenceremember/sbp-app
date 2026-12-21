@@ -922,7 +922,7 @@ function AppWindow() {
     if (isSubscriptionLink(text)) {
       try {
         const link = unwrapLink(text);
-        // Keep the Happ wrapper until the user can review compatibility.
+        // Preserve the original Happ wrapper so the importer knows which format to request.
         setSubscriptionDialog({ url: /^happ:\/\//i.test(link) ? link : subscriptionTarget(link) });
       } catch (error) {
         journal.error(error);
@@ -1752,9 +1752,6 @@ function AppWindow() {
           onPremium={addPremium}
           initialUrl={subscriptionDialog.url}
           replaceId={subscriptionDialog.replaceId}
-          previousHapp={subscriptionDialog.replaceId
-            ? library?.subscriptions.find((s) => s.id === subscriptionDialog.replaceId)?.preferences?.happ
-            : undefined}
           close={() => setSubscriptionDialog(null)}
           accept={(value) => {
             accept(value);
@@ -1854,7 +1851,6 @@ function AppWindow() {
                     spellCheck={false}
                   />
                 </label>
-                {subscriptionImport.happToggle}
                 {amneziaKey && <button type="button" className="button" disabled={busy}
                   onClick={() => { setImportText(""); setImportIssue(""); }}>
                   <X size={14} />Очистить ключ

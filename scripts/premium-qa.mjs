@@ -24,7 +24,6 @@ const server = await createServer({
         window.screenScans = [];
         window.countrySweeps = [];
         window.externalFormats = [];
-        window.formatChanges = [];
         // Never read or write the host clipboard, including on accidental Web API fallback.
         Object.defineProperty(navigator, "clipboard", { value: new Proxy({}, {
           get() { window.clipboardTouched = true; throw Error("Unexpected clipboard API"); },
@@ -105,10 +104,7 @@ const server = await createServer({
           switch (command) {
             case "library": window.libraryReads++; return libraryView();
             case "add_subscription":
-              window.externalFormats.push({ happ: args.happ, url: args.url });
-              break;
-            case "update_subscription_preferences":
-              window.formatChanges.push(args.preferences.happ);
+              window.externalFormats.push({ happ: args.happ ?? null, url: args.url });
               break;
             case "premium_renew": return libraryView();
             case "active_connections":
@@ -904,31 +900,55 @@ async function androidChecks(browser, url) {
     await strip.tap();
     await addLink();
     await input.fill("https://feed.example.invalid/qa-test");
-    const mode = page.getByRole("switch", {name: "Совместимость с Happ"});
-    await expect(mode).not.toBeChecked();
-    await mode.tap();
-    await expect(mode).toBeChecked();
-    await check("happ",dialog);
+    await expect(dialog.getByRole("switch")).toHaveCount(0);
+    await check("external",dialog);
     await button("Добавить подписку").tap();
-    const settings = page.getByRole("button",{name:"Параметры Новая подписка"});
+    const settings = page.getByRole("button",{name:"Параметры SUB",exact:true});
+    const row = page.locator(".subscription-row").filter({has:settings});
+    await expect(row).toBeVisible();
+    assert.equal(((await row.innerText()).match(/SUB/g) ?? []).length, 1);
+    const externalNode = row.locator("xpath=following-sibling::tr[1]");
+    await expect(externalNode.locator(".server-title strong")).toHaveText("Новый сервер: VLESS");
+    await expect(externalNode.locator(".server-endpoint")).toHaveText("sofia.example.invalid");
     await settings.tap();
-    await expect(mode).toBeChecked();
-    await mode.tap();
     const inline = page.locator(".subscription-inline-settings");
     await inline.scrollIntoViewIfNeeded();
-    await check("happ-options",inline);
-    await inline.getByRole("button",{name:"Сохранить"}).tap();
-    await expect.poll(() => page.evaluate(() => window.formatChanges)).toEqual([false]);
+    await check("external-options",inline);
+    await expect(inline.getByRole("switch",{name:/Happ/})).toHaveCount(0);
+    const alias = inline.getByLabel("Название",{exact:true});
+    const saveName = inline.getByRole("button",{name:"Сохранить",exact:true});
+    await expect(alias).toHaveAttribute("placeholder","SUB");
+    await alias.fill("Office East");
+    await saveName.tap();
+    const renamed = page.getByRole("button",{name:"Параметры Office East",exact:true});
+    await renamed.tap();
+    await expect(inline).toHaveCount(0);
+    await renamed.tap();
+    await expect(alias).toHaveValue("Office East");
+    let prompt;
+    page.once("dialog",async d => { prompt = d.message(); await d.dismiss(); });
+    await inline.getByRole("button",{name:"Удалить",exact:true}).tap();
+    await expect.poll(() => prompt).toBe("Удалить эту подписку и все её подключения?");
+    await alias.fill("");
+    await saveName.tap();
+    await expect(settings).toBeVisible();
+    await inline.getByRole("button",{name:"Заменить ссылку",exact:true}).tap();
+    await expect(input).toBeVisible();
+    await expect(dialog.getByRole("switch")).toHaveCount(0);
+    await button("Закрыть замену ссылки").tap();
     await settings.tap();
-    await page.evaluate(() => window.screenScans.push(["happ://add/https://example.invalid/qa"]));
+    const qrLink = "https://example.invalid/qa#Office%20South";
+    await page.evaluate(url => window.screenScans.push(["happ://add/" + url]),qrLink);
     await add.locator("summary").tap();
     const chooser = page.waitForEvent("filechooser");
     await add.getByText("QR из изображения").tap();
     await (await chooser).setFiles({name:"qr.png",mimeType:"image/png",buffer:Buffer.from([1,2,3])});
-    await expect(mode).toBeChecked();
+    await expect(input).toHaveValue("happ://add/" + qrLink);
+    await expect(dialog.getByRole("switch")).toHaveCount(0);
     await button("Добавить подписку").tap();
+    await expect(page.getByRole("button",{name:"Параметры Office South",exact:true})).toBeVisible();
     await expect.poll(() => page.evaluate(() => window.externalFormats)).toEqual([
-      {happ:true,url:"https://feed.example.invalid/qa-test"}, {happ:true,url:"https://example.invalid/qa"},
+      {happ:null,url:"https://feed.example.invalid/qa-test"}, {happ:true,url:qrLink},
     ]);
     assert.equal(await page.evaluate(() => window.clipboardReads), 0, "Unexpected automatic clipboard read");
     await add.locator("summary").tap();

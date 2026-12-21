@@ -260,24 +260,6 @@ pub async fn refresh_replicated(
     refresh_replicated_as(id, url, pin, previous, proxy_port, mirrors, false).await
 }
 
-/// Only new links can negotiate. A saved or explicitly selected mode is authoritative.
-pub async fn import_auto(
-    id: &str,
-    url: &str,
-    pin: &str,
-    mirrors: &[PanelMirror],
-) -> Result<(SavedSubscription, Vec<Profile>), &'static str> {
-    let first = refresh_replicated_as(id, url, pin, None, None, mirrors, false).await;
-    if matches!(first, Err("subscription_html_response"))
-        && mirrors.is_empty()
-        && SubscriptionSource::parse(url).is_err()
-        && !url.contains("/manifest.json")
-    {
-        return refresh_external(id, url, pin, None, None, true).await;
-    }
-    first
-}
-
 pub async fn refresh_replicated_as(
     id: &str,
     url: &str,
@@ -289,7 +271,18 @@ pub async fn refresh_replicated_as(
 ) -> Result<(SavedSubscription, Vec<Profile>), &'static str> {
     if mirrors.is_empty() {
         if SubscriptionSource::parse(url).is_err() && !url.contains("/manifest.json") {
-            return refresh_external(id, url, pin, previous, proxy_port, happ).await;
+            // A working format is remembered. A landing page is the only reason
+            // to retry, with the same URL, certificate policy and proxy.
+            let first = refresh_external(id, url, pin, previous, proxy_port, happ).await;
+            if matches!(first, Err("subscription_html_response")) {
+                let retry = refresh_external(id, url, pin, previous, proxy_port, !happ).await;
+                // A rejected alternate format is not a revocation of the saved feed.
+                if matches!(retry, Err("subscription_access_denied")) && previous.is_some() {
+                    return first;
+                }
+                return retry;
+            }
+            return first;
         }
         return refresh_panels(id, url, pin, previous, proxy_port, &[]).await;
     }
@@ -510,7 +503,8 @@ async fn refresh_external(
     proxy_port: Option<u16>,
     happ: bool,
 ) -> Result<(SavedSubscription, Vec<Profile>), &'static str> {
-    let url = url::Url::parse(value).map_err(|_| "invalid_subscription_url")?;
+    let source = sbp_core::subscription::external_source(value);
+    let url = url::Url::parse(source).map_err(|_| "invalid_subscription_url")?;
     if url.scheme() != "https"
         || url.host_str().is_none()
         || !url.username().is_empty()
@@ -625,25 +619,8 @@ async fn refresh_external(
             clean.push(line);
         }
     }
-    // Never derive a UI label from the issuer's host or profile-title header.
     let body = clean.join("\n");
-    let name = if happ {
-        "Happ"
-    } else if body
-        .lines()
-        .any(|line| line.trim_start().starts_with("proxies:"))
-    {
-        "Clash"
-    } else if body.trim_start().starts_with(['{', '[']) && body.contains("\"outbounds\"") {
-        if body.contains("\"protocol\"") {
-            "Xray"
-        } else {
-            "sing-box"
-        }
-    } else {
-        "V2Ray"
-    }
-    .to_owned();
+    let name = sbp_core::subscription::external_name(value);
     let mut profiles = external_profiles(id, &body, &name)?;
     let now = sbp_core::subscription::now();
     let manifest = Manifest {

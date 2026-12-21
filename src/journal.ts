@@ -126,6 +126,28 @@ export function engineText(event: EngineEvent) {
   );
 }
 
+const journalLimit = 500;
+const serviceReserve = 100;
+
+function recentEntries(entries: Entry[]): Entry[] {
+  if (entries.length <= journalLimit) return entries;
+
+  // Keep disconnects and diagnostics visible through bursts of traffic. Unused
+  // service slots are available to requests, and service events have no quota.
+  const serviceCount = entries.reduce((n, entry) => entry.traffic ? n : n + 1, 0);
+  let trafficSlots = journalLimit - Math.min(serviceCount, serviceReserve);
+  const kept: Entry[] = [];
+  for (let i = entries.length - 1; i >= 0 && kept.length < journalLimit; i--) {
+    const entry = entries[i];
+    if (entry.traffic) {
+      if (!trafficSlots) continue;
+      trafficSlots--;
+    }
+    kept.push(entry);
+  }
+  return kept.reverse();
+}
+
 // One journal per window. Polling should report a continuous failure once,
 // while two explicit retries are two separate user actions.
 export class ConnectionJournal {
@@ -149,7 +171,7 @@ export class ConnectionJournal {
     };
   };
   private publish(entries: Entry[]) {
-    this.entries = entries.slice(-500);
+    this.entries = recentEntries(entries);
     this.subscribers.forEach((notify) => notify());
   }
   private entry(text: string, level: Level, at: number): Entry {

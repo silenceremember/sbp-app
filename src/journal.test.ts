@@ -13,6 +13,22 @@ const failed: EngineEvent = {
 
 describe("connection journal", () => {
   it.each([
+    ["session_refresh_denied", "отказал в обновлении"],
+    ["session_subscription_inactive", "подписка отключена"],
+    ["session_subscription_expired", "Срок подписки истёк"],
+    ["session_profile_withdrawn", "Прежнего профиля больше нет"],
+    ["session_profile_unavailable", "профилей маршрута недоступен"],
+    ["session_refresh_replan_failed", "не смог заново запустить маршрут"],
+  ])("explains an automatic disconnect for %s", (code, cause) => {
+    const journal = new ConnectionJournal();
+    journal.events([{ id: 1, time: failed.time, level: "error", engine: "runtime", code }]);
+    const [entry] = journal.snapshot();
+    expect(entry.text).toContain(cause);
+    expect(entry.text).not.toContain(code);
+    expect(entry.level).toBe("error");
+  });
+
+  it.each([
     ["vpn_route_amnezia", "к серверу через Amnezia", "Отключите VPN в Amnezia"],
     ["vpn_route_other", "к серверу через другой VPN", "Отключите его"],
     ["vpn_amnezia_active", "Туннель Amnezia активен", "отключите его в Amnezia"],
@@ -152,6 +168,38 @@ describe("traffic journal", () => {
     seq: 1, at_ms: 1735689600000, protocol: "CONNECT", host: "chat.example", port: 443,
     route: "proxy", rule: "По умолчанию", target: "test-id", state: "connected", reason: "",
   };
+  it("keeps disconnects across traffic bursts and lets traffic fill unused slots", () => {
+    const journal = new ConnectionJournal();
+    journal.status("disconnected", null, "Отключено", null);
+    journal.traffic(Array(600).fill(request), new Map());
+    journal.events([failed]);
+    journal.traffic(Array(50).fill(request), new Map());
+    const rows = journal.snapshot();
+    expect(rows).toHaveLength(500);
+    expect(rows[0].text).toBe("Отключено");
+    expect(rows[1].id).toBe(154);
+    expect(rows[449].text).toContain("Xray");
+    expect(rows.at(-1)?.id).toBe(652);
+    expect(rows.filter(row => row.traffic)).toHaveLength(498);
+    journal.clear();
+    journal.traffic(Array(500).fill(request), new Map());
+    expect(journal.snapshot().filter(row => row.traffic)).toHaveLength(500);
+  });
+
+  it("reserves the latest 100 service events and keeps mixed entries in order", () => {
+    const journal = new ConnectionJournal();
+    journal.events(Array.from({ length: 120 }, (_, id) => ({ ...failed, id })));
+    journal.traffic(Array(550).fill(request), new Map());
+    journal.append("Подключено");
+    const rows = journal.snapshot();
+    expect(rows).toHaveLength(500);
+    expect(rows.filter(row => !row.traffic)).toHaveLength(100);
+    expect(rows[0].id).toBe(22);
+    expect(rows[99].id).toBe(271);
+    expect(rows.at(-1)?.text).toBe("Подключено");
+    expect(rows.every((row, index) => !index || rows[index - 1].id < row.id)).toBe(true);
+  });
+
   it("distinguishes confirmed, direct, blocked and failed routes in copied text", () => {
     const journal = new ConnectionJournal();
     journal.traffic([

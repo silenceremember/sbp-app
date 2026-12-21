@@ -522,7 +522,7 @@ mod replicated {
 mod external_import {
     use super::*;
     use sbp_core::subscription::SavedSubscription;
-    use sbp_runtime::subscriptions::{import_auto, refresh_replicated_as};
+    use sbp_runtime::subscriptions::{refresh, refresh_replicated_as};
 
     const NODE: &str =
         "vless://00000000-0000-4000-8000-000000000001@192.0.2.1:443?security=none#Node";
@@ -549,7 +549,10 @@ mod external_import {
         assert_eq!(saved.manifest.name, label);
         assert_eq!(summary.kind, "external");
         assert_eq!(summary.name, label);
-        assert!(summary.server.is_empty());
+        assert_eq!(
+            summary.server,
+            url::Url::parse(&saved.url).unwrap().host_str().unwrap()
+        );
         assert!(summary.last_authority.is_empty());
         assert!(
             !serde_json::to_string(&summary)
@@ -563,20 +566,24 @@ mod external_import {
         let calls = Arc::new(Mutex::new(Vec::new()));
         let observed = calls.clone();
         let (base, pin, server) = subscription_server(move |input| {
+            assert!(input.starts_with("GET /feed?key=hello%2Bworld HTTP/"));
             let mode = agent(&input);
             observed.lock().unwrap().push(mode.to_owned());
             let body = if mode == "Happ" { NODE } else { HTML };
             std::future::ready(response("200 OK", body))
         })
         .await;
-        let url = format!("{base}/feed");
-        let (saved, profiles) = import_auto("id", &url, &pin, &[]).await.unwrap();
+        let url = format!("{base}/feed?key=hello%2Bworld#Office%20WiFi");
+        let (saved, profiles) = refresh("id", &url, &pin, None).await.unwrap();
         assert_eq!(*calls.lock().unwrap(), ["v2rayN", "Happ"]);
         let saved: SavedSubscription =
             serde_json::from_slice(&serde_json::to_vec(&saved).unwrap()).unwrap();
         assert!(saved.preferences.happ);
-        check_summary(&saved, "Happ");
-        assert_eq!(profiles[0].group, "Happ");
+        assert_eq!(saved.url, url);
+        check_summary(&saved, "Office WiFi");
+        assert_eq!(profiles[0].group, "Office WiFi");
+        assert_eq!(profiles[0].name, "Node");
+        assert_eq!(profiles[0].summary().server, "192.0.2.1");
         let (next, refreshed) = refresh_replicated_as(
             "id",
             &saved.url,
@@ -591,7 +598,39 @@ mod external_import {
         assert_eq!(*calls.lock().unwrap(), ["v2rayN", "Happ", "Happ"]);
         assert_eq!(profiles[0].id, refreshed[0].id);
         assert!(next.preferences.happ);
-        check_summary(&next, "Happ");
+        check_summary(&next, "Office WiFi");
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn changed_format_does_not_revoke_an_existing_subscription() {
+        let (base, pin, server) = subscription_server(|input| {
+            let alternate = agent(&input) == "Happ";
+            std::future::ready(match input.split_whitespace().nth(1) {
+                Some("/first") => response("200 OK", NODE),
+                Some("/changed") if !alternate => response("200 OK", NODE),
+                Some("/denied") if alternate => response("403 Forbidden", HTML),
+                _ => response("200 OK", HTML),
+            })
+        })
+        .await;
+        let (old, _) = refresh("id", &format!("{base}/first"), &pin, None)
+            .await
+            .unwrap();
+        let (new, _) = refresh_replicated_as(
+            "id",
+            &format!("{base}/changed"),
+            &pin,
+            Some(&old.manifest),
+            None,
+            &[],
+            true,
+        )
+        .await
+        .unwrap();
+        assert!(!new.preferences.happ);
+        let err = refresh("id", &format!("{base}/denied"), &pin, Some(&old.manifest)).await;
+        assert_eq!(err.err(), Some("subscription_html_response"));
         server.abort();
     }
 
@@ -608,22 +647,22 @@ mod external_import {
             })
         })
         .await;
-        let (saved, profiles) = import_auto("id", &format!("{base}/feed"), &pin, &[])
+        let (saved, profiles) = refresh("id", &format!("{base}/feed"), &pin, None)
             .await
             .unwrap();
         assert_eq!(*calls.lock().unwrap(), ["v2rayN"]);
         assert_eq!(profiles.len(), 1);
-        assert_eq!(profiles[0].group, "V2Ray");
+        assert_eq!(profiles[0].group, "SUB");
         assert!(!saved.preferences.happ);
-        check_summary(&saved, "V2Ray");
+        check_summary(&saved, "SUB");
 
         calls.lock().unwrap().clear();
-        let denied = import_auto("id", &format!("{base}/denied"), &pin, &[]).await;
+        let denied = refresh("id", &format!("{base}/denied"), &pin, None).await;
         assert_eq!(denied.err(), Some("subscription_access_denied"));
         assert_eq!(*calls.lock().unwrap(), ["v2rayN"]);
 
         calls.lock().unwrap().clear();
-        let html = import_auto("id", &format!("{base}/html"), &pin, &[]).await;
+        let html = refresh("id", &format!("{base}/html"), &pin, None).await;
         assert_eq!(html.err(), Some("subscription_html_response"));
         assert_eq!(*calls.lock().unwrap(), ["v2rayN", "Happ"]);
         server.abort();

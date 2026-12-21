@@ -400,7 +400,9 @@ export function ConnectionRows({
                             {account ? "AMNEZIA" : s.kind === "external" ? "SUB" : "SBP"}
                           </span>
                         )}
-                        <strong>{account ? "Premium" : section.label}</strong>
+                        {!(s?.kind === "external" && section.label === "SUB") && (
+                          <strong>{account ? "Premium" : section.label}</strong>
+                        )}
                       </button>
                     </>
                   }
@@ -508,7 +510,9 @@ export function ConnectionRows({
                           onClick={() => {
                             if (
                               window.confirm(
-                                `Удалить «${s.name}» и её подключения?`,
+                                s.kind === "external"
+                                  ? "Удалить эту подписку и все её подключения?"
+                                  : `Удалить «${s.name}» и её подключения?`,
                               )
                             )
                               void task(async () =>
