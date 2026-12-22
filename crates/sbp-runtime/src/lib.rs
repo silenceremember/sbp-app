@@ -29,6 +29,8 @@ mod windows_job;
 #[cfg(windows)]
 mod windows_peers;
 #[cfg(windows)]
+mod windows_probe;
+#[cfg(windows)]
 mod windows_tun;
 #[cfg(windows)]
 pub mod zapret;
@@ -881,6 +883,8 @@ struct EngineSession {
     _job: windows_job::Job,
     child: Child,
     endpoint: Endpoint,
+    #[cfg(windows)]
+    startup_probe: Option<Endpoint>,
     readiness: diagnostics::Readiness,
     _reader: Option<JoinHandle<()>>,
     _stderr: Option<JoinHandle<()>>,
@@ -896,14 +900,15 @@ impl EngineSession {
             self.check_alive()?;
             if let Ok(Ok(socket)) = tokio::time::timeout(
                 Duration::from_secs(2),
-                proxy::open_authenticated(&self.endpoint),
+                proxy::open_listener_probe(&self.endpoint),
             )
             .await
             {
                 self.readiness.note(&socket);
                 return Ok(());
             }
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            let retry_ms = if cfg!(windows) { 25 } else { 100 };
+            tokio::time::sleep(Duration::from_millis(retry_ms)).await;
         }
     }
 
@@ -1213,7 +1218,31 @@ async fn connection_loop(
                             tokio::time::sleep(Duration::from_millis(100)).await;
                         }
                     }
-                    wait_for_probe(&mut engine, &check, &settings.test_url, true).await
+                    // Only startup needs an independent path. Health checks,
+                    // user tests and application traffic keep the normal login.
+                    #[cfg(windows)]
+                    let startup = if routed {
+                        if let Some(transport) = engine.children.first_mut()
+                            && transport.startup_probe.is_some()
+                        {
+                            // The router can be ready before the Xray listener.
+                            transport.wait_for_listener().await?;
+                            transport.startup_probe.take()
+                        } else {
+                            None
+                        }
+                    } else {
+                        engine.startup_probe.take()
+                    };
+                    #[cfg(not(windows))]
+                    let startup: Option<Endpoint> = None;
+                    wait_for_probe(
+                        &mut engine,
+                        startup.as_ref().unwrap_or(&check),
+                        &settings.test_url,
+                        true,
+                    )
+                    .await
                 };
                 let multiple = settings.auto_switch && profiles.len() > 1;
                 let budget = match profile.engine {
@@ -1839,6 +1868,13 @@ async fn start_leaf(
         return Err("engine_not_installed");
     }
     let mut config = engine_config(profile, settings, &endpoint)?;
+    #[cfg(windows)]
+    let startup_probe =
+        if profile.engine == Engine::Xray && profile.protocol == "custom" && upstream.is_none() {
+            windows_probe::install(&mut config, endpoint.port, &settings.test_url)
+        } else {
+            None
+        };
     let mut router = None;
     if let Some(c) = &controller {
         config["experimental"] = c.config();
@@ -2009,6 +2045,8 @@ async fn start_leaf(
         children: Vec::new(),
         child,
         endpoint,
+        #[cfg(windows)]
+        startup_probe,
         readiness,
         _reader: Some(reader),
         _stderr: Some(stderr_reader),

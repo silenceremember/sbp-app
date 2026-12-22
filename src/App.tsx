@@ -286,9 +286,13 @@ function AppWindow() {
   const settingsWritePending = useRef(false);
   const previewApplied = useRef<Settings | null>(null);
   const runtimeEpoch = useRef(0);
+  const runtimeRequest = useRef<Promise<Runtime> | null>(null);
   const savedAutomaticMode = useRef<"vpn" | "system">("system");
   const draftAutomaticMode = useRef<"vpn" | "system">("system");
   const [runtime, setRuntime] = useState<Runtime>(offline);
+  const runtimeTransition = runtime.state === "connecting" || runtime.state === "switching";
+  const pollRuntime = !!library && !(windows && requestingProfile);
+  const fastRuntimePoll = windows && runtimeTransition;
   const traffic = useTrafficHistory(runtime);
   const [busy, setBusy] = useState(false);
   useEffect(() => {
@@ -383,13 +387,30 @@ function AppWindow() {
       });
     return () => { active = false; };
   }, []);
+  async function readRuntime() {
+    // A command needs a fresh snapshot, even if an older poll is still in flight.
+    const previous = runtimeRequest.current;
+    const read = () => call<Runtime>("runtime_status");
+    const request = previous ? previous.then(read, read) : read();
+    runtimeRequest.current = request;
+    try {
+      return await request;
+    } finally {
+      if (runtimeRequest.current === request) runtimeRequest.current = null;
+    }
+  }
   useEffect(() => {
-    if (!library) return;
+    if (!pollRuntime) return;
     let cancelled = false;
+    let timer: number;
+    // Cover the engine's 40 s startup budget without polling a stuck session forever.
+    const fastUntil = fastRuntimePoll ? performance.now() + 45_000 : 0;
+    const schedule = () => window.setTimeout(refresh, performance.now() < fastUntil ? 100 : 1000);
     const refresh = async () => {
       const epoch = runtimeEpoch.current;
       try {
-        const next = await call<Runtime>("runtime_status");
+        if (runtimeRequest.current) return;
+        const next = await readRuntime();
         if (cancelled || epoch !== runtimeEpoch.current) return;
         if (!next.session_active) {
           previewApplied.current = null;
@@ -400,15 +421,17 @@ function AppWindow() {
       } catch (e) {
         if (!cancelled && epoch === runtimeEpoch.current)
           journal.watch("runtime", "Состояние подключения: " + errorText(e));
+      } finally {
+        if (!cancelled) timer = schedule();
       }
     };
-    void refresh();
-    const timer = setInterval(refresh, 1000);
+    if (runtime === offline) void refresh();
+    else timer = schedule();
     return () => {
       cancelled = true;
-      clearInterval(timer);
+      window.clearTimeout(timer);
     };
-  }, [!!library]);
+  }, [pollRuntime, fastRuntimePoll]);
   useEffect(() => {
     document.documentElement.dataset.theme = settings?.theme ?? "dark";
   }, [settings?.theme]);
@@ -653,8 +676,7 @@ function AppWindow() {
   const profileCaption = (profile?: Profile) => profile?.server_label
     ? <span className="connection-caption"><span>{profile.server_label}</span><b>{labels.get(profile.id) ?? profile.protocol.toUpperCase()}</b></span>
     : profile?.name;
-  const connecting =
-    !!requestingProfile || runtime.state === "connecting" || runtime.state === "switching";
+  const connecting = !!requestingProfile || runtimeTransition;
   const switching = runtime.state === "switching" ||
     (!!requestingProfile && runtime.session_active && requestingProfile.id !== runtime.profile_id);
   const displayedProfile = requestingProfile ?? (connecting && active ? active : selectedProfile);
@@ -722,16 +744,16 @@ function AppWindow() {
         } catch (error) {
           // A gateway failure can leave the old connection active. A later
           // engine failure may already have replaced the stored device profile.
+          const epoch = ++runtimeEpoch.current;
           const [current, saved] = await Promise.all([
-            call<Runtime>("runtime_status").catch(() => null),
+            readRuntime().catch(() => null),
             call<Library>("library").catch(() => null),
           ]);
           if (saved) {
             settingsWriteEpoch.current++;
             accept(saved);
           }
-          if (current) {
-            runtimeEpoch.current++;
+          if (current && epoch === runtimeEpoch.current) {
             setRuntime(current);
             if (!current.session_active) previewApplied.current = null;
             else if (current.profile_id) {
@@ -748,8 +770,9 @@ function AppWindow() {
         await call("connect_profile", { id, preview });
       }
       previewApplied.current = preview;
-      runtimeEpoch.current++;
-      setRuntime(await call<Runtime>("runtime_status"));
+      const epoch = ++runtimeEpoch.current;
+      const current = await readRuntime();
+      if (epoch === runtimeEpoch.current) setRuntime(current);
     } finally {
       setRequestingProfile(null);
     }
@@ -760,11 +783,11 @@ function AppWindow() {
     runtimeEpoch.current++;
     previewApplied.current = null;
     setPendingSwitch(null);
-    setRuntime(await call<Runtime>("runtime_status"));
+    setRuntime(await readRuntime());
   }
   const startLocal = () => task(async () => {
     if (!isAndroid || busy || dirtySettings || connecting || runtime.session_active) return;
-    const current = await call<Runtime>("runtime_status");
+    const current = await readRuntime();
     if (current.session_active) {
       setRuntime(current);
       return;
@@ -781,7 +804,7 @@ function AppWindow() {
     setRuntime(offline);
   });
   async function reconnectCurrent(preview: Settings | null) {
-    const current = await call<Runtime>("runtime_status");
+    const current = await readRuntime();
     if (!current.session_active || !current.profile_id) {
       previewApplied.current = null;
       return;

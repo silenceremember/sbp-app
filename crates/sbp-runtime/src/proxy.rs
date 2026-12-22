@@ -455,8 +455,25 @@ async fn upstream_command(
     }
     result
 }
+pub(super) async fn open_listener_probe(endpoint: &Endpoint) -> io::Result<TcpStream> {
+    // Windows can retry a refused loopback SYN long after the engine has
+    // opened its listener. Only bound the dial, not SOCKS auth or user traffic.
+    #[cfg(windows)]
+    {
+        let dial = TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, endpoint.port));
+        let socket = tokio::time::timeout(Duration::from_millis(100), dial).await??;
+        authenticate(socket, endpoint).await
+    }
+    #[cfg(not(windows))]
+    open_authenticated(endpoint).await
+}
+
 pub(super) async fn open_authenticated(endpoint: &Endpoint) -> io::Result<TcpStream> {
-    let mut remote = TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, endpoint.port)).await?;
+    let remote = TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, endpoint.port)).await?;
+    authenticate(remote, endpoint).await
+}
+
+async fn authenticate(mut remote: TcpStream, endpoint: &Endpoint) -> io::Result<TcpStream> {
     remote.write_all(&[5, 1, 2]).await?;
     let mut reply = [0; 2];
     remote.read_exact(&mut reply).await?;

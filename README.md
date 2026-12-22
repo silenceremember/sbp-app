@@ -4,7 +4,7 @@
 
 ## Установка и запуск
 
-[Скачать для Windows x64](https://github.com/silenceremember/sbp-app/releases/tag/v0.3.0-beta.43)
+[Скачать для Windows x64](https://github.com/silenceremember/sbp-app/releases/tag/v0.3.0-beta.44)
 
 [Скачать для Android ARM64](https://github.com/silenceremember/sbp-app/releases/tag/v0.3.0-beta.42)
 

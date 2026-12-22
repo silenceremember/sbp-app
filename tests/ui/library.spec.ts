@@ -1032,6 +1032,47 @@ test("pending connection names the requested profile before the native command r
   await expect(page.locator(".connection-name")).not.toContainText("Подключение");
 });
 
+test("Windows runtime polling follows startup and switching without overlapping slow reads", async ({ page }) => {
+  await page.addInitScript(() => Object.defineProperty(navigator, "userAgent", { value: "Windows NT 10.0" }));
+  await page.clock.install({ time: new Date("2026-01-01T12:00:00Z") });
+  await page.clock.pauseAt(new Date("2026-01-01T12:00:05Z"));
+  await page.reload();
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  const status = page.locator(".connection-name");
+  await expect(button("Подключить")).toBeEnabled();
+  await page.evaluate(() => {
+    const api = (window as any).__TAURI_INTERNALS__;
+    const fixture = (window as any).__sbpTest;
+    const invoke = api.invoke;
+    fixture.reads = 0;
+    api.invoke = async (command: string, args: unknown) => {
+      const result = await invoke(command, args);
+      if (command !== "runtime_status" || !fixture.connections.length) return result;
+      const read = ++fixture.reads;
+      if (read === 1) return { ...result, state: "connecting" };
+      if (read === 2) return { ...result, state: "switching" };
+      if (read === 3) await new Promise<void>(resolve => { fixture.resume = resolve; });
+      return result;
+    };
+  });
+  const reads = () => page.evaluate(() => (window as any).__sbpTest.reads);
+  await button("Подключить").dispatchEvent("click");
+  await expect(button("Отключить")).toBeEnabled();
+  await expect(status).toContainText("Подключение");
+  await page.clock.runFor(150);
+  await expect(status).toContainText("Переключение");
+  await page.clock.runFor(150);
+  expect(await reads()).toBe(3);
+  await page.clock.runFor(400);
+  expect(await reads()).toBe(3);
+  await page.evaluate(() => (window as any).__sbpTest.resume());
+  await expect(status).toContainText("Прокси включён");
+  await page.clock.runFor(800);
+  expect(await reads()).toBe(3);
+  await page.clock.runFor(250);
+  expect(await reads()).toBe(4);
+});
+
 test("automatic VPN conflict advice appears once in the log after Connect, without a dialog", async ({ page }) => {
   await page.evaluate(() => {
     const tauri = (window as any).__TAURI_INTERNALS__;
