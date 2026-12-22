@@ -314,6 +314,8 @@ const errors: Record<string, string> = {
   health_check_failed: "Проверка связи не удалась, подключение сохранено",
   health_restored: "Связь восстановлена",
   system_proxy_activated: "Системный прокси включён",
+  tun_peer_dns_ready: "Адрес VPN-сервера определён до запуска туннеля",
+  tun_peer_dns_failed: "Не удалось определить адрес VPN-сервера. Проверьте DNS и повторите подключение.",
   tun_ready: "Интерфейс TUN готов",
   tun_dns_ipv4_only: "В сети нет маршрута IPv6. DNS в TUN выдаёт только IPv4.",
   tun_external_proxy: "В Windows включён другой системный прокси. Отключите его, чтобы браузер использовал выбранный VPN и правила приложений.",

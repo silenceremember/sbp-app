@@ -71,6 +71,11 @@ impl Snapshot {
         // endpoint, then monitor the entire returned snapshot, bypass included.
         self.flags & 2 != 0 && self.flags & (4 | 8) == 0 && self.server == requested.server
     }
+
+    fn proxy_active(&self) -> bool {
+        self.flags & 2 != 0 && !self.server.is_empty()
+            || self.flags & 4 != 0 && !self.pac.is_empty()
+    }
 }
 fn options(values: &mut [OptionValue]) -> Options {
     Options {
@@ -162,21 +167,20 @@ fn set(snapshot: &Snapshot) -> Result<(), &'static str> {
     }
     Ok(())
 }
+fn refresh_proxy_cache() -> bool {
+    // INTERNET_OPTION_REFRESH re-reads the configured proxy, without writing it.
+    unsafe { InternetSetOptionW(ptr::null_mut(), 37, ptr::null_mut(), 0) != 0 }
+}
 fn notify() -> Result<(), &'static str> {
-    unsafe {
-        let changed = InternetSetOptionW(ptr::null_mut(), 39, ptr::null_mut(), 0);
-        let refreshed = InternetSetOptionW(ptr::null_mut(), 37, ptr::null_mut(), 0);
-        if changed == 0 || refreshed == 0 {
-            return Err(FAILED);
-        }
+    let changed = unsafe { InternetSetOptionW(ptr::null_mut(), 39, ptr::null_mut(), 0) };
+    let refreshed = refresh_proxy_cache();
+    if changed == 0 || !refreshed {
+        return Err(FAILED);
     }
     Ok(())
 }
 pub(super) fn external_proxy_active() -> bool {
-    read().is_ok_and(|settings| {
-        settings.flags & 2 != 0 && !settings.server.is_empty()
-            || settings.flags & 4 != 0 && !settings.pac.is_empty()
-    })
+    read().is_ok_and(|settings| settings.proxy_active())
 }
 
 // Pass only the local HTTP port to the transport. Never propagate proxy
@@ -390,11 +394,19 @@ fn guardian_error(line: &str) -> &'static str {
 }
 async fn guardian_result(
     mut output: impl tokio::io::AsyncBufRead + Unpin,
+    refresh_parent: impl FnOnce() -> bool,
 ) -> Result<(), &'static str> {
     use tokio::io::AsyncBufReadExt;
     let mut line = String::new();
     match output.read_line(&mut line).await {
-        Ok(_) if line.trim() == "RESTORED" => Ok(()),
+        Ok(_) if line.trim() == "RESTORED" => {
+            // The guardian and the app are different WinINet clients. Refresh
+            // this process before Guard::stop returns and TUN checks the proxy.
+            // A cache refresh failure does not undo the guardian's restoration.
+            // Never infer ownership from the port: the user can reuse it.
+            let _ = refresh_parent();
+            Ok(())
+        }
         Ok(_) => Err(guardian_error(&line)),
         Err(_) => Err(EXITED),
     }
@@ -451,7 +463,7 @@ pub async fn start(
         });
     }
     let result = tokio::spawn(async move {
-        let result = guardian_result(reader).await;
+        let result = guardian_result(reader, refresh_proxy_cache).await;
         if let Err(error) = result {
             let _ = failure.send(error).await;
         }
@@ -605,8 +617,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn restored_proxy_is_checked_again_even_when_it_uses_the_same_port() {
+        let same_port = Snapshot::local(10818, "other.example".into());
+        for (restored, active) in [
+            (Snapshot { flags: 1, ..ours() }, false),
+            (same_port, true),
+            (Snapshot::local(10808, String::new()), true),
+            (
+                Snapshot {
+                    flags: 4,
+                    pac: "https://example.test/proxy.pac".into(),
+                    ..ours()
+                },
+                true,
+            ),
+        ] {
+            let mut parent = ours();
+            guardian_result(&b"RESTORED\r\n"[..], || {
+                parent = restored.clone();
+                true
+            })
+            .await
+            .unwrap();
+            assert!(parent == restored);
+            assert_eq!(parent.proxy_active(), active);
+        }
+    }
+
+    #[tokio::test]
     async fn only_known_guardian_events_can_reach_the_worker() {
-        assert_eq!(guardian_result(&b"RESTORED\r\n"[..]).await, Ok(()));
+        assert_eq!(
+            guardian_result(&b"RESTORED\r\n"[..], || false).await,
+            Ok(())
+        );
         for (line, code) in [
             ("REPLACED\n", REPLACED),
             ("ERROR\n", FAILED),
@@ -614,7 +657,10 @@ mod tests {
             ("", EXITED),
             ("untrusted content\n", EXITED),
         ] {
-            assert_eq!(guardian_result(line.as_bytes()).await, Err(code));
+            assert_eq!(
+                guardian_result(line.as_bytes(), || panic!()).await,
+                Err(code)
+            );
         }
     }
 }

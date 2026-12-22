@@ -177,6 +177,22 @@ pub async fn wait_for_exit(control: &Control) -> &'static str {
     "vpn_helper_exited"
 }
 
+// Windows sends system DNS to the TUN adapter. For the untouched automatic
+// setting use the helper's encrypted resolver over the selected SOCKS transport.
+// A numeric DoH endpoint avoids resolving its own hostname through the TUN.
+// Explicit server lists, direct DNS and manual remote resolvers take precedence.
+fn device_dns(settings: &sbp_core::storage::Settings) -> Result<serde_json::Value, &'static str> {
+    if settings.advanced.dns_mode == "engine"
+        && settings.advanced.network.dns_remote.is_empty()
+        && settings.dns == sbp_core::storage::Settings::default().dns
+    {
+        let mut automatic = settings.clone();
+        automatic.advanced.network.dns_remote = "https://1.1.1.1/dns-query".into();
+        return sbp_core::network::dns(&automatic, "tunnel", "transport");
+    }
+    sbp_core::network::dns(settings, "tunnel", "transport")
+}
+
 /// Only the short-lived TUN helper is elevated. The UI and protocol engines keep normal privileges.
 pub async fn start(
     root: &Path,
@@ -245,7 +261,7 @@ pub async fn start(
                 "rule_sets":sbp_core::advanced::rule_sets(&settings.advanced.rules,"transport"),
                 "compiled_rules":compiled.rules,"compiled_outbounds":compiled.outbounds,
                 "experimental":controller.config(),
-                "dns_config":sbp_core::network::dns(settings,"tunnel","transport")?
+                "dns_config":device_dns(settings)?
             }).to_string()+"\n";
             reader
                 .get_mut()
@@ -275,6 +291,46 @@ pub async fn start(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn automatic_dns_uses_tunnel_without_a_recursive_lookup() {
+        let s = sbp_core::storage::Settings::default();
+        let cfg = device_dns(&s).unwrap();
+        let resolver = cfg["servers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|o| o["tag"] == "selected-dns")
+            .unwrap();
+        assert_eq!(resolver["type"], "https");
+        assert_eq!(resolver["server"], "1.1.1.1");
+        assert_eq!(resolver["path"], "/dns-query");
+        assert_eq!(resolver["tls"]["enabled"], true);
+        assert_eq!(resolver["detour"], "tunnel");
+        assert!(resolver.get("domain_resolver").is_none());
+        assert!(s.advanced.network.dns_remote.is_empty());
+    }
+
+    #[test]
+    fn explicit_resolvers_are_not_replaced() {
+        let mut s = sbp_core::storage::Settings::default();
+        let unchanged = |s: &sbp_core::storage::Settings| {
+            assert_eq!(
+                device_dns(s).unwrap(),
+                sbp_core::network::dns(s, "tunnel", "transport").unwrap()
+            )
+        };
+        for mode in ["direct", "proxy"] {
+            s.advanced.dns_mode = mode.into();
+            unchanged(&s);
+        }
+        s.advanced.dns_mode = "engine".into();
+        s.advanced.network.dns_remote = "tls://dns.example".into();
+        unchanged(&s);
+        s.advanced.network.dns_remote.clear();
+        s.dns = vec!["9.9.9.9".into()];
+        unchanged(&s);
+    }
 
     async fn pair(ready: serde_json::Value) -> (Control, TcpStream) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

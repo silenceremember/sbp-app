@@ -27,6 +27,8 @@ mod windows_conflicts;
 #[cfg(windows)]
 mod windows_job;
 #[cfg(windows)]
+mod windows_peers;
+#[cfg(windows)]
 mod windows_tun;
 #[cfg(windows)]
 pub mod zapret;
@@ -592,6 +594,14 @@ impl Runtime {
         let profile_ids = session_profiles(profiles.iter().chain(&targets));
         #[cfg(windows)]
         let peer_ips = windows_tun::peer_ips(profiles.iter().chain(&targets));
+        #[cfg(windows)]
+        let (profiles, targets) = if settings.connection_mode == "vpn" {
+            let (mut profiles, mut targets) = (profiles, targets);
+            windows_peers::prepare(&mut profiles, &mut targets).await?;
+            (profiles, targets)
+        } else {
+            (profiles, targets)
+        };
         let mut target_sessions = Vec::new();
         let mut pending_targets = Vec::new();
         let mut target_outputs = std::collections::BTreeMap::new();
@@ -740,7 +750,7 @@ impl Runtime {
             Details::connection(&settings).info("tun_ready");
             #[cfg(windows)]
             if system_proxy::external_proxy_active() {
-                Details::connection(&settings).warn("tun_external_proxy");
+                Details::default().warn("tun_external_proxy");
             }
         }
         // Stop the old session and establish TUN routes before opening transport
